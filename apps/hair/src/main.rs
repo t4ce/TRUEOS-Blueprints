@@ -4,8 +4,6 @@ use std::{fs::File, path::PathBuf};
 use hair_rope::HairMotion;
 
 mod geometry;
-#[path = "../shaders/hair_hull.rs"]
-mod hair_hull;
 mod hair_rod;
 mod hair_roots;
 mod hair_rope;
@@ -31,6 +29,7 @@ const TILT_LIMIT: f32 = std::f32::consts::FRAC_PI_2;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Layers {
     pub(crate) avatar: bool,
+    pub(crate) jacket: bool,
     pub(crate) hair: bool,
     pub(crate) sphere: bool,
     pub(crate) guides: bool,
@@ -43,6 +42,7 @@ impl Layers {
     fn set_visible(&mut self, name: &str, visible: bool) -> Result<()> {
         match name {
             "avatar" => self.avatar = visible,
+            "jacket" => self.jacket = visible,
             "hair" => self.hair = visible,
             "sphere" => self.sphere = visible,
             "guides" => self.guides = visible,
@@ -72,7 +72,6 @@ pub(crate) struct Controls {
     pub(crate) paused: bool,
     pub(crate) speed_color: bool,
     pub(crate) tip_spread: bool,
-    pub(crate) high_offshoot: bool,
     pub(crate) water: bool,
     pub(crate) water_volume: f32,
     pub(crate) flow: solver::FlowSettings,
@@ -85,6 +84,7 @@ impl Default for Controls {
         Self {
             layers: Layers {
                 avatar: true,
+                jacket: true,
                 hair: true,
                 sphere: field_debug,
                 guides: default_guides(hair_motion),
@@ -106,7 +106,6 @@ impl Default for Controls {
             paused: false,
             speed_color: false,
             tip_spread: true,
-            high_offshoot: false,
             water: cfg!(target_os = "linux") && WATER_PREVIEW,
             water_volume: 1.0,
             flow: solver::FlowSettings::DEFAULT,
@@ -189,7 +188,6 @@ fn main() -> Result<()> {
             }
             "--speed" => controls.speed_color = true,
             "--no-tip-spread" => controls.tip_spread = false,
-            "--high-offshoot" => controls.high_offshoot = true,
             "--hide" | "--show" => {
                 let name = args.next().context("missing layer name")?;
                 controls.layers.set_visible(&name, arg == "--show")?;
@@ -197,7 +195,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--high-offshoot] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. In bending-rod mode, 1 and 2 cycle wind strength and direction. Hold Shift to step backward. Press 3 to toggle the high offshoot. Close the window to exit."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles physics through 45, 22.5, 15, and 10 Hz. Hold Shift to step backward. Close the window to exit."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");
@@ -230,11 +228,10 @@ fn main() -> Result<()> {
             println!("hair: medium water surface, {} triangles", drawn.triangles);
         } else if let Some(motion) = controls.hair_motion {
             println!(
-                "hair: {}, {} roots, {} strip triangles, {} tip strokes, {} debug line segments",
+                "hair: {}, {} roots, {} hair outline segments, {} debug line segments",
                 motion.label(),
                 scene.guide_count(),
-                drawn.triangles,
-                drawn.tip_strokes,
+                drawn.outline_segments,
                 drawn.segments,
             );
         } else if controls.layers.field || controls.layers.guides {

@@ -16,6 +16,9 @@ pub(crate) const MAX_SEGMENTS: usize = 13;
 pub(crate) const TIP_LINK_FRACTION: f32 = 2.0 / 3.0;
 pub(crate) const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
 const FRAME_SECONDS: f32 = 1.0 / 45.0;
+// Half-frame units give both 45 FPS and 10 Hz exact integer periods.
+const PREVIEW_FRAME_TICKS: u8 = 2;
+pub(crate) const PHYSICS_SAMPLE_PERIODS: [u8; 4] = [2, 4, 6, 9];
 const SUBSTEPS: u32 = 4;
 const ROD_SPEED: f32 = 0.9;
 const ROD_SETTLE_DAMPING: f32 = 1.0; // Medium
@@ -47,9 +50,10 @@ const SPREAD_PEAK_PROGRESS: f32 = 0.90;
 const SPREAD_RADIUS: f32 = 0.11;
 const SPREAD_NEIGHBOR_SCALE: f32 = 5.0;
 const MAX_SPREAD_ACCELERATION: f32 = 13.0;
-// Approximate longest free span in the reference cape hair, in metres.
+// Reference free span for the base link density, in metres.
 const REFERENCE_LENGTH: f32 = 0.68;
 const REFERENCE_SEGMENTS: f32 = 8.0;
+const HIGH_DETAIL_START: f32 = 0.875;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HairMotion {
@@ -72,6 +76,7 @@ impl HairMotion {
 pub(crate) struct RodTuning {
     pub(crate) wind_strength_percent: u8,
     pub(crate) wind_heading: u8,
+    pub(crate) physics_rate: u8,
     spread_width_percent: u8,
 }
 
@@ -80,6 +85,7 @@ impl Default for RodTuning {
         Self {
             wind_strength_percent: 0,
             wind_heading: 1,
+            physics_rate: 0,
             spread_width_percent: 100,
         }
     }
@@ -168,9 +174,24 @@ pub(crate) struct RopeGuides {
     motion: HairMotion,
     pub(crate) pose: GuidePose,
     step_seconds: f32,
+    preview: PreviewSamples,
     wind_baseline: Vec3,
     gust_phase: f32,
     density: [HashMap<IVec3, DensityCell>; SPREAD_STATIONS],
+}
+
+#[derive(Clone)]
+struct PreviewSamples {
+    period: u8,
+    elapsed: u8,
+    last_rotation: Quat,
+    previous: Vec<[Vec3; MAX_SEGMENTS + 1]>,
+}
+
+impl PreviewSamples {
+    fn blend(&self) -> f32 {
+        f32::from(self.elapsed) / f32::from(self.period)
+    }
 }
 
 #[derive(Clone)]
@@ -312,18 +333,30 @@ impl RopeGuides {
     ) -> Self {
         assert!(base_count <= roots.len() && (base_count > 0 || roots.is_empty()));
         let profile = CutProfile::new(&roots[..base_count]);
-        let strands = roots
-            .iter()
-            .map(|&origin| {
-                // Preserve the straight drop from the authored vertex under the band.
-                let launch = downward_head_exit(origin, 0.026, CLEARANCE);
-                let source_length = (launch.y - tip_y).max(0.12);
-                let rest_length = match motion {
-                    HairMotion::Rod => source_length * profile.retained_length(origin),
-                    HairMotion::Rope | HairMotion::Spring => source_length,
-                };
+        let rest_guides = roots.iter().map(|&origin| {
+            // Preserve the straight drop from the authored vertex under the band.
+            let launch = downward_head_exit(origin, 0.026, CLEARANCE);
+            let source_length = (launch.y - tip_y).max(0.12);
+            let rest_length = match motion {
+                HairMotion::Rod => source_length * profile.retained_length(origin),
+                HairMotion::Rope | HairMotion::Spring => source_length,
+            };
+            (origin, launch, rest_length)
+        });
+        // Anchor the detail ramp to the authored cut so extra guides cannot move it.
+        let longest_rod = if motion == HairMotion::Rod {
+            rest_guides
+                .clone()
+                .take(base_count)
+                .map(|(_, _, length)| length)
+                .fold(0.0, f32::max)
+        } else {
+            0.0
+        };
+        let strands = rest_guides
+            .map(|(origin, launch, rest_length)| {
                 let segments = match motion {
-                    HairMotion::Rod => rod_segments(rest_length),
+                    HairMotion::Rod => rod_segments(rest_length, longest_rod),
                     HairMotion::Rope | HairMotion::Spring => POINTS - 1,
                 };
                 let split_tip = motion == HairMotion::Rod;
@@ -368,19 +401,78 @@ impl RopeGuides {
             motion,
             pose,
             step_seconds: FRAME_SECONDS * speed / SUBSTEPS as f32,
+            preview: PreviewSamples {
+                period: PREVIEW_FRAME_TICKS,
+                elapsed: 0,
+                last_rotation: pose.rotation,
+                previous: Vec::new(),
+            },
             wind_baseline: Vec3::ZERO,
             gust_phase: 0.0,
             density: Default::default(),
         }
     }
 
-    pub(crate) fn advance(&mut self, pose: Quat, tuning: RodTuning) {
+    pub(crate) fn advance(&mut self, rotation: Quat, tuning: RodTuning) {
+        let (rotation, frames) = if self.motion == HairMotion::Rod {
+            let Some(sample) = self.preview_step(rotation, tuning.physics_rate) else {
+                return;
+            };
+            sample
+        } else {
+            (rotation, 1.0)
+        };
         self.advance_frame(
-            GuidePose::preview(pose),
+            GuidePose::preview(rotation),
             tuning.wind_target(),
             tuning.spread_width_percent,
+            frames,
             |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
         );
+    }
+
+    fn preview_step(&mut self, rotation: Quat, rate: u8) -> Option<(Quat, f32)> {
+        let last_rotation = std::mem::replace(&mut self.preview.last_rotation, rotation);
+        let period = PHYSICS_SAMPLE_PERIODS[usize::from(rate)];
+        let elapsed = self.preview.elapsed + PREVIEW_FRAME_TICKS;
+        let changed = period != self.preview.period;
+        if !changed && elapsed < period {
+            self.preview.elapsed = elapsed;
+            return None;
+        }
+
+        if period > PREVIEW_FRAME_TICKS {
+            // Start a new rate from the last displayed shape. Once the rate is
+            // steady, blend from the last solved sample to the next one.
+            let blend = if changed && !self.preview.previous.is_empty() {
+                self.preview.blend()
+            } else {
+                1.0
+            };
+            self.preview
+                .previous
+                .resize(self.strands.len(), [Vec3::ZERO; MAX_SEGMENTS + 1]);
+            for (previous, strand) in self.preview.previous.iter_mut().zip(&self.strands) {
+                for (local, &point) in previous.iter_mut().zip(strand.chain.points()) {
+                    *local = local.lerp(self.pose.point_to_bind(point), blend);
+                }
+            }
+        } else {
+            self.preview.previous.clear();
+        }
+
+        // A rate change solves once at the current frame, consuming any pending
+        // time. At a steady rate, preserve fractional time for the next sample.
+        let ticks = if changed { elapsed } else { period };
+        self.preview.period = period;
+        self.preview.elapsed = elapsed - ticks;
+        let frame_fraction = 1.0 - f32::from(self.preview.elapsed) / f32::from(PREVIEW_FRAME_TICKS);
+        let rotation = if self.preview.elapsed == 0 {
+            rotation
+        } else {
+            last_rotation.slerp(rotation, frame_fraction)
+        };
+        Some((rotation, f32::from(ticks) / f32::from(PREVIEW_FRAME_TICKS)))
     }
 
     #[allow(dead_code)] // Used by the animated-avatar library.
@@ -390,7 +482,7 @@ impl RopeGuides {
         wind: Vec3,
         mut project: impl FnMut(Vec3) -> Vec3,
     ) {
-        self.advance_frame(pose, wind, 100, |pose, point| {
+        self.advance_frame(pose, wind, 100, 1.0, |pose, point| {
             project(pose.head_contact(point))
         });
     }
@@ -400,16 +492,19 @@ impl RopeGuides {
         next_pose: GuidePose,
         wind: Vec3,
         spread_width_percent: u8,
+        frames: f32,
         mut project: impl FnMut(GuidePose, Vec3) -> Vec3,
     ) {
         let rod_motion = self.motion == HairMotion::Rod;
         if rod_motion {
-            self.update_wind(wind);
+            self.update_wind(wind, FRAME_SECONDS * frames);
         }
         let spread = rod_motion && spread_width_percent != 0;
         if spread {
             self.update_spread(f32::from(spread_width_percent) / 100.0);
         }
+        // Cover skipped preview frames with the same number of solver passes.
+        let step_seconds = self.step_seconds * frames;
         for step in 1..=SUBSTEPS {
             let pose = self
                 .pose
@@ -433,7 +528,7 @@ impl RopeGuides {
                 strand.chain.step(
                     anchor,
                     strand.link_length,
-                    self.step_seconds,
+                    step_seconds,
                     effects,
                     |_, point| project(pose, point),
                 );
@@ -442,10 +537,10 @@ impl RopeGuides {
         self.pose = next_pose;
     }
 
-    fn update_wind(&mut self, target: Vec3) {
-        let blend = 1.0 - (-FRAME_SECONDS / WIND_RESPONSE_SECONDS).exp();
+    fn update_wind(&mut self, target: Vec3, elapsed: f32) {
+        let blend = 1.0 - (-elapsed / WIND_RESPONSE_SECONDS).exp();
         self.wind_baseline = self.wind_baseline.lerp(target, blend);
-        self.gust_phase = (self.gust_phase + TAU * GUST_HZ * FRAME_SECONDS).rem_euclid(TAU);
+        self.gust_phase = (self.gust_phase + TAU * GUST_HZ * elapsed).rem_euclid(TAU);
         let Some(heading) = self.wind_baseline.try_normalize() else {
             return;
         };
@@ -515,9 +610,23 @@ impl RopeGuides {
         }
     }
 
+    pub(crate) fn for_each_preview_curve(&self, mut emit: impl FnMut(usize, &mut [Vec3])) {
+        let blend = self.preview.blend();
+        self.for_each_curve(|index, points| {
+            if let Some(previous) = self.preview.previous.get(index) {
+                // Both samples are in bind space, so the current avatar pose
+                // keeps the interpolated hair attached to the moving scalp.
+                for (point, &start) in points[1..].iter_mut().zip(previous) {
+                    *point = start.lerp(*point, blend);
+                }
+            }
+            emit(index, points);
+        });
+    }
+
     pub(crate) fn for_each_line(&self, mut emit: impl FnMut(Vec3, Vec3, f32)) -> usize {
         let mut line_count = 0;
-        self.for_each_curve(|index, points| {
+        self.for_each_preview_curve(|index, points| {
             let highlight = (index % 7) as f32 / 6.0;
             for pair in points.windows(2) {
                 emit(pair[0], pair[1], highlight);
@@ -604,9 +713,17 @@ fn density_pressure(grid: &HashMap<IVec3, DensityCell>, point: Vec3) -> Vec3 {
     (pressure / SPREAD_NEIGHBOR_SCALE).clamp_length_max(1.0) * MAX_SPREAD_ACCELERATION
 }
 
-fn rod_segments(rest_length: f32) -> usize {
-    let segments = (rest_length / REFERENCE_LENGTH * REFERENCE_SEGMENTS).round() as usize;
-    segments.clamp(4, MAX_SEGMENTS - 1) + 1
+fn rod_segments(rest_length: f32, longest_rod: f32) -> usize {
+    let base = rest_length / REFERENCE_LENGTH * REFERENCE_SEGMENTS;
+    let detail_start = (longest_rod * HIGH_DETAIL_START).max(0.5 * REFERENCE_LENGTH);
+    let cap = MAX_SEGMENTS - 1;
+    let segments = if longest_rod > detail_start && rest_length > detail_start {
+        let blend = ((rest_length - detail_start) / (longest_rod - detail_start)).min(1.0);
+        base + (cap as f32 - base).max(0.0) * blend
+    } else {
+        base
+    };
+    (segments.round() as usize).clamp(4, cap) + 1
 }
 
 pub(crate) fn rod_rest_units(index: usize, segments: usize) -> f32 {
@@ -784,17 +901,90 @@ mod tests {
     }
 
     #[test]
-    fn rod_segments_scale_with_free_length_and_keep_the_caps() {
+    fn ten_hz_solves_ten_times_and_interpolates_on_the_other_frames() {
         let root = crate::hair_roots::reference_roots()[45];
-        let launch = downward_head_exit(root, 0.026, CLEARANCE);
-        for (scale, segments) in [(0.2, 4), (0.5, 4), (1.0, 8), (1.5, 12), (2.0, 12)] {
-            let length = scale * REFERENCE_LENGTH;
-            let guides =
-                RopeGuides::new(&[root], launch.y - length, Quat::IDENTITY, HairMotion::Rod);
-            let strand = &guides.strands[0];
-            assert_eq!(strand.chain.points().len(), segments + 2);
-            assert!((strand.link_length * segments as f32 - length).abs() < 1e-6);
+        let mut guides = RopeGuides::new(&[root], 0.74, Quat::IDENTITY, HairMotion::Rod);
+        let tuning = RodTuning {
+            wind_strength_percent: 100,
+            physics_rate: 3,
+            ..RodTuning::default()
+        };
+        let tip = |guides: &RopeGuides| {
+            let mut tip = Vec3::ZERO;
+            guides.for_each_preview_curve(|_, points| {
+                assert_eq!(points[0], root);
+                assert!(points.iter().all(|point| point.is_finite()));
+                tip = *points.last().unwrap();
+            });
+            tip
+        };
+        guides.advance(Quat::from_rotation_z(0.3), tuning);
+        let mut last_tip = tip(&guides);
+        let mut solved = Vec::new();
+        let mut interpolated = 0;
+        for frame in 1..=45 {
+            let phase = guides.gust_phase;
+            let angle = 0.8 * (frame as f32 * 0.09).sin();
+            guides.advance(Quat::from_rotation_z(angle), tuning);
+            let current_tip = tip(&guides);
+            if guides.gust_phase != phase {
+                solved.push(frame);
+            } else if last_tip.distance(current_tip) > 1e-5 {
+                interpolated += 1;
+            }
+            last_tip = current_tip;
         }
+        assert_eq!(solved, [5, 9, 14, 18, 23, 27, 32, 36, 41, 45]);
+        assert_eq!(interpolated, 35);
+    }
+
+    #[test]
+    fn switching_preview_rates_keeps_pending_time_and_rebases_the_displayed_sample() {
+        let root = crate::hair_roots::reference_roots()[45];
+        let mut slow = RopeGuides::new(&[root], 0.74, Quat::IDENTITY, HairMotion::Rod);
+        let mut full = slow.clone();
+        let mut tuning = RodTuning {
+            wind_strength_percent: 100,
+            physics_rate: 3,
+            ..RodTuning::default()
+        };
+        let pose = Quat::from_rotation_z(0.3);
+        slow.advance(pose, tuning);
+        slow.advance(pose, tuning);
+        assert_eq!(slow.preview.elapsed, PREVIEW_FRAME_TICKS);
+        let mut displayed_tip = Vec3::ZERO;
+        slow.for_each_preview_curve(|_, points| displayed_tip = *points.last().unwrap());
+
+        tuning.physics_rate = 2;
+        slow.advance(pose, tuning);
+        slow.for_each_preview_curve(|_, points| assert_eq!(*points.last().unwrap(), displayed_tip));
+        tuning.physics_rate = 0;
+        slow.advance(pose, tuning);
+        for _ in 0..4 {
+            full.advance(pose, tuning);
+        }
+        assert_eq!(slow.preview.elapsed, 0);
+        assert!(slow.preview.previous.is_empty());
+        assert!((slow.gust_phase - full.gust_phase).abs() < 1e-6);
+        assert!(slow.wind_baseline.distance(full.wind_baseline) < 1e-5);
+    }
+
+    #[test]
+    fn rod_segments_scale_with_free_length_and_keep_the_caps() {
+        for (length, segments) in [
+            (0.14, 4),
+            (0.34, 4),
+            (0.48, 6),
+            (0.56, 7),
+            (0.58, 8),
+            (0.60, 10),
+            (0.62, 11),
+            (0.64, 12),
+            (0.65, 12),
+        ] {
+            assert_eq!(rod_segments(length, 0.64), segments + 1);
+        }
+        assert_eq!(rod_segments(0.22, 0.22), 5);
     }
 
     #[test]
@@ -812,7 +1002,7 @@ mod tests {
         let [start, split, tip] = points[points.len() - 3..] else {
             unreachable!();
         };
-        assert_eq!(points.len(), 10);
+        assert_eq!(points.len(), MAX_SEGMENTS + 1);
         assert!((points[0].distance(tip) - REFERENCE_LENGTH).abs() < 1e-6);
         assert!((start.distance(split) - strand.link_length * TIP_LINK_FRACTION).abs() < 1e-6);
         assert!((split.distance(tip) - strand.link_length / 3.0).abs() < 1e-6);

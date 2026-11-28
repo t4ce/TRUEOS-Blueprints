@@ -46,6 +46,7 @@ mod dress;
 mod ear_detail;
 mod eye_detail;
 mod eye_sprite;
+mod face_tint;
 mod fire_light;
 mod floor;
 mod floor_material;

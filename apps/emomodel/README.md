@@ -201,6 +201,11 @@ The lit avatar gets its ear color from the skin mesh. The
 front ear normals. Both ears sample the same texture, using reflected UVs on
 the opposite side.
 
+The [packed face detail atlas](assets/AvatarSample_B-face-detail.png) stores the
+eyebrow and lash art beside a 128 × 144 RGB tint from the source face atlas.
+Skin, Reel, and Butterfly blend the tint into the lit face using the original
+skin UVs. The tint tile fits in the existing draw atlas.
+
 The default skin preview also samples a [32 × 32 belly normal crop](assets/AvatarSample_B-belly-normal.png)
 from the authored body atlas. It adds the original navel relief to the nearby
 vertex normals with two short folds and fades into the surrounding skin.

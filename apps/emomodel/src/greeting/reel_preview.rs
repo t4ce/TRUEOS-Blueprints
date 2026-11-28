@@ -16,6 +16,7 @@ use super::{
     dress::{self, Dress},
     eye_detail::{self, EyeDetail},
     eye_sprite::{self, EyeSprite},
+    face_tint::FaceTint,
     fire_light::FireLight,
     floor, floor_material,
     foot_contact::FootProbe,
@@ -71,6 +72,7 @@ const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
 const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1;
+const FACE_TINT_ORIGIN: [usize; 2] = [SATIN_COLUMN, HAIR_PALETTE_ROW + 2];
 // 13 solved links, a scalp join, and up to six final strokes per guide.
 const HAIR_VERTICES_PER_GUIDE: usize = 52 + 6 * 4;
 const HAIR_INDICES_PER_GUIDE: usize = 48 * 3 + 6 * back_hair::QUAD_INDICES.len();
@@ -80,7 +82,7 @@ const DRESS_ROUGHNESS: f32 = 0.55;
 const DRESS_PROJECTION_PEAK: f32 = 1.12;
 const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
 const MAX_ATLAS_WIDTH: usize = 1024;
-const ATLAS_WIDTHS: [usize; 2] = [512, MAX_ATLAS_WIDTH];
+const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
 const MODE_BLEND_NS: u64 = 400_000_000;
 const BUTTERFLY_HOLD_NS: u64 = 800_000_000;
 // Reserve nine groups for consecutive sketches with overlapping flights.
@@ -105,6 +107,8 @@ const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WI
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
 const _: () = assert!(HAIR_PALETTE_ROW + back_hair::PALETTE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(FACE_TINT_ORIGIN[0] + eye_detail::FACE_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(FACE_TINT_ORIGIN[1] + eye_detail::FACE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SPARK_COLUMN + SPARK_SIZE <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_ROW + SPARK_SIZE <= HAIRBAND_ROW);
 const _: () = assert!(EYE_ROW + sky_palette::HEIGHT <= HAIRBAND_ROW);
@@ -420,6 +424,7 @@ pub(super) struct Preview<'a> {
     material_slots: Vec<Option<usize>>,
     hairband: Hairband,
     eye_detail: EyeDetail,
+    face_tint: FaceTint,
     iris: EyeSprite,
     pupil: pupil::Transition,
     body_start: usize,
@@ -495,11 +500,8 @@ impl<'a> Preview<'a> {
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
         let eye_detail = EyeDetail::load(glb).await?;
+        let face_tint = FaceTint::prepare(glb, mesh, eye_detail.face_rgba())?;
         let iris = EyeSprite::load(eyes).await?;
-        ensure!(
-            eye_detail.rgba().len() == eye_detail::WIDTH * eye_detail::HEIGHT * 4,
-            "wrong reel eye detail extent"
-        );
         let body_tint = BodyTint::load(
             glb,
             mesh,
@@ -654,6 +656,7 @@ impl<'a> Preview<'a> {
             material_slots,
             hairband,
             eye_detail,
+            face_tint,
             iris,
             pupil: pupil::Transition::default(),
             body_start,
@@ -1347,10 +1350,16 @@ impl<'a> Preview<'a> {
             }
         };
         let skin_started = clock::monotonic_nanos();
+        let dimensions = Vec2::new(width as f32, height as f32);
+        let face_origin = Vec2::new(FACE_TINT_ORIGIN[0] as f32, FACE_TINT_ORIGIN[1] as f32);
         for &index in &self.source_vertices[..self.satin_start] {
             let uv = shade_uv(index);
             self.skin_uvs[index] = uv;
-            append(Vec3::from_array(pose.positions[index]), uv);
+            let material_uv = self
+                .face_tint
+                .coordinates(index)
+                .map_or(uv, |point| ((face_origin + point) / dimensions).to_array());
+            append(Vec3::from_array(pose.positions[index]), material_uv);
         }
         for &index in &self.source_vertices[self.satin_start..] {
             let normal = Vec3::from_array(pose.normals[index]);
@@ -1363,6 +1372,12 @@ impl<'a> Preview<'a> {
                 ],
             );
         }
+        self.face_tint.write(
+            &mut self.texture,
+            [width as usize, height as usize],
+            FACE_TINT_ORIGIN,
+            &self.skin_uvs,
+        );
         self.body_tint.write_tiles(
             &mut self.texture,
             [width as usize, height as usize],
@@ -1370,7 +1385,6 @@ impl<'a> Preview<'a> {
             |index| self.skin_uvs[index],
         );
         phases.skin_ns = clock::monotonic_nanos() - skin_started;
-        let dimensions = Vec2::new(width as f32, height as f32);
         for (index, uv) in self.body_tint.vertices() {
             append(
                 Vec3::from_array(pose.positions[index]),

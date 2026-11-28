@@ -162,48 +162,18 @@ impl<'a> Surface<'a> {
         material: &Material,
         texture: Option<&Texture>,
     ) {
-        self.mesh_with_lighting::<true>(camera, vertices, indices, material, texture);
-    }
-
-    pub(crate) fn flat_mesh(
-        &mut self,
-        camera: Camera,
-        vertices: &[Vertex],
-        indices: &[[u32; 3]],
-        material: &Material,
-        texture: Option<&Texture>,
-    ) {
-        self.mesh_with_lighting::<false>(camera, vertices, indices, material, texture);
-    }
-
-    fn mesh_with_lighting<const LIGHTING: bool>(
-        &mut self,
-        camera: Camera,
-        vertices: &[Vertex],
-        indices: &[[u32; 3]],
-        material: &Material,
-        texture: Option<&Texture>,
-    ) {
         let projected: Vec<_> = vertices
             .iter()
             .map(|vertex| Projected {
                 position: camera.project(vertex.position),
                 normal: vertex.normal,
-                shade: if LIGHTING {
-                    0.71 + 0.29 * vertex.normal.dot(camera.light).max(0.0)
-                } else {
-                    1.0
-                },
+                shade: 0.71 + 0.29 * vertex.normal.dot(camera.light).max(0.0),
                 uv: vertex.uv,
             })
             .collect();
-        let halfway = if LIGHTING {
-            (camera.light + camera.toward).normalize_or_zero()
-        } else {
-            Vec3::ZERO
-        };
+        let halfway = (camera.light + camera.toward).normalize_or_zero();
         for triangle in indices {
-            self.triangle::<LIGHTING>(
+            self.triangle(
                 triangle.map(|index| projected[index as usize]),
                 material,
                 texture,
@@ -212,7 +182,7 @@ impl<'a> Surface<'a> {
         }
     }
 
-    fn triangle<const LIGHTING: bool>(
+    fn triangle(
         &mut self,
         [a, b, c]: [Projected; 3],
         material: &Material,
@@ -254,17 +224,13 @@ impl<'a> Surface<'a> {
                     Alpha::Blend => color.w,
                 };
                 let base = color.truncate();
-                let color = if LIGHTING {
-                    let shade = wa * a.shade + wb * b.shade + wc * c.shade;
-                    if let Some(finish) = material.finish {
-                        let normal =
-                            (wa * a.normal + wb * b.normal + wc * c.normal).normalize_or_zero();
-                        finish.shade(base, shade, normal, halfway)
-                    } else {
-                        base * shade
-                    }
+                let shade = wa * a.shade + wb * b.shade + wc * c.shade;
+                let color = if let Some(finish) = material.finish {
+                    let normal =
+                        (wa * a.normal + wb * b.normal + wc * c.normal).normalize_or_zero();
+                    finish.shade(base, shade, normal, halfway)
                 } else {
-                    base
+                    base * shade
                 };
                 self.blend(index, color, alpha);
                 if alpha >= 0.98 {
@@ -430,89 +396,26 @@ impl<'a> Surface<'a> {
         self.line::<true>(camera.project(start), camera.project(end), color, 0.86);
     }
 
-    pub(crate) fn hair_tip(
-        &mut self,
-        camera: Camera,
-        points: &[Vec3],
-        threads: &[[Vec3; 2]],
-        palette: &Texture,
-        color_top: f32,
-        color_span: f32,
-    ) {
-        let color_span = color_span.max(1e-5);
-        let height = |point: Vec3| (color_top - point.y) / color_span;
-        let shade = |start: f32, end: f32| {
-            let span = end - start;
-            move |progress| {
-                let v = start + span * progress;
-                palette.sample(Vec2::new(0.5, v)).truncate()
-            }
-        };
-        let mut knots = points[1..]
-            .iter()
-            .map(|&point| (camera.project(point), height(point)));
-        let mut start = camera.project(points[0]);
-        let mut start_height = height(points[0]);
-        for (end, end_height) in knots.by_ref().take(2) {
-            self.stroke::<true, true>(start, end, shade(start_height, end_height), 1.0);
-            start = end;
-            start_height = end_height;
-        }
-        for (end, end_height) in knots {
-            self.stroke::<true, false>(start, end, shade(start_height, end_height), 1.0);
-            start = end;
-            start_height = end_height;
-        }
-        for &[root, end] in threads {
-            self.stroke::<true, false>(
-                camera.project(root),
-                camera.project(end),
-                shade(height(root), height(end)),
-                1.0,
-            );
-        }
+    pub(crate) fn hair_outline(&mut self, camera: Camera, start: Vec3, end: Vec3, color: Vec3) {
+        self.line::<true>(camera.project(start), camera.project(end), color, 1.0);
     }
 
     fn line<const WRITE_DEPTH: bool>(&mut self, start: Vec3, end: Vec3, color: Vec3, opacity: f32) {
-        self.stroke::<WRITE_DEPTH, false>(start, end, |_| color, opacity);
-    }
-
-    fn stroke<const WRITE_DEPTH: bool, const WIDE: bool>(
-        &mut self,
-        start: Vec3,
-        end: Vec3,
-        color_at: impl Fn(f32) -> Vec3,
-        opacity: f32,
-    ) {
         let span = (end - start).abs().truncate();
         let steps = (span.max_element().ceil() as u32).max(1);
-        // Center two adjacent pixels across the stroke's dominant screen axis.
-        let half_width = if !WIDE {
-            Vec3::ZERO
-        } else if span.x >= span.y {
-            0.5 * Vec3::Y
-        } else {
-            0.5 * Vec3::X
-        };
         for step in 0..=steps {
             let progress = step as f32 / steps as f32;
             let point = start.lerp(end, progress);
-            let mut color = None;
-            for p in [point - half_width, point + half_width]
-                .into_iter()
-                .take(if WIDE { 2 } else { 1 })
+            if point.x >= 0.0
+                && point.x < self.width as f32
+                && point.y >= 0.0
+                && point.y < self.height as f32
             {
-                if p.x >= 0.0 && p.x < self.width as f32 && p.y >= 0.0 && p.y < self.height as f32 {
-                    let index = p.y as usize * self.width + p.x as usize;
-                    if p.z > self.depth[index] {
-                        self.blend(
-                            index,
-                            *color.get_or_insert_with(|| color_at(progress)),
-                            opacity,
-                        );
-                        if WRITE_DEPTH {
-                            self.depth[index] = p.z;
-                        }
+                let index = point.y as usize * self.width + point.x as usize;
+                if point.z > self.depth[index] {
+                    self.blend(index, color, opacity);
+                    if WRITE_DEPTH {
+                        self.depth[index] = point.z;
                     }
                 }
             }
@@ -621,9 +524,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hair_tip_steps_from_two_pixels_to_one_and_respects_depth() {
+    fn hair_outline_is_one_pixel_wide_opaque_and_depth_tested() {
         const WIDTH: usize = 5;
-        const HEIGHT: usize = 15;
+        const HEIGHT: usize = 5;
         let camera = Camera {
             right: Vec3::X,
             up: Vec3::Y,
@@ -633,130 +536,32 @@ mod tests {
             offset: Vec2::ZERO,
             scale: 1.0,
         };
-        let base_color = [76, 62, 98, 255];
-        let tip_color = [103, 86, 126, 255];
-        let edge = [8, 6, 12, 255];
-        let palette = Texture {
-            width: 3,
-            height: 2,
-            pixels: vec![edge, base_color, edge, edge, tip_color, edge],
-        };
+        let color = [76, 62, 98, 255];
+        let ink = Vec3::new(76.0, 62.0, 98.0) / 255.0;
         let mut pixels = [0; WIDTH * HEIGHT * 4];
         let mut depth = [0.0; WIDTH * HEIGHT];
         let mut surface = Surface::new(WIDTH as u32, HEIGHT as u32, &mut pixels, &mut depth);
         surface.clear();
-        surface.depth[5 * WIDTH + 2] = 1.0;
-        surface.hair_tip(
-            camera,
-            &[1.0, 5.0, 9.0, 11.0, 13.0].map(|y| Vec3::new(2.0, -y, 0.5)),
-            &[],
-            &palette,
-            -1.0,
-            12.0,
-        );
-        let pixel = |x, y| {
-            let offset = (y * WIDTH + x) * 4;
-            &surface.pixels[offset..offset + 4]
-        };
-        for y in 1..=13 {
-            if y == 5 {
-                assert_eq!(pixel(2, y), BACKGROUND);
-            } else {
-                assert_ne!(pixel(2, y), BACKGROUND);
-                assert_eq!(surface.depth[y * WIDTH + 2], 0.5);
+        surface.depth[2 * WIDTH + 2] = 1.0;
+
+        let start = Vec3::new(2.25, -0.25, 0.5);
+        let end = Vec3::new(2.25, -4.25, 0.5);
+        surface.hair_outline(camera, start, end, ink);
+        let behind = -0.25 * Vec3::Z;
+        surface.hair_outline(camera, start + behind, end + behind, Vec3::X);
+
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let (expected_color, expected_depth) = match (x, y) {
+                    (2, 2) => (BACKGROUND, 1.0),
+                    (2, _) => (color, 0.5),
+                    _ => (BACKGROUND, f32::NEG_INFINITY),
+                };
+                let index = y * WIDTH + x;
+                assert_eq!(surface.pixels.as_chunks::<4>().0[index], expected_color);
+                assert_eq!(surface.depth[index], expected_depth);
             }
-            assert_eq!(pixel(1, y) != BACKGROUND, y <= 9);
-            assert_eq!(pixel(3, y), BACKGROUND);
         }
-        assert_eq!(pixel(2, 1), base_color);
-        assert_eq!(pixel(2, 13), tip_color);
-        assert_eq!(pixel(2, 14), BACKGROUND);
-
-        surface.clear();
-        surface.hair_tip(
-            camera,
-            &[1.0, 5.0, 9.0, 11.0, 13.0].map(|y| {
-                let x = if y == 5.0 || y == 11.0 { 4.0 } else { 2.0 };
-                Vec3::new(x, -y, 0.5)
-            }),
-            &[],
-            &palette,
-            -1.0,
-            12.0,
-        );
-        for y in [5, 11] {
-            let offset = (y * WIDTH + 4) * 4;
-            assert_ne!(surface.pixels[offset..offset + 4], BACKGROUND);
-        }
-
-        surface.clear();
-        surface.depth[10 * WIDTH + 3] = 1.0;
-        surface.hair_tip(
-            camera,
-            &[1.0, 5.0, 9.0, 11.0].map(|y| Vec3::new(2.0, -y, 0.5)),
-            &[[Vec3::new(2.0, -7.0, 0.5), Vec3::new(4.0, -13.0, 0.5)]],
-            &palette,
-            -1.0,
-            12.0,
-        );
-        for x in 0..WIDTH {
-            let offset = (13 * WIDTH + x) * 4;
-            let expected = if x == 4 { tip_color } else { BACKGROUND };
-            assert_eq!(surface.pixels[offset..offset + 4], expected);
-        }
-        let blocked = (10 * WIDTH + 3) * 4;
-        assert_eq!(surface.pixels[blocked..blocked + 4], BACKGROUND);
-        assert_eq!(surface.depth[10 * WIDTH + 3], 1.0);
-        assert_eq!(surface.depth[11 * WIDTH + 2], 0.5);
-        let removed_tail = (12 * WIDTH + 2) * 4;
-        assert_eq!(surface.pixels[removed_tail..removed_tail + 4], BACKGROUND);
-    }
-
-    #[test]
-    fn flat_mesh_preserves_texture_color_on_both_faces() {
-        let camera = Camera {
-            right: Vec3::X,
-            up: Vec3::Y,
-            toward: Vec3::Z,
-            light: Vec3::Z,
-            center: Vec3::ZERO,
-            offset: Vec2::ONE,
-            scale: 1.0,
-        };
-        let vertices = [
-            Vec3::new(-2.0, -2.0, 0.0),
-            Vec3::new(2.0, -2.0, 0.0),
-            Vec3::new(0.0, 2.0, 0.0),
-        ]
-        .map(|position| Vertex {
-            position,
-            normal: Vec3::NEG_Z,
-            uv: Vec2::ZERO,
-        });
-        let material = Material {
-            texture: None,
-            factor: Vec4::ONE,
-            alpha: Alpha::Opaque,
-            double_sided: true,
-            finish: None,
-        };
-        let color = [79, 62, 101, 255];
-        let texture = Texture {
-            width: 1,
-            height: 1,
-            pixels: vec![color],
-        };
-        let mut pixels = [0; 16];
-        let mut depth = [0.0; 4];
-        let mut surface = Surface::new(2, 2, &mut pixels, &mut depth);
-        for triangle in [[0, 1, 2], [0, 2, 1]] {
-            surface.clear();
-            surface.flat_mesh(camera, &vertices, &[triangle], &material, Some(&texture));
-            assert_eq!(surface.pixels[..4], color);
-        }
-        surface.clear();
-        surface.mesh(camera, &vertices, &[[0, 1, 2]], &material, Some(&texture));
-        assert_eq!(surface.pixels[..4], [56, 44, 72, 255]);
     }
 
     #[test]

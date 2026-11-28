@@ -32,6 +32,31 @@ pub const PALETTE_WIDTH: u32 = hair_hull::PALETTE_WIDTH;
 pub const PALETTE_HEIGHT: u32 = hair_hull::PALETTE_HEIGHT;
 /// Opaque base color sampled at the center of the procedural locks' root.
 pub const ROOT_SRGB: [u8; 3] = BACK_HAIR_PALETTE[0].1;
+/// Ink color used on the edges of the procedural locks.
+pub const OUTLINE_SRGB: [u8; 3] = hair_hull::OUTLINE_SRGB;
+
+/// Visit the existing strip edges and main tip of one solved guide in bind space.
+/// The root is inset under the scalp, as it is in the filled mesh.
+pub fn for_each_lock_outline(
+    index: usize,
+    points: &mut [Vec3],
+    tip_half_width: f32,
+    emit: impl FnMut(Vec3, Vec3),
+) -> usize {
+    let Some(root) = points.first_mut() else {
+        return 0;
+    };
+    let normal = (*root - HEAD_CENTER).normalize_or(Vec3::Z);
+    *root -= ROOT_INSET * normal;
+    let profile = LockProfile::for_guide(
+        index,
+        HAIR_ROOT_Y,
+        HAIR_ROOT_Y - HAIR_TIP_Y,
+        tip_half_width,
+        false,
+    );
+    hair_hull::for_each_outline(points, normal, profile, emit)
+}
 
 pub fn palette_rgba() -> Vec<u8> {
     let palette = lock_texture(&BACK_HAIR_PALETTE);
@@ -228,6 +253,10 @@ mod tests {
         hair.append_pose(&mut curves);
         let (roots, _) = back_hair_roots(true).unwrap();
         assert_eq!(curves.len(), 225);
+        assert_eq!(
+            curves.iter().map(|curve| curve.point_count as usize).max(),
+            Some(MAX_CURVE_POINTS)
+        );
         for (index, (curve, root)) in curves.iter().zip(roots).enumerate() {
             assert_eq!(curve.index(), index);
             assert!(
@@ -242,7 +271,11 @@ mod tests {
         let mut mesh = BackHairMesh::default();
         mesh.rebuild(&curves, 0.002);
         assert_eq!(mesh.strokes.len(), 1_238);
-        assert_eq!(mesh.triangles.len(), 5_932);
+        let strip_triangles: usize = curves
+            .iter()
+            .map(|curve| 4 * (usize::from(curve.point_count) - 3))
+            .sum();
+        assert_eq!(mesh.triangles.len(), strip_triangles);
         assert!(
             mesh.vertices
                 .iter()

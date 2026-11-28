@@ -1,10 +1,10 @@
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Quat, Vec2, Vec3, Vec4};
+use hair::{OUTLINE_SRGB, for_each_lock_outline};
 use std::io::Cursor;
 
 use crate::{
     Controls,
-    hair_hull::{BACK_HAIR_PALETTE, HairHull, LockProfile, ROOT_INSET, lock_texture},
     hair_roots::{back_hair_roots, checked_triangles},
     hair_rope::{HairMotion, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
@@ -14,14 +14,8 @@ use crate::{
 };
 
 const AVATAR: &[u8] = include_bytes!("../assets/avatar.glb");
+const CLOTHING_MATERIAL: &str = "N00_005_01_Shoes_01_CLOTH (Instance)";
 const WORLD_FLOW_DOWN: Vec3 = Vec3::NEG_Y;
-const LOCK_MATERIAL: Material = Material {
-    texture: None,
-    factor: Vec4::ONE,
-    alpha: Alpha::Opaque,
-    double_sided: true,
-    finish: None,
-};
 
 struct Part {
     vertices: Vec<Vertex>,
@@ -33,46 +27,8 @@ struct Part {
 #[derive(Default)]
 pub(crate) struct DrawCounts {
     pub(crate) triangles: usize,
-    pub(crate) tip_strokes: usize,
+    pub(crate) outline_segments: usize,
     pub(crate) segments: usize,
-}
-
-struct ProceduralHair {
-    mesh: HairHull,
-    lock_texture: Texture,
-    color_top: f32,
-    color_span: f32,
-}
-
-impl ProceduralHair {
-    fn new(color_top: f32, color_span: f32) -> Self {
-        Self {
-            mesh: HairHull::default(),
-            lock_texture: lock_texture(&BACK_HAIR_PALETTE),
-            color_top,
-            color_span,
-        }
-    }
-
-    fn rebuild(&mut self, ropes: &RopeGuides, camera_scale: f32, high_offshoot: bool) {
-        self.mesh.clear();
-        let tip_half_width = camera_scale.recip();
-        ropes.for_each_curve(|index, points| {
-            let scalp_normal = (points[0] - HEAD_CENTER).normalize_or(Vec3::Z);
-            points[0] -= ROOT_INSET * scalp_normal;
-            self.mesh.append_lock(
-                points,
-                scalp_normal,
-                LockProfile::for_guide(
-                    index,
-                    self.color_top,
-                    self.color_span,
-                    tip_half_width,
-                    high_offshoot,
-                ),
-            );
-        });
-    }
 }
 
 pub(crate) struct Scene {
@@ -83,7 +39,7 @@ pub(crate) struct Scene {
     textures: Vec<Texture>,
     solver: Option<Solver>,
     ropes: Option<RopeGuides>,
-    hull: Option<ProceduralHair>,
+    rod_outlines: bool,
     water: Option<WaterPass>,
     camera_scale: Option<f32>,
     camera_center: Option<Vec3>,
@@ -113,7 +69,7 @@ impl Scene {
         let mut parts = asset
             .meshes()
             .flat_map(|mesh| mesh.primitives())
-            .map(|primitive| load_part(primitive, blob))
+            .map(|primitive| load_part(primitive, blob, controls.layers.jacket))
             .collect::<Result<Vec<_>>>()?;
         // Masked/opaque surfaces establish the depth used by eye overlays.
         parts.sort_by_key(|part| matches!(part.material.alpha, Alpha::Blend));
@@ -132,13 +88,6 @@ impl Scene {
                     RopeGuides::new(&roots, tip_y, pose, motion)
                 }
             });
-        let hull = rods.then(|| {
-            let (color_top, color_span) = hair_bounds
-                .map(|(low, high)| (high.y, high.y - low.y))
-                .filter(|(_, span)| *span > 0.0)
-                .unwrap_or((1.49, 0.74));
-            ProceduralHair::new(color_top, color_span)
-        });
         let solver = (ropes.is_none() || controls.layers.field).then(|| {
             roots.truncate(base_count);
             Solver::new(WORLD_FLOW_DOWN, pose, roots)
@@ -184,7 +133,7 @@ impl Scene {
             textures,
             solver,
             ropes,
-            hull,
+            rod_outlines: rods,
             water: controls.water.then(WaterPass::default),
             camera_scale,
             camera_center,
@@ -229,7 +178,7 @@ impl Scene {
 
     pub(crate) fn draw(&mut self, controls: Controls, pixels: &mut [u8]) -> DrawCounts {
         let layers = controls.layers;
-        let reference_hair = layers.hair && self.hull.is_none();
+        let reference_hair = layers.hair && !self.rod_outlines;
         let key = (
             [
                 controls.yaw,
@@ -293,30 +242,17 @@ impl Scene {
             drawn.triangles = water.triangles.len();
         } else {
             if layers.hair
-                && let (Some(hull), Some(ropes)) = (&mut self.hull, &self.ropes)
+                && self.rod_outlines
+                && let Some(ropes) = &self.ropes
             {
-                hull.rebuild(ropes, camera.scale, controls.high_offshoot);
-                target.flat_mesh(
-                    camera,
-                    &hull.mesh.vertices,
-                    &hull.mesh.triangles,
-                    &LOCK_MATERIAL,
-                    Some(&hull.lock_texture),
-                );
-                for tip in &hull.mesh.tips {
-                    let points = tip.stroke_points();
-                    let threads = tip.threads();
-                    target.hair_tip(
-                        camera,
-                        points,
-                        threads,
-                        &hull.lock_texture,
-                        hull.color_top,
-                        hull.color_span,
-                    );
-                    drawn.tip_strokes += points.len() - 1 + threads.len();
-                }
-                drawn.triangles = hull.mesh.triangles.len();
+                let color = Vec3::from_array(OUTLINE_SRGB.map(f32::from)) / 255.0;
+                let tip_half_width = camera.scale.recip();
+                ropes.for_each_preview_curve(|index, points| {
+                    drawn.outline_segments +=
+                        for_each_lock_outline(index, points, tip_half_width, |start, end| {
+                            target.hair_outline(camera, start, end, color);
+                        });
+                });
             }
             if layers.field
                 && let Some(solver) = &self.solver
@@ -404,7 +340,7 @@ fn world_to_avatar(controls: Controls) -> Quat {
     Quat::from_axis_angle(right, -controls.tilt) * spin
 }
 
-fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8]) -> Result<Part> {
+fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> Result<Part> {
     ensure!(
         primitive.mode() == gltf::mesh::Mode::Triangles,
         "expected triangles in the static avatar"
@@ -436,8 +372,14 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8]) -> Result<Part> {
         .context("avatar is missing triangle indices")?
         .into_u32()
         .collect();
-    let triangles = checked_triangles(&indices, vertices.len()).context("avatar mesh")?;
+    let mut triangles = checked_triangles(&indices, vertices.len())
+        .context("avatar mesh")?
+        .to_vec();
     let source = primitive.material();
+    if !show_jacket && source.name() == Some(CLOTHING_MATERIAL) {
+        // The fixture packs the jacket in its own UV island, left of the skirt and shoes.
+        triangles.retain(|triangle| triangle.iter().any(|&i| vertices[i as usize].uv.x >= 0.65));
+    }
     let pbr = source.pbr_metallic_roughness();
     let material = Material {
         texture: pbr
@@ -457,7 +399,7 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8]) -> Result<Part> {
     };
     Ok(Part {
         vertices,
-        triangles: triangles.to_vec(),
+        triangles,
         material,
         back_hair: source.name() == Some("Back Hair"),
     })
@@ -500,7 +442,7 @@ fn reference_back_hair() -> Part {
         .flat_map(|mesh| mesh.primitives())
         .find(|primitive| primitive.material().name() == Some("Back Hair"))
         .unwrap();
-    load_part(primitive, asset.blob.as_deref().unwrap()).unwrap()
+    load_part(primitive, asset.blob.as_deref().unwrap(), true).unwrap()
 }
 
 #[cfg(test)]
@@ -509,7 +451,7 @@ mod tests {
     use crate::hair_roots::reference_roots;
 
     #[test]
-    fn each_guide_draws_two_strips_and_a_tip_with_one_thread() {
+    fn rod_hair_draws_only_the_outline_layer_for_all_guides() {
         let (roots, base) = back_hair_roots(true).unwrap();
         assert_eq!(base, 150);
         assert_eq!(&roots[..base], reference_roots());
@@ -520,6 +462,7 @@ mod tests {
             yaw: core::f32::consts::PI,
             ..Controls::default()
         };
+        controls.layers.avatar = false;
         controls.layers.body_obstacles = false;
         controls.layers.guides = false;
         controls.layers.field = false;
@@ -530,33 +473,24 @@ mod tests {
         scene.ropes.as_ref().unwrap().for_each_curve(|_, points| {
             links += points.len() - 1;
         });
-        let tips = &scene.hull.as_ref().unwrap().mesh.tips;
-        let short_main_tips = tips
-            .iter()
-            .filter(|tip| tip.stroke_points().len() == 4)
-            .count();
-        assert!((roots.len() / 2).abs_diff(short_main_tips) <= 1);
-        // A shortened main tip skips its final stroke.
-        assert_eq!(drawn.triangles, 4 * (links - 2 * roots.len()));
-        assert_eq!(drawn.tip_strokes, 5 * roots.len() - short_main_tips);
+        let edge_segments = 4 * (links - roots.len());
+        let tip_segments = drawn.outline_segments - edge_segments;
+        assert!((3 * roots.len()..=4 * roots.len()).contains(&tip_segments));
+        assert_eq!(drawn.triangles, 0);
         assert_eq!(drawn.segments, 0);
         assert_eq!(scene.guide_count(), roots.len());
+        let outline_rgba = [OUTLINE_SRGB[0], OUTLINE_SRGB[1], OUTLINE_SRGB[2], 255];
+        assert!(pixels.as_chunks::<4>().0.contains(&outline_rgba));
 
-        let baseline_tips: Vec<_> = tips.iter().map(|tip| tip.threads()[0]).collect();
-        controls.high_offshoot = true;
-        let more = scene.draw(controls, &mut pixels);
-        let tips = &scene.hull.as_ref().unwrap().mesh.tips;
-        assert_eq!(more.tip_strokes, drawn.tip_strokes + roots.len());
-        assert_eq!(more.triangles, drawn.triangles);
-        for (tip, baseline) in tips.iter().zip(baseline_tips) {
-            assert_eq!(tip.threads().len(), 2);
-            assert_eq!(tip.threads()[0], baseline);
-        }
-        controls.high_offshoot = false;
-        assert_eq!(
-            scene.draw(controls, &mut pixels).tip_strokes,
-            drawn.tip_strokes
-        );
+        controls.layers.hair = false;
+        let hidden = scene.draw(controls, &mut pixels);
+        assert_eq!(hidden.outline_segments, 0);
+        assert!(!pixels.as_chunks::<4>().0.contains(&outline_rgba));
+
+        controls.layers.guides = true;
+        let guides = scene.draw(controls, &mut pixels);
+        assert_eq!(guides.outline_segments, 0);
+        assert_eq!(guides.segments, links);
     }
 
     #[test]
@@ -569,7 +503,7 @@ mod tests {
             .unwrap();
         let mut parts = accessory
             .primitives()
-            .map(|part| load_part(part, blob).unwrap());
+            .map(|part| load_part(part, blob, true).unwrap());
         let stars = parts.next().unwrap();
         let pins = parts.next().unwrap();
         assert!(parts.next().is_none());
