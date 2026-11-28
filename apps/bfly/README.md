@@ -175,3 +175,28 @@ python3 tools/render_bfly.py --frames 60
 The [R8 cache contract](shaders/intel-r8-contract.md) records the coupled
 host GPU run. The [Gen12 stage state](shaders/trueos/intel-stage-state.md)
 describes the two texture-demo passes.
+
+## Fast diffraction preview
+
+Run the standalone material preview from `apps/bfly` on Ubuntu. It uses the
+host OpenCL runtime to compile and render the GLSL material on a foil swatch.
+The window needs `python3-gi` and `gir1.2-gtk-4.0`. PNG capture needs
+`python3-pil` and can run without a desktop session.
+
+```sh
+python3 -B tools/diffraction_lab/preview.py
+python3 -B tools/diffraction_lab/preview.py --orders 1 --capture /tmp/fast-diffraction.png
+```
+
+Use the yaw and pitch sliders or the arrow keys to sweep the view angle.
+The strength slider blends in the diffraction, with zero showing the base
+foil. Press **1**, **2**, or **3** to set the number of diffraction orders.
+**R** resets the controls and **Esc** closes the window. The status line
+shows OpenCL kernel time and excludes pixel readback and display.
+
+The material follows the supplied Blender file's **Fast** graph with 2,000 nm
+grating spacing, 1.5 order decay, and a wavelength lookup sampled from Cycles.
+One order is the cheapest setting and three is the Blender material's default.
+The preview uses an analytic foil shape and a simple metallic highlight to make
+the material easy to tune. The planned F6 pass can reuse `fastDiffraction` for
+F5's inset fill and keep both of F5's outline passes.

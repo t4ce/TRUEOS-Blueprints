@@ -16,11 +16,21 @@ const PNGS: [&[u8]; 2] = [
     include_bytes!("../../assets/AvatarSample_B-body-tint.png"),
     include_bytes!("../../assets/AvatarSample_B-body-marks.png"),
 ];
-const MASK_ATLASES: [[usize; 2]; 2] = [[34, 29], [64, 64]];
+const BELLY_MASK_EXTENT: [usize; 2] = [18, 32];
+const CHEST_MASK_EXTENT: [usize; 2] = [25, 29];
+const MASK_ATLASES: [[usize; 2]; 2] = [
+    [
+        BELLY_MASK_EXTENT[0] + CHEST_MASK_EXTENT[0],
+        BELLY_MASK_EXTENT[1],
+    ],
+    [64, 64],
+];
 const BODY_ATLAS_SIZE: f32 = 1024.0;
 const TILE_HEIGHT: usize = 40;
 pub(super) const WIDTH: usize = 40;
 pub(super) const HEIGHT: usize = TILE_HEIGHT * 3;
+const TILE_EXTENT: [usize; 2] = [WIDTH, TILE_HEIGHT];
+pub(super) const BELLY_TILE_EXTENT: [usize; 2] = [64, 100];
 const MARK_COLUMNS: usize = 3;
 pub(super) const MARKS_EXTENT: [usize; 2] = [
     WIDTH * MARK_COLUMNS,
@@ -40,10 +50,11 @@ struct Mask {
 }
 
 const BELLY: Mask = Mask {
-    origin: Vec2::new(254.0, 725.0),
-    span: Vec2::new(4.5, 8.0),
+    // Shorten the vertical mapping around the mesh dimple at V = 729.3.
+    origin: Vec2::new(254.0, 726.72),
+    span: Vec2::new(4.5, 4.8),
     offset: [0, 0],
-    size: [9, 16],
+    size: BELLY_MASK_EXTENT,
     atlas: BODY_TINT,
     uv_to_mark: None,
     mirror_u: false,
@@ -56,8 +67,8 @@ impl Mask {
         Self {
             origin: center - span * 0.5,
             span,
-            offset: [9, 0],
-            size: [25, 29],
+            offset: [BELLY_MASK_EXTENT[0], 0],
+            size: CHEST_MASK_EXTENT,
             atlas: BODY_TINT,
             uv_to_mark: None,
             mirror_u,
@@ -137,6 +148,7 @@ pub(super) struct BodyTint {
 struct TintTile {
     mask: Mask,
     atlas_origin: [usize; 2],
+    extent: [usize; 2],
     triangles: Vec<Triangle>,
     texels: Vec<Texel>,
     origin: Vec2,
@@ -148,6 +160,7 @@ impl BodyTint {
     pub(super) async fn load(
         glb: &[u8],
         mesh: &Mesh,
+        belly_origin: [usize; 2],
         [body_x, body_y]: [usize; 2],
         [marks_x, marks_y]: [usize; 2],
     ) -> Result<Self> {
@@ -179,23 +192,25 @@ impl BodyTint {
         // 2190). Their UVs mirror about U=0.25.
         let center = Vec2::new(225.4891, 640.6290);
         let opposite = Vec2::new(BODY_ATLAS_SIZE * 0.5 - center.x, center.y);
-        let tile =
-            |mask: Mask, origin| TintTile::new(mesh, &coords, &rgba[mask.atlas], mask, origin);
+        let tile = |mask: Mask, origin, extent| {
+            TintTile::new(mesh, &coords, &rgba[mask.atlas], mask, origin, extent)
+        };
         let mut tiles = Vec::with_capacity(3 + marks::PLACEMENTS.len());
-        for (slot, mask) in [
-            BELLY,
-            Mask::chest(center, false),
-            Mask::chest(opposite, true),
-        ]
-        .into_iter()
-        .enumerate()
+        tiles.push(tile(BELLY, belly_origin, BELLY_TILE_EXTENT)?);
+        for (slot, mask) in [Mask::chest(center, false), Mask::chest(opposite, true)]
+            .into_iter()
+            .enumerate()
         {
-            tiles.push(tile(mask, [body_x, body_y + slot * TILE_HEIGHT])?);
+            tiles.push(tile(
+                mask,
+                [body_x, body_y + (slot + 1) * TILE_HEIGHT],
+                TILE_EXTENT,
+            )?);
         }
         for (slot, placement) in marks::PLACEMENTS.iter().enumerate() {
             let x = marks_x + slot % MARK_COLUMNS * WIDTH;
             let y = marks_y + slot / MARK_COLUMNS * TILE_HEIGHT;
-            tiles.push(tile(placement.mask(), [x, y])?);
+            tiles.push(tile(placement.mask(), [x, y], TILE_EXTENT)?);
         }
         // Every tile replaces its triangles' indices. Keep source triangles
         // disjoint so a later tile cannot hide an earlier mark.
@@ -281,6 +296,7 @@ impl TintTile {
         rgba: &[u8],
         mask: Mask,
         atlas_origin: [usize; 2],
+        extent: [usize; 2],
     ) -> Result<Self> {
         let min = mask.origin / BODY_ATLAS_SIZE;
         let max = (mask.origin + mask.span) / BODY_ATLAS_SIZE;
@@ -312,11 +328,12 @@ impl TintTile {
             |(min, max), uv| (min.min(uv), max.max(uv)),
         );
         // Keep a one-texel gutter so the tile cannot sample neighboring atlas regions.
-        let scale = Vec2::new((WIDTH - 2) as f32, (TILE_HEIGHT - 2) as f32) / (max - min);
+        let [width, height] = extent;
+        let scale = Vec2::new((width - 2) as f32, (height - 2) as f32) / (max - min);
         let origin = min - scale.recip();
-        let mut texels = Vec::with_capacity(WIDTH * TILE_HEIGHT);
-        for row in 0..TILE_HEIGHT {
-            for column in 0..WIDTH {
+        let mut texels = Vec::with_capacity(width * height);
+        for row in 0..height {
+            for column in 0..width {
                 let uv = origin + Vec2::new(column as f32 + 0.5, row as f32 + 0.5) / scale;
                 let (triangle, weights) = triangle_sample(&triangles, uv);
                 texels.push(Texel {
@@ -330,6 +347,7 @@ impl TintTile {
         Ok(Self {
             mask,
             atlas_origin,
+            extent,
             triangles,
             texels,
             origin,
@@ -367,6 +385,7 @@ impl TintTile {
     ) {
         let [width, height] = extent;
         let [left, top] = self.atlas_origin;
+        let tile_width = self.extent[0];
         let dimensions = Vec2::new(width as f32, height as f32);
         self.shade_uvs.clear();
         self.shade_uvs.extend(self.triangles.iter().map(|triangle| {
@@ -381,7 +400,7 @@ impl TintTile {
             let column = (uv.x as usize).min(width - 1);
             let row = (uv.y as usize).min(height - 1);
             let source = (row * width + column) * 4;
-            let target = ((top + index / WIDTH) * width + left + index % WIDTH) * 4;
+            let target = ((top + index / tile_width) * width + left + index % tile_width) * 4;
             let tint = if top_row
                 .is_none_or(|start| Surface::at_row(row.saturating_sub(start)) == Surface::Skin)
             {

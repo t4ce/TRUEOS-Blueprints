@@ -15,13 +15,13 @@ const FRAME_FILL: f32 = 0.86;
 #[cfg(any(target_os = "trueos", test))]
 const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-skin.bin");
 #[cfg(any(target_os = "trueos", test))]
-const BACK_HAIR_SKIN_BODY_TRIANGLES: usize = 10_022;
+const BACK_HAIR_SKIN_BODY_TRIANGLES: usize = 9_934;
 #[cfg(any(target_os = "trueos", test))]
 const _: () = assert!(BACK_HAIR_SKIN.len() == BACK_HAIR_SKIN_BODY_TRIANGLES.div_ceil(8));
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
     // These source triangles match the separated Blender clips and hairband by position.
-    matches!(index, 643..=669 | 3925..=4151 | 4972..=4977)
+    matches!(index, 642..=668 | 3924..=4150 | 4971..=4976)
 }
 
 pub(super) struct Mesh {
@@ -338,7 +338,7 @@ mod tests {
         {
             let satin = mesh.is_back_hair_skin_triangle(triangle);
             if satin {
-                assert!((4_232..14_254).contains(&triangle));
+                assert!((3_440..13_374).contains(&triangle));
                 satin_triangles += 1;
             }
             assert_eq!(
@@ -360,13 +360,13 @@ mod tests {
         let reference = prepare(glb, 640, 560).unwrap();
         let procedural = prepare_materials(glb, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
         assert_eq!(procedural.vertices, reference.vertices);
-        assert_eq!(procedural.hair_triangle_count, 2_294);
+        assert_eq!(procedural.hair_triangle_count, 2_293);
         let hair_start = reference.triangle_count - reference.hair_triangle_count;
         let triangles = reference.indices.as_chunks::<3>().0;
-        let expected = triangles[..hair_start + 643]
+        let expected = triangles[..hair_start + 642]
             .iter()
-            .chain(&triangles[hair_start + 670..hair_start + 1_501])
-            .chain(&triangles[hair_start + 4_152..hair_start + 4_972]);
+            .chain(&triangles[hair_start + 669..hair_start + 1_500])
+            .chain(&triangles[hair_start + 4_151..hair_start + 4_971]);
         assert!(procedural.indices.as_chunks::<3>().0.iter().eq(expected));
     }
 
@@ -393,9 +393,9 @@ mod tests {
             );
         }
         let source_triangles = source_indices.as_chunks::<3>().0;
-        let (face, body_and_hair) = source_triangles.split_at(4_232);
-        let (body, hair) = body_and_hair.split_at(10_022);
-        assert_eq!(hair.len(), 10_634);
+        let (face, body_and_hair) = source_triangles.split_at(3_440);
+        let (body, hair) = body_and_hair.split_at(BACK_HAIR_SKIN_BODY_TRIANGLES);
+        assert_eq!(hair.len(), 10_633);
         let mesh = prepare(glb, 640, 560).unwrap();
         assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 8_522);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());

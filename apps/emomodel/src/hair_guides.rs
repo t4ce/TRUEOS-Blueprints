@@ -106,11 +106,11 @@ mod tests {
             .unwrap();
         let blob = asset.blob.as_deref().unwrap();
         let mask = back_hair_mask(&primitive, blob).unwrap();
-        assert_eq!(mask.len(), 10_634);
+        assert_eq!(mask.len(), 10_633);
         for (triangle, &replaced) in mask.iter().enumerate() {
             assert_eq!(
                 replaced,
-                (1501..3925).contains(&triangle) || triangle >= 4978
+                (1500..3924).contains(&triangle) || triangle >= 4977
             );
         }
         let reader = primitive.reader(|_| Some(blob));

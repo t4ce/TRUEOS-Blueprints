@@ -99,6 +99,8 @@ const _: () = assert!(HEART_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(LIGHT_ROW + top::COVERAGE_ROWS <= EYE_ROW);
 const _: () = assert!(BODY_TINT_COLUMN + body_tint::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(LIGHT_ROW + body_tint::HEIGHT <= EYE_ROW);
+const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= IRIS_COLUMN);
+const _: () = assert!(LIGHT_ROW + body_tint::BELLY_TILE_EXTENT[1] <= EYE_ROW);
 const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WIDTHS[0]);
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
 const _: () = assert!(HAIR_PALETTE_ROW + back_hair::PALETTE_HEIGHT <= CONTACT_ROW);
@@ -498,6 +500,7 @@ impl<'a> Preview<'a> {
         let body_tint = BodyTint::load(
             glb,
             mesh,
+            [0, LIGHT_ROW],
             [BODY_TINT_COLUMN, LIGHT_ROW],
             [BODY_MARKS_COLUMN, HAIRBAND_ROW],
         )

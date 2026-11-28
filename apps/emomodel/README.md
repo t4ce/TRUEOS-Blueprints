@@ -200,8 +200,8 @@ from the authored body atlas. It adds the original navel relief to the nearby
 vertex normals with two short folds and fades into the surrounding skin.
 Skin and Butterfly sample a [24 × 24 pelvis normal crop](assets/AvatarSample_B-pelvis-normal.png).
 The lit preview samples [body tint masks](assets/AvatarSample_B-body-tint.png)
-on the original body UVs. One mask shades the navel, and a mirrored grayscale
-reference crop shades the two chest details on exposed skin. The lighting
+on the original body UVs. An 18 × 32 mask shades the navel, and a mirrored
+grayscale reference crop shades the two chest details on exposed skin. The lighting
 study uses the full body normal atlas and the same two folds.
 The [64 × 64 body marks atlas](assets/AvatarSample_B-body-marks.png)
 places the same beauty spot at three sizes and repeats the brown, pink, and
@@ -259,12 +259,14 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The 1,612,156-byte GLB contains 31,812 triangles in three meshes and seven
-material sections. It retains the skinning data and the 54 humanoid
-node mappings in `extras.humanoidBones`. It uses plain materials and contains
+The GLB contains 30,931 triangles in three meshes and seven material sections.
+The cleaned face, body, and short-hair topology uses the canonical vertex slots
+and skin weights for the installed motion clips. The renderer compacts the
+vertices referenced by each draw. The 54 humanoid node mappings are in
+`extras.humanoidBones`. The GLB uses plain materials and contains
 zero textures, facial morph targets, or animation clips. The source VRM
 contains a joint hierarchy and bind data for posing but no glTF animation
-tracks. The body and face skin sections total 14,254 triangles and can be
+tracks. The body and face skin sections total 13,374 triangles and can be
 selected for a body-only preview.
 
 The source is [AvatarSample_B by VRoid Project](https://hub.vroid.com/en/characters/7939147878897061040/models/2292219474373673889).
