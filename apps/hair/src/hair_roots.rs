@@ -1,4 +1,65 @@
+use anyhow::{Context, Result, ensure};
 use glam::Vec3;
+
+const BACK_HAIR_ANCHOR: &[u8] = include_bytes!("../assets/back-hair-anchor-surface.glb");
+
+pub(crate) fn back_hair_roots(include_extra: bool) -> Result<(Vec<Vec3>, usize)> {
+    let asset =
+        gltf::Gltf::from_slice(BACK_HAIR_ANCHOR).context("parse back-hair anchor surface")?;
+    let blob = asset
+        .blob
+        .as_deref()
+        .context("back-hair anchor has no embedded buffer")?;
+    let primitive = asset
+        .meshes()
+        .find(|mesh| mesh.name() == Some("Back Hair AnkorSurf"))
+        .and_then(|mesh| mesh.primitives().next())
+        .context("missing Back Hair AnkorSurf mesh")?;
+    let reader = primitive.reader(|_| Some(blob));
+    let mut positions: Vec<_> = reader
+        .read_positions()
+        .context("back-hair anchor is missing positions")?
+        .map(Vec3::from_array)
+        .collect();
+    ensure!(
+        !positions.is_empty() && positions.iter().all(|position| position.is_finite()),
+        "invalid back-hair anchor vertices"
+    );
+    let base_count = positions.len();
+    if include_extra {
+        ensure!(
+            primitive.mode() == gltf::mesh::Mode::Triangles,
+            "expected triangles in the back-hair anchor surface"
+        );
+        let indices: Vec<_> = reader
+            .read_indices()
+            .context("back-hair anchor is missing triangle indices")?
+            .into_u32()
+            .collect();
+        let triangles =
+            checked_triangles(&indices, base_count).context("back-hair anchor surface")?;
+        extend_roots(&mut positions, triangles, base_count / 2);
+        ensure!(
+            positions.len() == base_count + base_count / 2,
+            "back-hair anchor surface could not fit the extra guides"
+        );
+    }
+    Ok((positions, base_count))
+}
+
+pub(crate) fn checked_triangles(indices: &[u32], vertices: usize) -> Result<&[[u32; 3]]> {
+    let (triangles, extra) = indices.as_chunks::<3>();
+    ensure!(
+        extra.is_empty() && indices.iter().all(|&index| (index as usize) < vertices),
+        "invalid triangle indices"
+    );
+    Ok(triangles)
+}
+
+#[cfg(test)]
+pub(crate) fn reference_roots() -> Vec<Vec3> {
+    back_hair_roots(false).unwrap().0
+}
 
 pub(crate) fn extend_roots(roots: &mut Vec<Vec3>, triangles: &[[u32; 3]], extra: usize) {
     if extra == 0 {

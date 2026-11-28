@@ -9,6 +9,7 @@ const STRETCH_LIMIT: f32 = 1.42;
 const MAX_SPEED: f32 = 5.0;
 const MAX_SPRING_FORCE: f32 = 900.0;
 
+#[derive(Clone)]
 pub(crate) struct Spring {
     positions: [Vec3; POINTS],
     velocities: [Vec3; POINTS],

@@ -1,0 +1,260 @@
+//! Procedural back hair shared by the Hair preview and animated avatars.
+
+mod geometry;
+#[path = "../shaders/hair_hull.rs"]
+mod hair_hull;
+mod hair_rod;
+// The standalone preview uses all three solvers and body proxies. The avatar
+// driver below uses the rod and supplies its own animated body projection.
+mod hair_roots;
+#[allow(dead_code)]
+mod hair_rope;
+mod hair_spring;
+#[allow(dead_code)]
+mod obstacle;
+
+use anyhow::Result;
+use glam::{Mat4, Vec2, Vec3};
+
+pub use geometry::HairVertex;
+use hair_hull::{BACK_HAIR_PALETTE, HairHull, LockProfile, ROOT_INSET, lock_texture};
+use hair_roots::back_hair_roots;
+use hair_rope::{GuidePose, MAX_SEGMENTS, RopeGuides};
+use obstacle::HEAD_CENTER;
+
+// The authored Back Hair slot in avatar.glb, without pulling the full avatar
+// and its texture atlas into the animated avatar's binary a second time.
+const HAIR_TIP_Y: f32 = 0.741_084_6;
+const HAIR_ROOT_Y: f32 = 1.476_112;
+const MAX_CURVE_POINTS: usize = MAX_SEGMENTS + 2;
+
+pub const PALETTE_WIDTH: u32 = hair_hull::PALETTE_WIDTH;
+pub const PALETTE_HEIGHT: u32 = hair_hull::PALETTE_HEIGHT;
+/// Opaque base color sampled at the center of the procedural locks' root.
+pub const ROOT_SRGB: [u8; 3] = BACK_HAIR_PALETTE[0].1;
+
+pub fn palette_rgba() -> Vec<u8> {
+    let palette = lock_texture(&BACK_HAIR_PALETTE);
+    debug_assert_eq!(
+        [palette.width, palette.height],
+        [PALETTE_WIDTH, PALETTE_HEIGHT]
+    );
+    palette.pixels.into_iter().flatten().collect()
+}
+
+#[derive(Clone)]
+pub struct BackHair {
+    guides: RopeGuides,
+}
+
+impl BackHair {
+    /// Start the authored rod guides at the head's animated position and rotation.
+    pub fn new(head_from_bind: Mat4) -> Result<Self> {
+        let pose = GuidePose::from_head(head_from_bind);
+        let (roots, base_count) = back_hair_roots(true)?;
+        let guides = RopeGuides::for_head(&roots, base_count, HAIR_TIP_Y, pose);
+        Ok(Self { guides })
+    }
+
+    /// Advance one 45 Hz animation frame. The body projection operates on
+    /// world-space points after they have been checked against the head.
+    pub fn step(
+        &mut self,
+        head_from_bind: Mat4,
+        wind_acceleration: Vec3,
+        project: impl FnMut(Vec3) -> Vec3,
+    ) {
+        self.guides.advance_head(
+            GuidePose::from_head(head_from_bind),
+            wind_acceleration,
+            project,
+        );
+    }
+
+    pub fn guide_count(&self) -> usize {
+        self.guides.len()
+    }
+
+    pub fn append_pose(&self, out: &mut Vec<HairCurve>) {
+        self.guides.for_each_curve(|index, points| {
+            out.push(HairCurve::new(index, points, self.guides.pose));
+        });
+    }
+
+    /// Blend guide directions toward a full pose from `append_pose` while
+    /// keeping the roots attached and preserving the lengths of the live links.
+    pub fn append_loop_pose(&self, reference: &[HairCurve], blend: f32, out: &mut Vec<HairCurve>) {
+        if blend <= 0.0 {
+            self.append_pose(out);
+            return;
+        }
+        debug_assert_eq!(self.guide_count(), reference.len());
+        let pose = self.guides.pose;
+        self.guides.for_each_curve(|index, points| {
+            let mut curve = HairCurve::new(index, points, pose);
+            let target = &reference[index];
+            debug_assert_eq!(
+                (curve.index, curve.point_count),
+                (target.index, target.point_count)
+            );
+            for i in 2..points.len() {
+                let live = points[i] - points[i - 1];
+                let reference_link = target.points[i] - target.points[i - 1];
+                let direction =
+                    pose.direction_to_bind(target.pose.direction_to_world(reference_link));
+                let direction = live
+                    .lerp(direction, blend)
+                    .normalize_or(direction.normalize_or_zero());
+                curve.points[i] = curve.points[i - 1] + direction * live.length();
+            }
+            out.push(curve);
+        });
+    }
+}
+
+#[derive(Clone, Copy)]
+pub struct HairCurve {
+    points: [Vec3; MAX_CURVE_POINTS],
+    point_count: u8,
+    index: usize,
+    pose: GuidePose,
+}
+
+impl HairCurve {
+    fn new(index: usize, points: &[Vec3], pose: GuidePose) -> Self {
+        let mut curve = Self {
+            points: [Vec3::ZERO; MAX_CURVE_POINTS],
+            point_count: points.len() as u8,
+            index,
+            pose,
+        };
+        curve.points[..points.len()].copy_from_slice(points);
+        curve
+    }
+
+    pub fn index(&self) -> usize {
+        self.index
+    }
+}
+
+pub struct HairStroke {
+    pub vertices: [HairVertex; 2],
+    pub width_px: u8,
+}
+
+#[derive(Default)]
+pub struct BackHairMesh {
+    pub vertices: Vec<HairVertex>,
+    pub triangles: Vec<[u32; 3]>,
+    pub strokes: Vec<HairStroke>,
+    hull: HairHull,
+}
+
+impl BackHairMesh {
+    /// Rebuild crossed strips and the tapered tip strokes in world space.
+    /// `tip_half_width` is one screen pixel expressed in world units.
+    pub fn rebuild(&mut self, curves: &[HairCurve], tip_half_width: f32) {
+        std::mem::swap(&mut self.vertices, &mut self.hull.vertices);
+        std::mem::swap(&mut self.triangles, &mut self.hull.triangles);
+        self.hull.clear();
+        self.strokes.clear();
+        for curve in curves {
+            let mut points = curve.points;
+            let points = &mut points[..usize::from(curve.point_count)];
+            let scalp_normal = (points[0] - HEAD_CENTER).normalize_or(Vec3::Z);
+            points[0] -= ROOT_INSET * scalp_normal;
+            let profile = LockProfile::for_guide(
+                curve.index,
+                HAIR_ROOT_Y,
+                HAIR_ROOT_Y - HAIR_TIP_Y,
+                tip_half_width,
+                true,
+            );
+            let first_vertex = self.hull.vertices.len();
+            let first_tip = self.hull.tips.len();
+            self.hull.append_lock(points, scalp_normal, profile);
+            for vertex in &mut self.hull.vertices[first_vertex..] {
+                vertex.position = curve.pose.point_to_world(vertex.position);
+                vertex.normal = curve.pose.direction_to_world(vertex.normal);
+            }
+            let normal = curve.pose.direction_to_world(scalp_normal);
+            let stroke_vertex = |position| HairVertex {
+                position: curve.pose.point_to_world(position),
+                normal,
+                uv: Vec2::new(0.5, profile.palette_height(position)),
+            };
+            for tip in &self.hull.tips[first_tip..] {
+                for (index, pair) in tip.stroke_points().windows(2).enumerate() {
+                    self.strokes.push(HairStroke {
+                        vertices: [stroke_vertex(pair[0]), stroke_vertex(pair[1])],
+                        width_px: if index < 2 { 2 } else { 1 },
+                    });
+                }
+                for pair in tip.threads() {
+                    self.strokes.push(HairStroke {
+                        vertices: pair.map(stroke_vertex),
+                        width_px: 1,
+                    });
+                }
+            }
+        }
+        std::mem::swap(&mut self.vertices, &mut self.hull.vertices);
+        std::mem::swap(&mut self.triangles, &mut self.hull.triangles);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use glam::Quat;
+
+    use super::*;
+
+    #[test]
+    fn animated_roots_attach_to_the_head_and_emit_the_complete_render() {
+        let mut hair = BackHair::new(Mat4::IDENTITY).unwrap();
+        let head_from_bind = Mat4::from_rotation_translation(
+            Quat::from_rotation_z(0.35),
+            Vec3::new(0.08, 0.04, -0.02),
+        );
+        let mut projections = 0;
+        for _ in 0..16 {
+            hair.step(head_from_bind, Vec3::X, |point| {
+                projections += 1;
+                point
+            });
+        }
+        assert!(projections > 0);
+        let mut curves = Vec::new();
+        hair.append_pose(&mut curves);
+        let (roots, _) = back_hair_roots(true).unwrap();
+        assert_eq!(curves.len(), 225);
+        for (index, (curve, root)) in curves.iter().zip(roots).enumerate() {
+            assert_eq!(curve.index(), index);
+            assert!(
+                curve
+                    .pose
+                    .point_to_world(curve.points[0])
+                    .distance(head_from_bind.transform_point3(root))
+                    < 1e-6
+            );
+        }
+
+        let mut mesh = BackHairMesh::default();
+        mesh.rebuild(&curves, 0.002);
+        assert_eq!(mesh.strokes.len(), 1_238);
+        assert_eq!(mesh.triangles.len(), 5_932);
+        assert!(
+            mesh.vertices
+                .iter()
+                .all(|vertex| vertex.position.is_finite() && vertex.uv.is_finite())
+        );
+        let palette = palette_rgba();
+        assert_eq!(
+            palette.len(),
+            PALETTE_WIDTH as usize * PALETTE_HEIGHT as usize * 4
+        );
+        let root_center = (PALETTE_WIDTH as usize / 2) * 4;
+        assert_eq!(palette[root_center..root_center + 3], ROOT_SRGB);
+        assert_eq!(palette[root_center + 3], 255);
+    }
+}

@@ -290,17 +290,17 @@ impl TintTile {
             .iter()
             .enumerate()
             .filter_map(|(offset, indices)| {
+                let index = material_triangles.start + offset;
+                if mesh.is_back_hair_skin_triangle(index) {
+                    return None;
+                }
                 let sources = indices.map(|index| index as usize);
                 let uv = sources.map(|index| coords[index - material_vertices.start]);
                 let [a, b, c] = uv;
                 ((a.max(b).max(c).cmpgt(min)).all()
                     && (a.min(b).min(c).cmplt(max)).all()
                     && (b - a).perp_dot(c - a).abs() > 1e-12)
-                    .then_some(Triangle {
-                        index: material_triangles.start + offset,
-                        sources,
-                        uv,
-                    })
+                    .then_some(Triangle { index, sources, uv })
             })
             .collect();
         ensure!(

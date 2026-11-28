@@ -30,6 +30,7 @@ crossterm = { version = "0.29", default-features = false, features = ["event-str
 futures-core = "0.3"
 glam = "0.33.6"
 png = "0.18.1"
+procedural-hair = { package = "hair", path = "../hair" }
 trueos = { path = "../../api", features = ["ui4-scene"] }
 
 [dev-dependencies]

@@ -1,5 +1,3 @@
-use std::ops::Range;
-
 use glam::{Vec2, Vec3};
 
 use super::{
@@ -43,7 +41,7 @@ impl Finish {
         style: TopStyle,
         fits: &[Fit],
         body_start: usize,
-        body_triangles: Range<usize>,
+        body_triangles: impl Iterator<Item = usize> + Clone,
         triangles: &[[u32; 3]],
         tint_for: impl Fn(usize) -> F,
     ) -> Option<Self>
@@ -74,7 +72,7 @@ impl Finish {
         style: TopStyle,
         fits: &[Fit],
         body_start: usize,
-        body_triangles: Range<usize>,
+        body_triangles: impl Iterator<Item = usize> + Clone,
         triangles: &[[u32; 3]],
         tint_for: impl Fn(usize) -> F,
     ) -> Option<Self>
@@ -98,7 +96,7 @@ impl Finish {
         style: TopStyle,
         fits: &[Fit],
         body_start: usize,
-        body_triangles: Range<usize>,
+        body_triangles: impl Iterator<Item = usize> + Clone,
         triangles: &[[u32; 3]],
         tint_for: impl Fn(usize) -> F,
         scales: &[f32],

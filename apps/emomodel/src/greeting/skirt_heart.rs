@@ -3,9 +3,13 @@ use glam::{Mat3, Vec2, Vec3};
 
 use super::sky_light::{encode_rgb, linear_rgb};
 
-const CURVE: &[u8; 72 * 12] = include_bytes!("../../assets/skirt-heart-curve.bin");
+const RINGS: usize = 72;
+const CURVE: &[u8; RINGS * 12] = include_bytes!("../../assets/skirt-heart-curve.bin");
 const SIDES: usize = 12;
-const RADIUS: f32 = 0.0011;
+const WIDTH_RADIUS: f32 = 0.0033;
+const DEPTH_RADIUS: f32 = WIDTH_RADIUS * 0.8;
+// Seat the rear of the flattened wire into the waistband.
+const STAND_OFF: f32 = 0.00165;
 const GOLD: [u8; 3] = [202, 161, 81];
 const ROUGHNESS: f32 = 0.18;
 const PEAK: f32 = 1.8;
@@ -69,33 +73,39 @@ pub(super) struct SkirtHeart {
 
 impl SkirtHeart {
     pub(super) fn new(positions: &[[f32; 3]], indices: &[u32]) -> Result<Self> {
-        let centers: Vec<_> = CURVE
-            .as_chunks::<12>()
-            .0
-            .iter()
-            .map(|sample| {
-                Vec3::from_array(std::array::from_fn(|axis| {
-                    f32::from_le_bytes(sample[axis * 4..axis * 4 + 4].try_into().unwrap())
-                }))
-            })
-            .collect();
+        let samples = CURVE.as_chunks::<12>().0;
+        let mut centers: [Vec3; RINGS] = std::array::from_fn(|ring| {
+            let sample = samples[ring];
+            Vec3::from_array(std::array::from_fn(|axis| {
+                f32::from_le_bytes(sample[axis * 4..axis * 4 + 4].try_into().unwrap())
+            }))
+        });
         ensure!(
             centers.iter().all(|point| point.is_finite()),
             "nonfinite skirt heart curve"
         );
-        let rings = centers.len();
-        let centroid = centers.iter().copied().sum::<Vec3>() / rings as f32;
+        let centroid = centers.iter().copied().sum::<Vec3>() / RINGS as f32;
         let mount = Mount::at(positions, indices, centroid.truncate())?;
         let (origin, basis) = mount.frame(positions)?;
         let inverse = basis.transpose();
+        // Soften the tip and notch where the wider sweep would fold over itself.
+        for _ in 0..20 {
+            let previous = centers;
+            for turn in [RINGS, RINGS + RINGS / 2] {
+                for ring in turn - 4..=turn + 4 {
+                    let neighbors = previous[(ring - 1) % RINGS] + previous[(ring + 1) % RINGS];
+                    centers[ring % RINGS] = 0.50 * previous[ring % RINGS] + 0.25 * neighbors;
+                }
+            }
+        }
         let cross_section: [_; SIDES] = std::array::from_fn(|side| {
             (std::f32::consts::TAU * side as f32 / SIDES as f32).sin_cos()
         });
-        let mut vertices = Vec::with_capacity(rings * SIDES);
-        let mut indices = Vec::with_capacity(rings * SIDES * 6);
+        let mut vertices = Vec::with_capacity(RINGS * SIDES);
+        let mut indices = Vec::with_capacity(RINGS * SIDES * 6);
         for (ring, &center) in centers.iter().enumerate() {
-            let next = (ring + 1) % rings;
-            let previous = (ring + rings - 1) % rings;
+            let next = (ring + 1) % RINGS;
+            let previous = (ring + RINGS - 1) % RINGS;
             let tangent = (centers[next] - centers[previous])
                 .try_normalize()
                 .context("degenerate skirt heart curve tangent")?;
@@ -105,8 +115,9 @@ impl SkirtHeart {
                 .context("invalid skirt heart cross-section")?;
             let front = side.cross(tangent);
             for (corner, &(sin, cos)) in cross_section.iter().enumerate() {
-                let normal = front * cos + side * sin;
-                let position = center + RADIUS * normal;
+                let normal = (front * cos + side * (sin * DEPTH_RADIUS / WIDTH_RADIUS)).normalize();
+                let profile = (DEPTH_RADIUS * cos) * front + (WIDTH_RADIUS * sin) * side;
+                let position = center - STAND_OFF * Vec3::Z + profile;
                 vertices.push((inverse * (position - origin), inverse * normal));
 
                 let right = (corner + 1) % SIDES;

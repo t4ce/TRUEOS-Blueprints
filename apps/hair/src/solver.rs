@@ -511,7 +511,11 @@ mod tests {
     use super::*;
 
     fn standing_solver() -> Solver {
-        Solver::new(Vec3::NEG_Y, Quat::IDENTITY, crate::scene::reference_roots())
+        Solver::new(
+            Vec3::NEG_Y,
+            Quat::IDENTITY,
+            crate::hair_roots::reference_roots(),
+        )
     }
 
     #[test]
@@ -572,7 +576,7 @@ mod tests {
 
     #[test]
     fn every_authored_vertex_spawns_one_straight_downward_guide() {
-        let roots = crate::scene::reference_roots();
+        let roots = crate::hair_roots::reference_roots();
         for angle in [0.0_f32, 90.0, 180.0, 270.0] {
             let spin = Quat::from_rotation_z(angle.to_radians());
             let solver = Solver::new(Vec3::NEG_Y, spin, roots.clone());

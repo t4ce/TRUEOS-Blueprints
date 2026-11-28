@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
-use trueos::vgpu::{
-    self, Buffer, Device, IndexedDraw, Queue, QueueClass, RenderPipeline, Ui4Surface,
+use trueos::{
+    clock,
+    vgpu::{self, Buffer, Device, IndexedDraw, Queue, QueueClass, RenderPipeline, Ui4Surface},
 };
 
 use crate::preview::gpu_error;
@@ -132,7 +133,7 @@ impl ReelDraw {
         rgba: &[u8],
         extent: [u32; 2],
         samples: u8,
-    ) -> std::result::Result<(), i32> {
+    ) -> std::result::Result<u64, i32> {
         self.set_indices(indices)?;
         self.set_texture(rgba, extent)?;
         self.submit_prepared(surface, vertices, samples)
@@ -143,7 +144,7 @@ impl ReelDraw {
         surface: Ui4Surface,
         vertices: &[u8],
         samples: u8,
-    ) -> std::result::Result<(), i32> {
+    ) -> std::result::Result<u64, i32> {
         if vertices.len() < self.required_vertex_bytes
             || !vertices.len().is_multiple_of(VERTEX_BYTES)
             || self.draw.index_count == 0
@@ -158,20 +159,21 @@ impl ReelDraw {
             _ => return Err(vgpu::ERR_UNSUPPORTED),
         };
         self.write(self.vertices, self.vertex_capacity, vertices)?;
-        self.device
-            .submit_ui4_indexed(
-                self.queue,
-                surface,
-                self.pipeline,
-                self.vertices,
-                self.indices,
-                IndexedDraw {
-                    clear_rgba8_srgb: CLEAR_RGBA,
-                    texture_reserved: sample_flag,
-                    ..self.draw
-                },
-            )
-            .map(|_| ())
+        let draw = IndexedDraw {
+            clear_rgba8_srgb: CLEAR_RGBA,
+            texture_reserved: sample_flag,
+            ..self.draw
+        };
+        let started = clock::monotonic_nanos();
+        self.device.submit_ui4_indexed(
+            self.queue,
+            surface,
+            self.pipeline,
+            self.vertices,
+            self.indices,
+            draw,
+        )?;
+        Ok(clock::monotonic_nanos() - started)
     }
 
     fn write(&self, buffer: Buffer, capacity: usize, data: &[u8]) -> std::result::Result<(), i32> {

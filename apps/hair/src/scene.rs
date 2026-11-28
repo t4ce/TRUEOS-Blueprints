@@ -4,8 +4,8 @@ use std::io::Cursor;
 
 use crate::{
     Controls,
-    hair_hull::{HairHull, LockProfile, lock_texture},
-    hair_roots::extend_roots,
+    hair_hull::{BACK_HAIR_PALETTE, HairHull, LockProfile, ROOT_INSET, lock_texture},
+    hair_roots::{back_hair_roots, checked_triangles},
     hair_rope::{HairMotion, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
     raster::{Alpha, Camera, Finish, Material, Surface, Texture, Vertex},
@@ -14,19 +14,7 @@ use crate::{
 };
 
 const AVATAR: &[u8] = include_bytes!("../assets/avatar.glb");
-const BACK_HAIR_ANCHOR: &[u8] = include_bytes!("../assets/back-hair-anchor-surface.glb");
 const WORLD_FLOW_DOWN: Vec3 = Vec3::NEG_Y;
-const ROOT_INSET: f32 = 0.006;
-const LOCK_HALF_WIDTH: f32 = 0.008 * 0.70;
-const LOCK_HALF_DEPTH: f32 = 0.004 * 0.70;
-// Opaque sRGB samples from the authored Back Hair surface, in root-to-tip order.
-const BACK_HAIR_PALETTE: [(f32, [u8; 3]); 5] = [
-    (0.0, [42, 32, 61]),
-    (0.28, [46, 36, 64]),
-    (0.48, [98, 80, 117]),
-    (0.73, [109, 93, 130]),
-    (1.0, [52, 40, 68]),
-];
 const LOCK_MATERIAL: Material = Material {
     texture: None,
     factor: Vec4::ONE,
@@ -72,23 +60,16 @@ impl ProceduralHair {
         ropes.for_each_curve(|index, points| {
             let scalp_normal = (points[0] - HEAD_CENTER).normalize_or(Vec3::Z);
             points[0] -= ROOT_INSET * scalp_normal;
-            let width_scale = 0.9 + 0.2 * (index % 7) as f32 / 6.0;
-            // Hash the stable guide index so the cut stays fixed as the hair moves.
-            let guide = index as u32;
-            let trim_main_tip = (guide ^ (guide >> 4)).wrapping_mul(0x9e37_79b9) >> 31 != 0;
             self.mesh.append_lock(
                 points,
                 scalp_normal,
-                LockProfile {
-                    half_width: LOCK_HALF_WIDTH * width_scale,
-                    half_depth: LOCK_HALF_DEPTH,
+                LockProfile::for_guide(
+                    index,
+                    self.color_top,
+                    self.color_span,
                     tip_half_width,
-                    color_top: self.color_top,
-                    color_span: self.color_span,
-                    thread_starts_earlier: index % 2 == 1,
-                    trim_main_tip,
                     high_offshoot,
-                },
+                ),
             );
         });
     }
@@ -423,50 +404,6 @@ fn world_to_avatar(controls: Controls) -> Quat {
     Quat::from_axis_angle(right, -controls.tilt) * spin
 }
 
-fn back_hair_roots(include_extra: bool) -> Result<(Vec<Vec3>, usize)> {
-    let asset =
-        gltf::Gltf::from_slice(BACK_HAIR_ANCHOR).context("parse back-hair anchor surface")?;
-    let blob = asset
-        .blob
-        .as_deref()
-        .context("back-hair anchor has no embedded buffer")?;
-    let primitive = asset
-        .meshes()
-        .find(|mesh| mesh.name() == Some("Back Hair AnkorSurf"))
-        .and_then(|mesh| mesh.primitives().next())
-        .context("missing Back Hair AnkorSurf mesh")?;
-    let reader = primitive.reader(|_| Some(blob));
-    let mut positions: Vec<_> = reader
-        .read_positions()
-        .context("back-hair anchor is missing positions")?
-        .map(Vec3::from_array)
-        .collect();
-    ensure!(
-        !positions.is_empty() && positions.iter().all(|position| position.is_finite()),
-        "invalid back-hair anchor vertices"
-    );
-    let base_count = positions.len();
-    if include_extra {
-        ensure!(
-            primitive.mode() == gltf::mesh::Mode::Triangles,
-            "expected triangles in the back-hair anchor surface"
-        );
-        let indices: Vec<_> = reader
-            .read_indices()
-            .context("back-hair anchor is missing triangle indices")?
-            .into_u32()
-            .collect();
-        let triangles =
-            checked_triangles(&indices, base_count).context("back-hair anchor surface")?;
-        extend_roots(&mut positions, triangles, base_count / 2);
-        ensure!(
-            positions.len() == base_count + base_count / 2,
-            "back-hair anchor surface could not fit the extra guides"
-        );
-    }
-    Ok((positions, base_count))
-}
-
 fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8]) -> Result<Part> {
     ensure!(
         primitive.mode() == gltf::mesh::Mode::Triangles,
@@ -526,15 +463,6 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8]) -> Result<Part> {
     })
 }
 
-fn checked_triangles(indices: &[u32], vertices: usize) -> Result<&[[u32; 3]]> {
-    let (triangles, extra) = indices.as_chunks::<3>();
-    ensure!(
-        extra.is_empty() && indices.iter().all(|&index| (index as usize) < vertices),
-        "invalid triangle indices"
-    );
-    Ok(triangles)
-}
-
 fn decode_texture(bytes: &[u8]) -> Result<Texture> {
     let mut decoder = png::Decoder::new(Cursor::new(bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -576,13 +504,9 @@ fn reference_back_hair() -> Part {
 }
 
 #[cfg(test)]
-pub(crate) fn reference_roots() -> Vec<Vec3> {
-    back_hair_roots(false).unwrap().0
-}
-
-#[cfg(test)]
 mod tests {
     use super::*;
+    use crate::hair_roots::reference_roots;
 
     #[test]
     fn each_guide_draws_two_strips_and_a_tip_with_one_thread() {

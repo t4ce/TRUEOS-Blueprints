@@ -8,7 +8,7 @@ use std::{
 
 use crossterm::{
     cursor::{Hide, MoveTo, Show},
-    event::{Event, EventStream, MouseButton, MouseEventKind},
+    event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
     queue,
     style::{Attribute, Print, SetAttribute},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
@@ -16,7 +16,10 @@ use crossterm::{
 use futures_core::Stream;
 use trueos::vshell::{self, TerminalLease};
 
-use super::sky_light::{DEFAULT_KELVIN, Key, Levels, MAX_KELVIN, MIN_KELVIN};
+use super::{
+    FrameBudget,
+    sky_light::{DEFAULT_KELVIN, Key, Levels, MAX_KELVIN, MIN_KELVIN},
+};
 
 const LABELS: [&str; 2] = ["sky   ", "sheen "];
 const FIRST_COLUMN: u16 = LABELS[0].len() as u16;
@@ -38,16 +41,31 @@ const DRESS_CHOICES: &[(u16, &str, bool)] = &[
 ];
 const INLINE_DRESS_LABEL: &str = "Dress";
 const INLINE_DRESS_COLUMN: u16 = FIRST_COLUMN + 2 * LEVEL_COUNT;
+const HAIR_LABEL: &str = "Hair ";
+const HAIR_CHOICES: &[(u16, &str, bool)] = &[
+    (HAIR_LABEL.len() as u16, "off", false),
+    (HAIR_LABEL.len() as u16 + 4, "on", true),
+];
+const INLINE_HAIR_LABEL: &str = "Hair";
+const MSAA_LABEL: &str = "MSAA ";
+const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
 const KELVIN_VALUE_WIDTH: u16 = 5;
 const MAX_TRACK_WIDTH: u16 = 16;
 const EVENTS_PER_FRAME: usize = 8;
+const FPS_WIDTH: u16 = 9;
+const FPS_MSAA_WIDTH: u16 = " | MSAA Off".len() as u16;
 
 pub(super) struct SkyControls {
     events: EventStream,
     lease: Option<TerminalLease>,
     levels: Levels,
     kelvin: u16,
+    presented_fps_tenths: Option<u16>,
+    presented_samples: Option<u8>,
+    frame_budget: Option<FrameBudget>,
     dress: Option<bool>,
+    hair: bool,
+    msaa: Option<Msaa>,
 }
 
 impl SkyControls {
@@ -63,7 +81,12 @@ impl SkyControls {
             lease: Some(lease),
             levels: Levels::default(),
             kelvin: DEFAULT_KELVIN,
+            presented_fps_tenths: None,
+            presented_samples: None,
+            frame_budget: None,
             dress: None,
+            hair: true,
+            msaa: None,
         };
         controls.draw(true)?;
         Ok(controls)
@@ -81,9 +104,104 @@ impl SkyControls {
         self.dress.unwrap_or(false)
     }
 
+    pub(super) fn set_presented_fps(
+        &mut self,
+        fps: Option<f64>,
+        samples: Option<u8>,
+    ) -> io::Result<()> {
+        let fps_tenths = fps.map(|fps| (fps * 10.0).round().clamp(0.0, 9_999.0) as u16);
+        if self.presented_fps_tenths == fps_tenths && self.presented_samples == samples {
+            return Ok(());
+        }
+        self.presented_fps_tenths = fps_tenths;
+        self.presented_samples = samples;
+        let (columns, rows) = match terminal::size() {
+            Ok(size) => size,
+            Err(error) if error.kind() == io::ErrorKind::NotConnected => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut output = Vec::new();
+        self.draw_fps(&mut output, columns, rows)?;
+        if !output.is_empty() {
+            write_terminal(&output)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_frame_budget(&mut self, budget: Option<FrameBudget>) -> io::Result<()> {
+        if self.frame_budget.is_none() && budget.is_none() {
+            return Ok(());
+        }
+        self.frame_budget = budget;
+        let (columns, rows) = match terminal::size() {
+            Ok(size) => size,
+            Err(error) if error.kind() == io::ErrorKind::NotConnected => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut output = Vec::new();
+        self.draw_frame_budget(&mut output, columns, rows)?;
+        if !output.is_empty() {
+            write_terminal(&output)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn hair(&self) -> bool {
+        self.hair
+    }
+
+    pub(super) fn enable_msaa(
+        &mut self,
+        msaa2: bool,
+        msaa4: bool,
+        requested: u8,
+    ) -> io::Result<()> {
+        if msaa2 || msaa4 {
+            let mut msaa = Msaa {
+                requested: 1,
+                msaa2,
+                msaa4,
+                extent_supported: true,
+            };
+            if msaa.supports(requested) {
+                msaa.requested = requested;
+            }
+            self.msaa = Some(msaa);
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn msaa_samples(&self) -> Option<u8> {
+        self.msaa.map(|msaa| msaa.requested)
+    }
+
+    pub(super) fn set_msaa_samples(&mut self, samples: u8) -> io::Result<()> {
+        if let Some(msaa) = &mut self.msaa
+            && msaa.supports(samples)
+            && samples != msaa.requested
+        {
+            msaa.requested = samples;
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_msaa_extent_supported(&mut self, supported: bool) -> io::Result<()> {
+        if let Some(msaa) = &mut self.msaa
+            && supported != msaa.extent_supported
+        {
+            msaa.extent_supported = supported;
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn poll(&mut self) -> io::Result<Option<Levels>> {
         let before = self.levels;
         let before_dress = self.dress;
+        let before_hair = self.hair;
+        let before_msaa = self.msaa_samples();
         let mut redraw = false;
         let mut reentered = false;
         let mut context = Context::from_waker(Waker::noop());
@@ -95,6 +213,19 @@ impl SkyControls {
             match event? {
                 Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
                     self.select(mouse.row, mouse.column);
+                }
+                Event::Key(key)
+                    if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
+                {
+                    match key.code {
+                        KeyCode::Char('h') => self.hair = !self.hair,
+                        KeyCode::Char('m') => {
+                            if let Some(msaa) = &mut self.msaa {
+                                msaa.toggle();
+                            }
+                        }
+                        _ => (),
+                    }
                 }
                 Event::Resize(_, _) => {
                     // Shell3 resets the screen when the app takes back its lease.
@@ -110,7 +241,12 @@ impl SkyControls {
             }
         }
         let changed = self.levels != before;
-        if changed || self.dress != before_dress || redraw {
+        if changed
+            || self.dress != before_dress
+            || self.hair != before_hair
+            || self.msaa_samples() != before_msaa
+            || redraw
+        {
             self.draw(reentered)?;
         }
         Ok(changed.then_some(self.levels))
@@ -118,6 +254,12 @@ impl SkyControls {
 
     fn select(&mut self, row: u16, column: u16) {
         if row < KEY_ROW && column < INLINE_DRESS_COLUMN {
+            if row == 0
+                && let Ok((columns, _)) = terminal::size()
+                && column >= sky_columns(columns)
+            {
+                return;
+            }
             if let Some(level) = level_at(column) {
                 match row {
                     0 => self.levels.sky = level,
@@ -131,8 +273,26 @@ impl SkyControls {
             return;
         };
         let firefly = firefly_control(self.levels.key, columns, rows);
+        let dress = self
+            .dress
+            .and_then(|_| dress_control(self.levels.key, columns, rows, firefly));
+        let hair = hair_control(self.levels.key, columns, rows, firefly, dress);
+        if let Some(msaa) = &mut self.msaa
+            && msaa.row(self.levels.key, columns, rows, &[firefly, dress, hair]) == Some(row)
+            && let Some((_, _, samples)) =
+                msaa.choices().find(|(cells, _, _)| cells.contains(&column))
+        {
+            msaa.requested = samples;
+            return;
+        }
+        if let Some(control) = hair
+            && let Some(enabled) = control.selection(row, column, self.hair, HAIR_CHOICES)
+        {
+            self.hair = enabled;
+            return;
+        }
         if let Some(enabled) = self.dress
-            && let Some(control) = dress_control(self.levels.key, columns, rows, firefly)
+            && let Some(control) = dress
             && let Some(enabled) = control.selection(row, column, enabled, DRESS_CHOICES)
         {
             self.dress = Some(enabled);
@@ -197,17 +357,34 @@ impl SkyControls {
         let dress = self.dress.and_then(|enabled| {
             dress_control(self.levels.key, columns, rows, firefly).map(|control| (control, enabled))
         });
-        let digits = columns
-            .saturating_sub(FIRST_COLUMN)
-            .div_ceil(2)
-            .min(LEVEL_COUNT);
+        let hair = hair_control(
+            self.levels.key,
+            columns,
+            rows,
+            firefly,
+            dress.map(|(control, _)| control),
+        );
+        let msaa = self.msaa.and_then(|msaa| {
+            let preceding = [firefly, dress.map(|(control, _)| control), hair];
+            msaa.row(self.levels.key, columns, rows, &preceding)
+                .map(|row| (row, msaa))
+        });
         for (row, (label, selected)) in LABELS
             .into_iter()
             .zip([self.levels.sky, self.levels.sheen])
             .take(usize::from(rows))
             .enumerate()
         {
-            draw_label(&mut output, row as u16, columns, label)?;
+            let slider_columns = if row == 0 {
+                sky_columns(columns)
+            } else {
+                columns
+            };
+            let digits = slider_columns
+                .saturating_sub(FIRST_COLUMN)
+                .div_ceil(2)
+                .min(LEVEL_COUNT);
+            draw_label(&mut output, row as u16, slider_columns, label)?;
             for digit in 0..digits as u8 {
                 if digit != 0 {
                     queue!(output, Print(' '))?;
@@ -224,8 +401,7 @@ impl SkyControls {
                 }
             }
         }
-        let control_rows = 2 + u16::from(self.dress.is_some());
-        for row in KELVIN_ROW..(KELVIN_ROW + control_rows).min(rows) {
+        for row in KELVIN_ROW..self.control_end().min(rows) {
             if matches!(firefly, Some(ToggleControl::Row(at)) if at == row) {
                 draw_toggle_row(
                     &mut output,
@@ -246,6 +422,19 @@ impl SkyControls {
                     DRESS_CHOICES,
                     enabled,
                 )?;
+            } else if matches!(hair, Some(ToggleControl::Row(at)) if at == row) {
+                draw_toggle_row(
+                    &mut output,
+                    row,
+                    columns,
+                    HAIR_LABEL,
+                    HAIR_CHOICES,
+                    self.hair,
+                )?;
+            } else if let Some((at, msaa)) = msaa
+                && at == row
+            {
+                msaa.draw(&mut output, row, columns)?;
             } else {
                 draw_label(&mut output, row, columns, "")?;
                 if row == KELVIN_ROW
@@ -261,11 +450,153 @@ impl SkyControls {
         if let Some((control, enabled)) = dress {
             control.draw_inline(&mut output, enabled)?;
         }
+        if let Some(control) = hair {
+            control.draw_inline(&mut output, self.hair)?;
+        }
+        self.draw_fps(&mut output, columns, rows)?;
+        self.draw_frame_budget(&mut output, columns, rows)?;
         write_terminal(&output)?;
         if setup && let Some(lease) = &self.lease {
             lease
                 .acknowledge_ready()
                 .map_err(|error| io::Error::other(error.to_string()))?;
+        }
+        Ok(())
+    }
+
+    fn control_end(&self) -> u16 {
+        KELVIN_ROW + 3 + u16::from(self.dress.is_some()) + u16::from(self.msaa.is_some())
+    }
+
+    fn draw_frame_budget(&self, output: &mut Vec<u8>, columns: u16, rows: u16) -> io::Result<()> {
+        let start = self.control_end();
+        if start >= rows {
+            return Ok(());
+        }
+        let lines = self.frame_budget.map(|budget| {
+            [
+                budget_line(
+                    "Frame ms",
+                    columns,
+                    &[
+                        ("CPU", budget.stage_ms),
+                        ("Upload", budget.upload_ms),
+                        ("Draw", budget.gpu_call_ms),
+                    ],
+                ),
+                budget_line(
+                    "CPU ms",
+                    columns,
+                    &[
+                        ("Pose", budget.pose_ms),
+                        ("Skin", budget.skin_ms),
+                        ("Clips", budget.accessory_ms),
+                    ],
+                ),
+            ]
+        });
+        for (index, row) in (start..(start + 2).min(rows)).enumerate() {
+            let line = lines.as_ref().map_or("", |lines| lines[index].as_str());
+            draw_label(output, row, columns, line)?;
+        }
+        Ok(())
+    }
+
+    fn draw_fps(&self, output: &mut Vec<u8>, columns: u16, rows: u16) -> io::Result<()> {
+        if rows != 0
+            && let Some(column) = fps_column(columns)
+        {
+            queue!(output, MoveTo(column, 0))?;
+            if let Some(tenths) = self.presented_fps_tenths {
+                queue!(
+                    output,
+                    Print(format_args!("{:>5.1} FPS", f64::from(tenths) / 10.0))
+                )?;
+            } else {
+                queue!(output, Print("   -- FPS"))?;
+            }
+            if fps_has_samples(columns) {
+                let mode = match self.presented_samples {
+                    Some(1) => "Off",
+                    Some(2) => "2x",
+                    Some(4) => "4x",
+                    _ => "--",
+                };
+                queue!(output, Print(format_args!(" | MSAA {mode:>3}")))?;
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Msaa {
+    requested: u8,
+    msaa2: bool,
+    msaa4: bool,
+    extent_supported: bool,
+}
+
+impl Msaa {
+    fn supports(self, samples: u8) -> bool {
+        match samples {
+            1 => true,
+            2 => self.msaa2,
+            4 => self.msaa4,
+            _ => false,
+        }
+    }
+
+    fn toggle(&mut self) {
+        self.requested = if self.requested == 4 || !self.msaa4 {
+            1
+        } else {
+            4
+        };
+    }
+
+    fn choices(self) -> impl Iterator<Item = (Range<u16>, &'static str, u8)> {
+        let mut start = MSAA_LABEL.len() as u16;
+        MSAA_CHOICES
+            .iter()
+            .copied()
+            .filter(move |&(samples, _)| self.supports(samples))
+            .map(move |(samples, label)| {
+                let cells = start..start + label.len() as u16;
+                start = cells.end + 1;
+                (cells, label, samples)
+            })
+    }
+
+    fn row(
+        self,
+        key: Key,
+        columns: u16,
+        rows: u16,
+        preceding: &[Option<ToggleControl>],
+    ) -> Option<u16> {
+        let row = next_control_row(key, preceding);
+        let last = self.choices().last()?.0.end;
+        (rows > row && columns >= last).then_some(row)
+    }
+
+    fn draw(self, output: &mut Vec<u8>, row: u16, columns: u16) -> io::Result<()> {
+        draw_label(output, row, columns, MSAA_LABEL)?;
+        let mut end = MSAA_LABEL.len() as u16;
+        for (cells, label, samples) in self.choices() {
+            queue!(output, MoveTo(cells.start, row))?;
+            draw_choice(output, label, self.requested == samples)?;
+            end = cells.end;
+        }
+        let status = if !self.extent_supported && self.requested > 1 {
+            " (off at this size)"
+        } else if self.requested == 2 {
+            " (2x active)"
+        } else {
+            ""
+        };
+        if !status.is_empty() && usize::from(columns.saturating_sub(end)) >= status.len() {
+            queue!(output, Print(status))?;
         }
         Ok(())
     }
@@ -356,6 +687,47 @@ fn dress_control(
     }
 }
 
+fn hair_control(
+    key: Key,
+    columns: u16,
+    rows: u16,
+    firefly: Option<ToggleControl>,
+    dress: Option<ToggleControl>,
+) -> Option<ToggleControl> {
+    let row = next_control_row(key, &[firefly, dress]);
+    let (column, label, _) = HAIR_CHOICES[1];
+    if rows > row && columns >= column + label.len() as u16 {
+        return Some(ToggleControl::Row(row));
+    }
+    let previous = dress
+        .map(|control| (control, DRESS_CHOICES[1]))
+        .or_else(|| firefly.map(|control| (control, FIREFLY_CHOICES[1])));
+    if let Some((control, (column, choice, _))) = previous {
+        let (row, end) = match control {
+            ToggleControl::Row(row) => (row, column + choice.len() as u16),
+            ToggleControl::Inline { row, column, label } => (row, column + label.len() as u16),
+        };
+        if let Some(control) = inline_control(row, end + 2, INLINE_HAIR_LABEL, columns, rows) {
+            return Some(control);
+        }
+        if row == 1 {
+            return None;
+        }
+    }
+    inline_control(1, INLINE_DRESS_COLUMN, INLINE_HAIR_LABEL, columns, rows)
+}
+
+fn next_control_row(key: Key, preceding: &[Option<ToggleControl>]) -> u16 {
+    let first = KELVIN_ROW + u16::from(matches!(key, Key::Kelvin(_)));
+    preceding.iter().flatten().fold(first, |next, control| {
+        if let ToggleControl::Row(at) = *control {
+            next.max(at + 1)
+        } else {
+            next
+        }
+    })
+}
+
 fn inline_control(
     row: u16,
     column: u16,
@@ -399,6 +771,19 @@ fn draw_label(output: &mut Vec<u8>, row: u16, columns: u16, label: &str) -> io::
     )
 }
 
+fn budget_line(label: &str, columns: u16, timings: &[(&str, f64)]) -> String {
+    let width = usize::from(columns.saturating_sub(1));
+    let mut line = String::from(label);
+    for &(name, elapsed_ms) in timings {
+        let value = format!("  {name} {elapsed_ms:.1}");
+        if line.len() + value.len() > width {
+            break;
+        }
+        line.push_str(&value);
+    }
+    line
+}
+
 fn draw_toggle_row(
     output: &mut Vec<u8>,
     row: u16,
@@ -432,6 +817,25 @@ fn level_at(column: u16) -> Option<u8> {
     let offset = column.checked_sub(FIRST_COLUMN)?;
     let level = offset / 2;
     (offset.is_multiple_of(2) && level < LEVEL_COUNT).then_some(level as u8)
+}
+
+fn fps_column(columns: u16) -> Option<u16> {
+    let width = if fps_has_samples(columns) {
+        FPS_WIDTH + FPS_MSAA_WIDTH
+    } else {
+        FPS_WIDTH
+    };
+    columns
+        .checked_sub(width)
+        .filter(|&column| column > FIRST_COLUMN)
+}
+
+fn fps_has_samples(columns: u16) -> bool {
+    columns >= FIRST_COLUMN + 2 * LEVEL_COUNT + FPS_WIDTH + FPS_MSAA_WIDTH
+}
+
+fn sky_columns(columns: u16) -> u16 {
+    fps_column(columns).map_or(columns, |column| column - 1)
 }
 
 fn kelvin_track(columns: u16) -> Range<u16> {

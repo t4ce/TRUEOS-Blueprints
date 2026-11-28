@@ -1,6 +1,6 @@
 use glam::{Quat, Vec2, Vec3};
 
-use crate::raster::{Texture, Vertex};
+use crate::geometry::{HairVertex as Vertex, Texture};
 
 const SECTION_VERTICES: u32 = 4;
 const STRIP_OFFSETS: [u32; 2] = [0, 2];
@@ -12,6 +12,19 @@ const HIGH_THREAD_OFFSET: f32 = 3.25;
 const OUTLINE_COLOR: [f32; 3] = [9.0, 7.0, 12.0];
 const OUTLINE_STRENGTH: f32 = 0.42;
 const OUTLINE_WIDTH: f32 = 0.045;
+pub(crate) const ROOT_INSET: f32 = 0.006;
+const LOCK_HALF_WIDTH: f32 = 0.008 * 0.70;
+const LOCK_HALF_DEPTH: f32 = 0.004 * 0.70;
+pub(crate) const PALETTE_WIDTH: u32 = 65;
+pub(crate) const PALETTE_HEIGHT: u32 = 129;
+// Opaque sRGB samples from the authored Back Hair surface, in root-to-tip order.
+pub(crate) const BACK_HAIR_PALETTE: [(f32, [u8; 3]); 5] = [
+    (0.0, [42, 32, 61]),
+    (0.28, [46, 36, 64]),
+    (0.48, [98, 80, 117]),
+    (0.73, [109, 93, 130]),
+    (1.0, [52, 40, 68]),
+];
 
 #[derive(Clone, Copy)]
 pub(crate) struct LockProfile {
@@ -26,14 +39,37 @@ pub(crate) struct LockProfile {
 }
 
 impl LockProfile {
-    fn palette_height(self, position: Vec3) -> f32 {
+    pub(crate) fn for_guide(
+        index: usize,
+        color_top: f32,
+        color_span: f32,
+        tip_half_width: f32,
+        high_offshoot: bool,
+    ) -> Self {
+        let width_scale = 0.9 + 0.2 * (index % 7) as f32 / 6.0;
+        // Hash the stable guide index so the cut stays fixed as the hair moves.
+        let guide = index as u32;
+        let trim_main_tip = (guide ^ (guide >> 4)).wrapping_mul(0x9e37_79b9) >> 31 != 0;
+        Self {
+            half_width: LOCK_HALF_WIDTH * width_scale,
+            half_depth: LOCK_HALF_DEPTH,
+            tip_half_width,
+            color_top,
+            color_span,
+            thread_starts_earlier: index % 2 == 1,
+            trim_main_tip,
+            high_offshoot,
+        }
+    }
+
+    pub(crate) fn palette_height(self, position: Vec3) -> f32 {
         (self.color_top - position.y) / self.color_span.max(MIN_LINK_LENGTH)
     }
 }
 
 pub(crate) fn lock_texture(stops: &[(f32, [u8; 3]); 5]) -> Texture {
-    const WIDTH: u32 = 65;
-    const HEIGHT: u32 = 129;
+    const WIDTH: u32 = PALETTE_WIDTH;
+    const HEIGHT: u32 = PALETTE_HEIGHT;
     let mut pixels = Vec::with_capacity((WIDTH * HEIGHT) as usize);
     for row in 0..HEIGHT {
         let progress = row as f32 / (HEIGHT - 1) as f32;

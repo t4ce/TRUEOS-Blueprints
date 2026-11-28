@@ -3,6 +3,7 @@ use std::{fs::File, path::PathBuf};
 
 use hair_rope::HairMotion;
 
+mod geometry;
 #[path = "../shaders/hair_hull.rs"]
 mod hair_hull;
 mod hair_rod;

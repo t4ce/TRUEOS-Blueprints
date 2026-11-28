@@ -3,12 +3,12 @@ use std::{
     f32::consts::{FRAC_1_SQRT_2, TAU},
 };
 
-use glam::{IVec3, Quat, Vec3};
+use glam::{IVec3, Mat4, Quat, Vec3};
 
 use crate::{
     hair_rod::{HeadbandFixation, Rod, RodEffects},
     hair_spring::Spring,
-    obstacle::{BODY_OBSTACLES, HEAD, downward_head_exit, rotate_about_head},
+    obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER, downward_head_exit, rotate_about_head},
 };
 
 pub(crate) const POINTS: usize = 13;
@@ -103,16 +103,77 @@ pub(crate) fn fixation_percent_for(spawn_direction: Vec3) -> f32 {
     UPRIGHT_FIXATION_PERCENT * (position * position * (3.0 - 2.0 * position))
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct GuidePose {
+    rotation: Quat,
+    offset: Vec3,
+}
+
+impl GuidePose {
+    #[allow(dead_code)] // Used by the animated-avatar library.
+    pub(crate) fn from_head(head_from_bind: Mat4) -> Self {
+        let (_, avatar_to_world, _) = head_from_bind.to_scale_rotation_translation();
+        Self {
+            rotation: avatar_to_world.conjugate(),
+            offset: head_from_bind.transform_point3(HEAD_CENTER) - HEAD_CENTER,
+        }
+    }
+
+    fn preview(rotation: Quat) -> Self {
+        Self {
+            rotation,
+            offset: Vec3::ZERO,
+        }
+    }
+
+    fn interpolate(self, next: Self, blend: f32) -> Self {
+        Self {
+            rotation: self.rotation.slerp(next.rotation, blend),
+            offset: self.offset.lerp(next.offset, blend),
+        }
+    }
+
+    pub(crate) fn point_to_world(self, point: Vec3) -> Vec3 {
+        rotate_about_head(point, self.rotation.conjugate()) + self.offset
+    }
+
+    pub(crate) fn point_to_bind(self, point: Vec3) -> Vec3 {
+        rotate_about_head(point - self.offset, self.rotation)
+    }
+
+    pub(crate) fn direction_to_world(self, direction: Vec3) -> Vec3 {
+        self.rotation.conjugate() * direction
+    }
+
+    #[allow(dead_code)] // Used by the animated-avatar library.
+    pub(crate) fn direction_to_bind(self, direction: Vec3) -> Vec3 {
+        self.rotation * direction
+    }
+
+    #[allow(dead_code)] // Used by the animated-avatar library.
+    fn head_contact(self, point: Vec3) -> Vec3 {
+        let local = self.point_to_bind(point);
+        let projected = HEAD.push_out(local, CLEARANCE);
+        if projected == local {
+            point
+        } else {
+            self.point_to_world(projected)
+        }
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct RopeGuides {
     strands: Vec<Strand>,
     motion: HairMotion,
-    pose: Quat,
+    pub(crate) pose: GuidePose,
     step_seconds: f32,
     wind_baseline: Vec3,
     gust_phase: f32,
     density: [HashMap<IVec3, DensityCell>; SPREAD_STATIONS],
 }
 
+#[derive(Clone)]
 struct Strand {
     origin: Vec3,
     launch: Vec3,
@@ -155,12 +216,13 @@ impl CutProfile {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct DensityCell {
     sum: Vec3,
     guides: u32,
 }
 
+#[derive(Clone)]
 enum Chain {
     Rope(Verlet),
     Spring(Spring),
@@ -218,8 +280,37 @@ impl RopeGuides {
         pose: Quat,
         motion: HairMotion,
     ) -> Self {
+        Self::spawn(
+            roots,
+            base_count,
+            tip_y,
+            GuidePose::preview(pose),
+            motion,
+            |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
+        )
+    }
+
+    #[allow(dead_code)] // Used by the animated-avatar library.
+    pub(crate) fn for_head(roots: &[Vec3], base_count: usize, tip_y: f32, pose: GuidePose) -> Self {
+        Self::spawn(
+            roots,
+            base_count,
+            tip_y,
+            pose,
+            HairMotion::Rod,
+            GuidePose::head_contact,
+        )
+    }
+
+    fn spawn(
+        roots: &[Vec3],
+        base_count: usize,
+        tip_y: f32,
+        pose: GuidePose,
+        motion: HairMotion,
+        mut project: impl FnMut(GuidePose, Vec3) -> Vec3,
+    ) -> Self {
         assert!(base_count <= roots.len() && (base_count > 0 || roots.is_empty()));
-        let avatar_to_world = pose.conjugate();
         let profile = CutProfile::new(&roots[..base_count]);
         let strands = roots
             .iter()
@@ -245,14 +336,13 @@ impl RopeGuides {
                     }
                 };
                 let link_length = rest_length / rest_units;
-                let anchor = rotate_about_head(launch, avatar_to_world);
+                let anchor = pose.point_to_world(launch);
                 let mut points = [anchor; MAX_SEGMENTS + 1];
                 let points = &mut points[..=segments];
                 for (index, point) in points.iter_mut().enumerate().skip(1) {
-                    *point = contact(
-                        anchor - (link_length * rest_units_at(index)) * Vec3::Y,
+                    *point = project(
                         pose,
-                        avatar_to_world,
+                        anchor - (link_length * rest_units_at(index)) * Vec3::Y,
                     );
                 }
                 Strand {
@@ -285,21 +375,49 @@ impl RopeGuides {
     }
 
     pub(crate) fn advance(&mut self, pose: Quat, tuning: RodTuning) {
+        self.advance_frame(
+            GuidePose::preview(pose),
+            tuning.wind_target(),
+            tuning.spread_width_percent,
+            |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
+        );
+    }
+
+    #[allow(dead_code)] // Used by the animated-avatar library.
+    pub(crate) fn advance_head(
+        &mut self,
+        pose: GuidePose,
+        wind: Vec3,
+        mut project: impl FnMut(Vec3) -> Vec3,
+    ) {
+        self.advance_frame(pose, wind, 100, |pose, point| {
+            project(pose.head_contact(point))
+        });
+    }
+
+    fn advance_frame(
+        &mut self,
+        next_pose: GuidePose,
+        wind: Vec3,
+        spread_width_percent: u8,
+        mut project: impl FnMut(GuidePose, Vec3) -> Vec3,
+    ) {
         let rod_motion = self.motion == HairMotion::Rod;
         if rod_motion {
-            self.update_wind(tuning.wind_target());
+            self.update_wind(wind);
         }
-        let spread = rod_motion && tuning.spread_width_percent != 0;
+        let spread = rod_motion && spread_width_percent != 0;
         if spread {
-            self.update_spread(f32::from(tuning.spread_width_percent) / 100.0);
+            self.update_spread(f32::from(spread_width_percent) / 100.0);
         }
         for step in 1..=SUBSTEPS {
-            let world_to_avatar = self.pose.slerp(pose, step as f32 / SUBSTEPS as f32);
-            let avatar_to_world = world_to_avatar.conjugate();
-            let spawn_direction = avatar_to_world * Vec3::NEG_Y;
+            let pose = self
+                .pose
+                .interpolate(next_pose, step as f32 / SUBSTEPS as f32);
+            let spawn_direction = pose.direction_to_world(Vec3::NEG_Y);
             let fixation = HeadbandFixation::new(fixation_percent_for(spawn_direction) / 100.0);
             for strand in &mut self.strands {
-                let anchor = rotate_about_head(strand.launch, avatar_to_world);
+                let anchor = pose.point_to_world(strand.launch);
                 let effects = RodEffects {
                     tip_weight: TIP_WEIGHT,
                     fixation,
@@ -317,11 +435,11 @@ impl RopeGuides {
                     strand.link_length,
                     self.step_seconds,
                     effects,
-                    |_, point| contact(point, world_to_avatar, avatar_to_world),
+                    |_, point| project(pose, point),
                 );
             }
         }
-        self.pose = pose;
+        self.pose = next_pose;
     }
 
     fn update_wind(&mut self, target: Vec3) {
@@ -391,7 +509,7 @@ impl RopeGuides {
             let mut local = [strand.origin; MAX_SEGMENTS + 2];
             let local = &mut local[..=points.len()];
             for (point, &world) in local[1..].iter_mut().zip(points) {
-                *point = rotate_about_head(world, self.pose);
+                *point = self.pose.point_to_bind(world);
             }
             emit(index, local);
         }
@@ -511,6 +629,7 @@ fn contact(point: Vec3, world_to_avatar: Quat, avatar_to_world: Quat) -> Vec3 {
     rotate_about_head(local, avatar_to_world)
 }
 
+#[derive(Clone)]
 struct Verlet {
     points: [Vec3; POINTS],
     previous: [Vec3; POINTS],
@@ -592,7 +711,7 @@ mod tests {
             wind_strength_percent: 100,
             ..RodTuning::default()
         };
-        let roots = [crate::scene::reference_roots()[45]];
+        let roots = [crate::hair_roots::reference_roots()[45]];
         let mut guides = RopeGuides::new(&roots, 0.74, Quat::IDENTITY, HairMotion::Rod);
         let mut minimum_gain = f32::INFINITY;
         let mut maximum_gain: f32 = 0.0;
@@ -627,7 +746,7 @@ mod tests {
 
     #[test]
     fn all_three_models_keep_the_exact_root_during_turns() {
-        let roots = crate::scene::reference_roots();
+        let roots = crate::hair_roots::reference_roots();
         let roots = [roots[0], roots[45], roots[100]];
         let modes = [HairMotion::Rope, HairMotion::Spring, HairMotion::Rod];
         for motion in modes {
@@ -666,7 +785,7 @@ mod tests {
 
     #[test]
     fn rod_segments_scale_with_free_length_and_keep_the_caps() {
-        let root = crate::scene::reference_roots()[45];
+        let root = crate::hair_roots::reference_roots()[45];
         let launch = downward_head_exit(root, 0.026, CLEARANCE);
         for (scale, segments) in [(0.2, 4), (0.5, 4), (1.0, 8), (1.5, 12), (2.0, 12)] {
             let length = scale * REFERENCE_LENGTH;
@@ -794,7 +913,7 @@ mod tests {
 
     #[test]
     fn density_spread_widens_the_avatar_guides() {
-        let roots = crate::scene::reference_roots();
+        let roots = crate::hair_roots::reference_roots();
         let settle = |tuning| {
             let mut guides = RopeGuides::new(&roots, 0.74, Quat::IDENTITY, HairMotion::Rod);
             for _ in 0..90 {

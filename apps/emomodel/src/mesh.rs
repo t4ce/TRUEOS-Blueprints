@@ -4,7 +4,6 @@ use std::ops::Range;
 
 use crate::{
     autobs::{ARC_LIMIT, BASE_YAW, CAMERA_PITCH, camera_back, view_back},
-    hair::PARTICLES,
     hair_guides,
 };
 
@@ -13,6 +12,12 @@ pub(super) const BODY_MATERIAL: &str = "N00_000_00_Body_00_SKIN (Instance)";
 pub(super) const FACE_MATERIAL: &str = "N00_000_00_Face_00_SKIN (Instance)";
 pub(super) const PREVIEW_MATERIALS: [&str; 3] = [FACE_MATERIAL, BODY_MATERIAL, HAIR_MATERIAL];
 const FRAME_FILL: f32 = 0.86;
+#[cfg(any(target_os = "trueos", test))]
+const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-skin.bin");
+#[cfg(any(target_os = "trueos", test))]
+const BACK_HAIR_SKIN_BODY_TRIANGLES: usize = 10_022;
+#[cfg(any(target_os = "trueos", test))]
+const _: () = assert!(BACK_HAIR_SKIN.len() == BACK_HAIR_SKIN_BODY_TRIANGLES.div_ceil(8));
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
     // These source triangles match the separated Blender clips and hairband by position.
@@ -30,16 +35,66 @@ pub(super) struct Mesh {
     pub material_triangles: Vec<Range<usize>>,
     #[cfg(target_os = "trueos")]
     pub skin_triangle_count: usize,
+    #[cfg(any(target_os = "trueos", test))]
+    back_hair_skin_start: Option<usize>,
     pub indices: Vec<u32>,
     double_sided: Vec<bool>,
     pub triangle_count: usize,
     pub hair_triangle_count: usize,
-    pub strand_guides: Vec<[Vec3; PARTICLES]>,
 }
 
 impl Mesh {
     pub fn vertex_count(&self) -> usize {
         self.vertices.len()
+    }
+
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn is_back_hair_skin_triangle(&self, index: usize) -> bool {
+        self.back_hair_skin_start
+            .and_then(|start| index.checked_sub(start))
+            .filter(|&index| index < BACK_HAIR_SKIN_BODY_TRIANGLES)
+            .is_some_and(|index| BACK_HAIR_SKIN[index / 8] & (1 << (index % 8)) != 0)
+    }
+
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn compact_vertices(&self, include_satin: bool) -> (Vec<usize>, Vec<u32>, usize) {
+        let mut mapping = vec![u32::MAX; self.vertex_count()];
+        let mut sources = Vec::new();
+        let mut indices = vec![0; self.indices.len()];
+        let mut satin_start = 0;
+        for satin in [false, true] {
+            if satin {
+                satin_start = sources.len();
+                if !include_satin {
+                    break;
+                }
+                // The material edge can share a position and normal with skin.
+                // Give those vertices one UV for each material.
+                mapping.fill(u32::MAX);
+            }
+            for (triangle, (source, destination)) in self
+                .indices
+                .as_chunks::<3>()
+                .0
+                .iter()
+                .zip(indices.as_chunks_mut::<3>().0)
+                .enumerate()
+            {
+                if (include_satin && self.is_back_hair_skin_triangle(triangle)) != satin {
+                    continue;
+                }
+                *destination = source.map(|index| {
+                    let index = index as usize;
+                    let slot = &mut mapping[index];
+                    if *slot == u32::MAX {
+                        *slot = sources.len() as u32;
+                        sources.push(index);
+                    }
+                    *slot
+                });
+            }
+        }
+        (sources, indices, satin_start)
     }
 
     pub fn projected_vertices(
@@ -129,9 +184,10 @@ pub(super) fn prepare_materials(
     let mut material_triangles = Vec::with_capacity(materials.len());
     let mut indices = Vec::new();
     let mut double_sided = Vec::new();
+    #[cfg(any(target_os = "trueos", test))]
+    let mut back_hair_skin_start = None;
     let mut skin_index_count = 0;
     let mut hair_triangle_count = 0;
-    let mut strand_guides = Vec::new();
     let back = camera_back(BASE_YAW);
     let right = Vec3::Y.cross(back);
 
@@ -164,29 +220,26 @@ pub(super) fn prepare_materials(
         material_vertices.push(first_vertex as usize..vertices.len());
         let start = indices.len();
         let replacement = (procedural_hair && name == HAIR_MATERIAL)
-            .then(|| hair_guides::prepare(&primitive, blob))
+            .then(|| hair_guides::back_hair_mask(&primitive, blob))
             .transpose()?;
         let source_indices = reader
             .read_indices()
             .context("missing skin indices")?
             .into_u32();
-        if let Some(guides) = &replacement {
+        if let Some(mask) = &replacement {
             ensure!(
-                guides.replaced.len() * 3 == source_indices.len(),
-                "hair guide mask does not match its mesh"
+                mask.len() * 3 == source_indices.len(),
+                "hair replacement mask does not match its mesh"
             );
         }
         for (corner, index) in source_indices.enumerate() {
             ensure!(index < vertex_count, "skin index outside its vertex range");
-            if replacement.as_ref().is_none_or(|guides| {
+            if replacement.as_ref().is_none_or(|mask| {
                 let triangle = corner / 3;
-                !guides.replaced[triangle] && !is_hair_accessory_triangle(triangle)
+                !mask[triangle] && !is_hair_accessory_triangle(triangle)
             }) {
                 indices.push(first_vertex + index);
             }
-        }
-        if let Some(guides) = replacement {
-            strand_guides = guides.strands;
         }
         let index_count = indices.len() - start;
         ensure!(
@@ -195,6 +248,14 @@ pub(super) fn prepare_materials(
         );
         #[cfg(target_os = "trueos")]
         material_triangles.push(start / 3..indices.len() / 3);
+        #[cfg(any(target_os = "trueos", test))]
+        if name == BODY_MATERIAL && glb == crate::HUMANOID_GLB {
+            ensure!(
+                index_count / 3 == BACK_HAIR_SKIN_BODY_TRIANGLES,
+                "BackHairSkin mask needs the original body triangle order"
+            );
+            back_hair_skin_start = Some(start / 3);
+        }
         if name == HAIR_MATERIAL {
             hair_triangle_count = index_count / 3;
         } else if matches!(name, FACE_MATERIAL | BODY_MATERIAL) {
@@ -246,9 +307,10 @@ pub(super) fn prepare_materials(
         material_triangles,
         #[cfg(target_os = "trueos")]
         skin_triangle_count: skin_index_count / 3,
+        #[cfg(any(target_os = "trueos", test))]
+        back_hair_skin_start,
         triangle_count,
         hair_triangle_count,
-        strand_guides,
     })
 }
 
@@ -257,13 +319,48 @@ mod tests {
     use super::*;
 
     #[test]
+    fn back_hair_skin_uses_only_authored_body_faces_and_splits_material_edges() {
+        let mesh =
+            prepare_materials(crate::HUMANOID_GLB, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
+        let (ordinary_sources, _, _) = mesh.compact_vertices(false);
+        let (sources, indices, satin_start) = mesh.compact_vertices(true);
+        assert_eq!(sources.len() - ordinary_sources.len(), 32);
+        assert_eq!(sources.len() - satin_start, 502);
+
+        let mut satin_triangles = 0;
+        for (triangle, (original, compact)) in mesh
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .zip(indices.as_chunks::<3>().0)
+            .enumerate()
+        {
+            let satin = mesh.is_back_hair_skin_triangle(triangle);
+            if satin {
+                assert!((4_232..14_254).contains(&triangle));
+                satin_triangles += 1;
+            }
+            assert_eq!(
+                compact.map(|index| sources[index as usize] as u32),
+                *original
+            );
+            assert!(
+                compact
+                    .iter()
+                    .all(|&index| (index as usize >= satin_start) == satin)
+            );
+        }
+        assert_eq!(satin_triangles, 908);
+    }
+
+    #[test]
     fn animated_mesh_reserves_the_back_hair_and_accessories_for_their_own_geometry() {
         let glb = crate::HUMANOID_GLB;
         let reference = prepare(glb, 640, 560).unwrap();
         let procedural = prepare_materials(glb, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
         assert_eq!(procedural.vertices, reference.vertices);
         assert_eq!(procedural.hair_triangle_count, 2_294);
-        assert_eq!(procedural.strand_guides.len(), 28);
         let hair_start = reference.triangle_count - reference.hair_triangle_count;
         let triangles = reference.indices.as_chunks::<3>().0;
         let expected = triangles[..hair_start + 643]

@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
+use procedural_hair::BackHair;
 use trueos::vgpu::{self, Device, RetainedDrawRange, RetainedMesh, RetainedMeshDescriptor};
 
-use super::{DRAW_GROUPS, Staging, VERTEX_BYTES, gpu_error, write_geometry};
+use super::{
+    DRAW_GROUPS, RetainedHair, Staging, VERTEX_BYTES, back_hair, gpu_error, write_geometry,
+};
 use crate::{
-    hair::{Hair, PARTICLES},
     hair_body::BodyBack,
-    hair_ribbon,
     idle_wind::{IDLE_FRAMES, acceleration},
 };
 
@@ -17,11 +18,10 @@ pub(super) struct IdleBase {
 }
 
 pub(super) struct IdleHair<'a> {
-    pub(super) hair: &'a mut Hair,
+    pub(super) hair: &'a mut BackHair,
+    pub(super) retained: &'a mut RetainedHair,
     pub(super) head: Mat4,
     pub(super) body: &'a BodyBack,
-    pub(super) view_back: Vec3,
-    pub(super) hair_uv: [f32; 2],
 }
 
 pub(super) struct Idle {
@@ -42,24 +42,17 @@ impl Idle {
     ) -> Result<Self> {
         let IdleHair {
             hair,
+            retained,
             head,
             body,
-            view_back,
-            hair_uv,
         } = state;
-        let strand_vertices = (PARTICLES * 2) as u32;
-        let strand_count = u32::try_from(hair.strands().len())?;
-        ensure!(strand_count > 0, "missing idle hair strands");
-        let hair_indices: Vec<_> = (0..strand_count)
-            .flat_map(|strand| {
-                hair_ribbon::TRIANGLES
-                    .into_iter()
-                    .flatten()
-                    .map(move |index| strand * strand_vertices + index)
-            })
-            .collect();
-        let frame_vertex_bytes = (strand_count * strand_vertices) as usize * VERTEX_BYTES;
-        let frame_index_bytes = hair_indices.len() * size_of::<u32>();
+        let guide_count = hair.guide_count();
+        ensure!(guide_count > 0, "missing idle hair guides");
+        let [frame_vertices, frame_indices] = RetainedHair::capacity(guide_count);
+        let frame_vertex_bytes = frame_vertices * VERTEX_BYTES;
+        let frame_index_bytes = frame_indices * size_of::<u32>();
+        let mut curves = Vec::with_capacity(guide_count);
+        let mut hair_indices = Vec::with_capacity(frame_indices);
         let free_vertex_bytes = staging
             .vertex_capacity
             .checked_sub(base.vertices.len())
@@ -82,8 +75,6 @@ impl Idle {
         let mut meshes = Vec::with_capacity(mesh_count);
         let mut hair_ranges = Vec::with_capacity(IDLE_FRAMES);
         let mut geometry_bytes = 0;
-        let index_count = u32::try_from(hair_indices.len())?;
-        let normal = view_back.to_array();
 
         for start in (0..IDLE_FRAMES).step_by(frames_per_mesh) {
             let end = (start + frames_per_mesh).min(IDLE_FRAMES);
@@ -95,27 +86,17 @@ impl Idle {
             for frame in start..end {
                 // The visible handoff from the gesture keeps its exact last hair pose.
                 if frame != 0 {
-                    hair.step(head, acceleration(frame), body);
+                    back_hair::step(hair, head, acceleration(frame), body);
                 }
                 let first_index = u32::try_from(indices.len() / size_of::<u32>())?;
-                let base_vertex = u32::try_from(vertices.len() / VERTEX_BYTES)?;
-                for points in hair.strands() {
-                    for point in hair_ribbon::vertices(points, view_back)
-                        .into_iter()
-                        .flatten()
-                    {
-                        visit(point);
-                        for component in point.to_array().into_iter().chain(normal).chain(hair_uv) {
-                            vertices.extend_from_slice(&component.to_le_bytes());
-                        }
-                    }
-                }
-                for &index in &hair_indices {
-                    indices.extend_from_slice(&(base_vertex + index).to_le_bytes());
-                }
+                curves.clear();
+                hair.append_pose(&mut curves);
+                hair_indices.clear();
+                retained.append(&curves, &mut vertices, &mut hair_indices, &mut visit)?;
+                indices.extend(hair_indices.iter().copied().flat_map(u32::to_le_bytes));
                 hair_ranges.push(RetainedDrawRange {
                     first_index,
-                    index_count,
+                    index_count: u32::try_from(hair_indices.len())?,
                 });
             }
 

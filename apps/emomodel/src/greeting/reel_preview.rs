@@ -2,13 +2,16 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
-use trueos::vgpu::{Device, RetainedCamera, Ui4Surface};
+use procedural_hair::{BackHair, BackHairMesh, HairCurve};
+use trueos::{
+    clock,
+    vgpu::{Device, RetainedCamera, Ui4Surface},
+};
 
 use super::{
-    SECOND_NS,
+    SECOND_NS, back_hair,
     body_tint::{self, BodyTint},
     butterfly::Butterfly,
-    compact_mesh,
     dance::Dance,
     dress::{self, Dress},
     eye_detail::{self, EyeDetail},
@@ -33,9 +36,8 @@ use crate::{
     EyeStyle,
     animation::{Animation, RigPose},
     autobs::{Bounds, Framing},
-    hair::{Hair, PARTICLES},
     hair_body::BodyBack,
-    hair_ribbon, light,
+    light,
     mesh::Mesh,
     top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
 };
@@ -66,6 +68,12 @@ const SPARK_INDICES: usize = 3 * SPARK_EDGE.len();
 const HAIRBAND_ROW: usize = EYE_ROW + eye_detail::HEIGHT;
 const BODY_MARKS_COLUMN: usize = hairband::WIDTH + 1;
 const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
+const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
+const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
+const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1;
+// 13 solved links, a scalp join, and up to six final strokes per guide.
+const HAIR_VERTICES_PER_GUIDE: usize = 52 + 6 * 4;
+const HAIR_INDICES_PER_GUIDE: usize = 48 * 3 + 6 * back_hair::QUAD_INDICES.len();
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
 const DRESS_ROUGHNESS: f32 = 0.55;
@@ -93,6 +101,8 @@ const _: () = assert!(BODY_TINT_COLUMN + body_tint::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(LIGHT_ROW + body_tint::HEIGHT <= EYE_ROW);
 const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WIDTHS[0]);
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
+const _: () = assert!(HAIR_PALETTE_ROW + back_hair::PALETTE_HEIGHT <= CONTACT_ROW);
+const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(SPARK_COLUMN + SPARK_SIZE <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_ROW + SPARK_SIZE <= HAIRBAND_ROW);
 const _: () = assert!(EYE_ROW + sky_palette::HEIGHT <= HAIRBAND_ROW);
@@ -400,6 +410,9 @@ pub(super) struct Preview<'a> {
     lifted_positions: Vec<[f32; 3]>,
     draw: ReelDraw,
     source_vertices: Vec<usize>,
+    satin_start: usize,
+    satin_ramp: [[u8; 4]; back_hair::SATIN_WIDTH],
+    skin_uvs: Vec<[f32; 2]>,
     body_tint: BodyTint,
     material_slots: Vec<Option<usize>>,
     hairband: Hairband,
@@ -407,10 +420,14 @@ pub(super) struct Preview<'a> {
     iris: EyeSprite,
     pupil: pupil::Transition,
     body_start: usize,
-    hair: Hair,
-    settled: Hair,
-    drape: Vec<[Vec3; PARTICLES]>,
-    opening_drape: Vec<[Vec3; PARTICLES]>,
+    hair_enabled: bool,
+    restart_hair: bool,
+    hair: BackHair,
+    settled: BackHair,
+    drape: Vec<HairCurve>,
+    opening_drape: Vec<HairCurve>,
+    hair_mesh: BackHairMesh,
+    hair_palette: back_hair::Palette,
     body: BodyBack,
     previous_pose: Option<usize>,
     feet: FootProbe,
@@ -487,15 +504,13 @@ impl<'a> Preview<'a> {
         .await?;
         let hairband = Hairband::load(glb, mesh).await?;
         let dress = Dress::load().await?;
-        let (source_vertices, mut compact_indices) = compact_mesh(mesh);
+        let (source_vertices, mut compact_indices, satin_start) = mesh.compact_vertices(true);
         body_tint.remap_indices(&mut compact_indices, u32::try_from(source_vertices.len())?);
         let eye_base = source_vertices.len() + body_tint.vertex_count();
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT as usize;
         let hairband_base = detail_base + eye_detail.len();
-        let hair_base = hairband_base + hairband.len();
-        let strand_count = mesh.strand_guides.len();
-        let hair_vertices = strand_count * PARTICLES * 2;
+        let geometry_vertices = u32::try_from(hairband_base + hairband.len())?;
         let skin_materials = studying_skin
             .then(|| skin_materials(&motion, mesh))
             .transpose()?;
@@ -506,9 +521,21 @@ impl<'a> Preview<'a> {
         );
         let gesture = butterfly.as_ref().unwrap_or(&motion);
         let (stroke_pairs, stroke_indices) = gesture.stroke_capacity();
-        let geometry_vertices = u32::try_from(hair_base + hair_vertices)?;
+        let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
+        let initial = motion.sample(0)?;
+        let mut body = BodyBack::default();
+        body.update(initial.positions, body_indices(mesh, body_start));
+        let mut hair = BackHair::new(initial.head_from_bind)?;
+        let strand_count = hair.guide_count();
+        for _ in 0..2 * super::HZ {
+            back_hair::step(&mut hair, initial.head_from_bind, Vec3::ZERO, &body);
+        }
+        let mut opening_drape = Vec::with_capacity(strand_count);
+        hair.append_pose(&mut opening_drape);
+        let settled = hair.clone();
         let trim_vertices = mesh.material_triangles[1].len() * 3;
         let vertex_count = geometry_vertices as usize
+            + strand_count * HAIR_VERTICES_PER_GUIDE
             + trim_vertices
             + dress.vertex_count()
             + dress.heart().vertex_count()
@@ -517,6 +544,7 @@ impl<'a> Preview<'a> {
             + SPARK_VERTICES
             + LIVE_VERTICES;
         let transient_indices = floor::CONTACTS * 6
+            + strand_count * HAIR_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
             + LIVE_VERTICES
@@ -528,7 +556,6 @@ impl<'a> Preview<'a> {
                 + eye_sprite::PUPIL_INDEX_COUNT
                 + eye_detail.indices().len()
                 + hairband.indices().len()
-                + strand_count * PARTICLES * 6
                 + transient_indices)
                 * size_of::<u32>(),
         );
@@ -553,15 +580,6 @@ impl<'a> Preview<'a> {
                 .iter()
                 .flat_map(|&index| (hairband_base + index).to_le_bytes()),
         );
-        for strand in 0..strand_count {
-            let base = (hair_base + strand * PARTICLES * 2) as u32;
-            indices.extend(
-                hair_ribbon::TRIANGLES
-                    .into_iter()
-                    .flatten()
-                    .flat_map(|i| (base + i).to_le_bytes()),
-            );
-        }
         let mut material_slots = vec![None; mesh.vertex_count()];
         for (slot, vertices) in mesh.material_vertices[2..].iter().enumerate() {
             material_slots[vertices.clone()].fill(Some(slot));
@@ -579,16 +597,6 @@ impl<'a> Preview<'a> {
             ));
         }
 
-        let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
-        let initial = motion.sample(0)?;
-        let mut body = BodyBack::default();
-        body.update(initial.positions, body_indices(mesh, body_start));
-        let mut hair = Hair::new(mesh.strand_guides.clone(), initial.head_from_bind);
-        for _ in 0..2 * super::HZ {
-            hair.step(initial.head_from_bind, Vec3::ZERO, &body);
-        }
-        let opening_drape = hair.strands().copied().collect();
-        let settled = hair.clone();
         let (clips, playback) = match motion {
             Motion::Reel(_) => (
                 "Greeting,Nod,Squat,Spin,Model-Pose,Show-Full-Body,Shoot,Peace-Sign",
@@ -598,7 +606,7 @@ impl<'a> Preview<'a> {
             Motion::Butterfly { .. } => ("Butterfly", "gesture"),
         };
         report(format_args!(
-            "avatar ready target_hz={} clips={clips} poses={} playback={playback}",
+            "avatar ready target_hz={} clips={clips} poses={} playback={playback} back_hair=rod guides={strand_count}",
             super::HZ,
             motion.frame_count()
         ));
@@ -623,6 +631,9 @@ impl<'a> Preview<'a> {
             lifted_positions: Vec::new(),
             draw,
             source_vertices,
+            satin_start,
+            satin_ramp: back_hair::satin_ramp(),
+            skin_uvs: vec![[0.0; 2]; mesh.vertex_count()],
             body_tint,
             material_slots,
             hairband,
@@ -630,10 +641,14 @@ impl<'a> Preview<'a> {
             iris,
             pupil: pupil::Transition::default(),
             body_start,
+            hair_enabled: true,
+            restart_hair: false,
             hair,
             settled,
             drape: Vec::with_capacity(strand_count),
             opening_drape,
+            hair_mesh: BackHairMesh::default(),
+            hair_palette: back_hair::Palette::new(),
             body,
             previous_pose: None,
             feet,
@@ -665,6 +680,14 @@ impl<'a> Preview<'a> {
         if self.dress_visible != visible {
             self.dress_visible = visible;
             report(format_args!("avatar dress visible={visible}"));
+        }
+    }
+
+    pub(super) fn set_hair_enabled(&mut self, enabled: bool) {
+        if self.hair_enabled != enabled {
+            self.hair_enabled = enabled;
+            self.restart_hair = enabled;
+            self.previous_pose = None;
         }
     }
 
@@ -719,7 +742,9 @@ impl<'a> Preview<'a> {
                     style,
                     &self.top_fit,
                     self.body_start,
-                    self.mesh.material_triangles[1].clone(),
+                    self.mesh.material_triangles[1]
+                        .clone()
+                        .filter(|&triangle| !self.mesh.is_back_hair_skin_triangle(triangle)),
                     self.mesh.indices.as_chunks::<3>().0,
                     |triangle| self.body_tint.triangle_tint(triangle),
                 )
@@ -919,8 +944,10 @@ impl<'a> Preview<'a> {
         now_ns: u64,
         samples: u8,
         sky: &SkyLight,
-    ) -> Result<(), i32> {
+    ) -> Result<super::RenderWork, i32> {
         let info = surface.info();
+        let stage_started = clock::monotonic_nanos();
+        let mut phases = super::StageWork::default();
         let extent = match self.stage(
             camera,
             (info.width, info.height),
@@ -928,6 +955,7 @@ impl<'a> Preview<'a> {
             elapsed_ns,
             now_ns,
             sky,
+            &mut phases,
         ) {
             Ok(extent) => extent,
             Err(error) => {
@@ -935,14 +963,20 @@ impl<'a> Preview<'a> {
                 return Err(-5);
             }
         };
-        self.draw.submit(
+        let stage_ns = clock::monotonic_nanos() - stage_started;
+        let gpu_call_ns = self.draw.submit(
             surface,
             &self.vertices,
             &self.indices,
             &self.texture,
             extent,
             samples,
-        )
+        )?;
+        Ok(super::RenderWork {
+            stage_ns,
+            gpu_call_ns,
+            phases,
+        })
     }
 
     fn stage(
@@ -953,6 +987,7 @@ impl<'a> Preview<'a> {
         elapsed_ns: u64,
         now_ns: u64,
         sky: &SkyLight,
+        phases: &mut super::StageWork,
     ) -> Result<[u32; 2]> {
         let butterfly = self.butterfly_started_ns.is_some();
         let motion = match (&mut self.butterfly, butterfly) {
@@ -969,7 +1004,8 @@ impl<'a> Preview<'a> {
         {
             self.transition = None;
         }
-        if !dancing
+        if self.hair_enabled
+            && !dancing
             && self.transition.is_none()
             && let Some(previous) = self.previous_pose
         {
@@ -981,7 +1017,7 @@ impl<'a> Preview<'a> {
                     let pose = motion.sample(skipped)?;
                     self.body
                         .update(pose.positions, body_indices(self.mesh, self.body_start));
-                    self.hair.step(pose.head_from_bind, Vec3::ZERO, &self.body);
+                    back_hair::step(&mut self.hair, pose.head_from_bind, Vec3::ZERO, &self.body);
                 }
             }
         }
@@ -1007,6 +1043,7 @@ impl<'a> Preview<'a> {
                 })
             })
         });
+        let pose_started = clock::monotonic_nanos();
         let pose = if let (Some((dance, _)), Some(seconds)) = (&mut self.lico, dance_seconds) {
             dance.sample(seconds)?
         } else {
@@ -1052,13 +1089,22 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
-        if (frame != 0 || dancing || self.transition.is_some()) && self.previous_pose != Some(frame)
-        {
-            self.body
-                .update(pose.positions, body_indices(self.mesh, self.body_start));
-            self.hair.step(pose.head_from_bind, Vec3::ZERO, &self.body);
+        phases.pose_ns = clock::monotonic_nanos() - pose_started;
+        if self.hair_enabled {
+            let restart = std::mem::take(&mut self.restart_hair);
+            if restart {
+                self.hair = BackHair::new(pose.head_from_bind)?;
+            }
+            if restart
+                || (frame != 0 || dancing || self.transition.is_some())
+                    && self.previous_pose != Some(frame)
+            {
+                self.body
+                    .update(pose.positions, body_indices(self.mesh, self.body_start));
+                back_hair::step(&mut self.hair, pose.head_from_bind, Vec3::ZERO, &self.body);
+            }
+            self.previous_pose = Some(frame);
         }
-        self.previous_pose = Some(frame);
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
             self.feet.sample(pose.positions).map(|foot| foot.points());
@@ -1096,14 +1142,28 @@ impl<'a> Preview<'a> {
             [left_heel, left_toe, right_heel, right_toe],
             self.hands.sample(pose.positions),
         );
+        let finish_rows = self.top_finish.rows;
         let palette = self.contacts.bake_rows(
             &ATLAS_WIDTHS,
-            ATLAS_HEIGHT + self.top_finish.rows,
-            CONTACT_ROW + self.top_finish.rows,
+            ATLAS_HEIGHT + finish_rows,
+            CONTACT_ROW + finish_rows,
         )?;
         let [width, height] = palette.extent();
         palette.write_rgba(&mut self.texture);
+        if self.hair_enabled {
+            self.hair_palette.write(
+                &mut self.texture,
+                width as usize,
+                HAIR_PALETTE_COLUMN,
+                HAIR_PALETTE_ROW,
+            );
+        }
         let stride = width as usize * 4;
+        if self.satin_start < self.source_vertices.len() {
+            let texels = self.satin_ramp.as_flattened();
+            let start = HAIR_PALETTE_ROW * stride + SATIN_COLUMN * 4;
+            self.texture[start..start + texels.len()].copy_from_slice(texels);
+        }
         self.sky_palette
             .update(sky.key, fire.map(|light| light.colors));
         let skin_palette = &self.sky_palette;
@@ -1124,6 +1184,7 @@ impl<'a> Preview<'a> {
                 self.texture[start..start + colors.len()].copy_from_slice(colors);
             }
         }
+        let accessory_started = clock::monotonic_nanos();
         self.hairband.shade(
             &mut self.texture,
             stride,
@@ -1132,6 +1193,7 @@ impl<'a> Preview<'a> {
             back,
             sky,
         );
+        phases.accessory_ns = clock::monotonic_nanos() - accessory_started;
         if let Some(color) = ink_color {
             set_swatch(&mut self.texture, stride, SKETCH_OUTLINE_SLOT, color);
         }
@@ -1161,10 +1223,11 @@ impl<'a> Preview<'a> {
         }
         let swatches = [palette.swatch(0), palette.swatch(1)];
         let diffuse_direction = sky.key_direction();
+        let lighting = Lighting::with_key(diffuse_direction, back);
         let skin = self
             .skin_materials
             .as_deref()
-            .map(|materials| (materials, Lighting::with_key(diffuse_direction, back)));
+            .map(|materials| (materials, &lighting));
         let top_light = |index: usize, normal: Vec3| {
             let existing = if let Some((materials, lighting)) = &skin {
                 lighting.coordinate(normal, materials[index]) * LIGHT_SIZE as f32
@@ -1252,15 +1315,31 @@ impl<'a> Preview<'a> {
                 [column / width as f32, row / height as f32]
             }
         };
-        for &index in &self.source_vertices {
-            append(Vec3::from_array(pose.positions[index]), shade_uv(index));
+        let skin_started = clock::monotonic_nanos();
+        let (skin_vertices, satin_vertices) = self.source_vertices.split_at(self.satin_start);
+        for &index in skin_vertices {
+            let uv = shade_uv(index);
+            self.skin_uvs[index] = uv;
+            append(Vec3::from_array(pose.positions[index]), uv);
+        }
+        for &index in satin_vertices {
+            let normal = Vec3::from_array(pose.normals[index]);
+            let column = SATIN_COLUMN as f32 + back_hair::satin_column(&lighting, normal);
+            append(
+                Vec3::from_array(pose.positions[index]),
+                [
+                    column / width as f32,
+                    (HAIR_PALETTE_ROW as f32 + 0.5) / height as f32,
+                ],
+            );
         }
         self.body_tint.write_tiles(
             &mut self.texture,
             [width as usize, height as usize],
             paints_outfit.then_some(LIGHT_ROW),
-            shade_uv,
+            |index| self.skin_uvs[index],
         );
+        phases.skin_ns = clock::monotonic_nanos() - skin_started;
         let dimensions = Vec2::new(width as f32, height as f32);
         for (index, uv) in self.body_tint.vertices() {
             append(
@@ -1295,31 +1374,79 @@ impl<'a> Preview<'a> {
             ];
             append(Vec3::from_array(position), uv);
         }
-        self.drape.clear();
-        let drape_blend_start = frame_count.saturating_sub(super::HZ as usize);
-        let t = if dancing || self.transition.is_some() {
-            0.0
-        } else {
-            (frame.saturating_sub(drape_blend_start) as f32 / super::HZ as f32).clamp(0.0, 1.0)
-        };
-        self.hair.append_loop_pose(
-            &self.opening_drape,
-            t * t * (3.0 - 2.0 * t),
-            &mut self.drape,
+        // set_top remaps the body triangles to this fixed base. Emit the
+        // ribbon vertices before any geometry whose length varies by frame.
+        ensure!(
+            output.len() == self.geometry_vertices as usize * VERTEX_BYTES,
+            "garment ribbon vertex base does not match the body indices"
         );
-        for points in &self.drape {
-            for vertex in hair_ribbon::vertices(points, back).into_iter().flatten() {
-                append(vertex, swatches[0]);
-            }
-        }
         for (index, uv) in self.top_finish.vertices() {
             let uv = (uv + Vec2::Y * CONTACT_ROW as f32) / dimensions;
-            append(Vec3::from_array(pose.positions[index]), uv.to_array());
+            let position =
+                view_projection.transform_point3(Vec3::from_array(pose.positions[index]));
+            append_clip_vertex(output, position, uv.to_array());
         }
-        let mut next_vertex = self.geometry_vertices + self.top_finish.vertex_count() as u32;
         self.indices.truncate(self.geometry_index_bytes);
+        let mut next_vertex = (output.len() / VERTEX_BYTES) as u32;
+        debug_assert_eq!(
+            next_vertex,
+            self.geometry_vertices + self.top_finish.vertex_count() as u32
+        );
+        if self.hair_enabled {
+            self.drape.clear();
+            let drape_blend_start = frame_count.saturating_sub(super::HZ as usize);
+            let t = if dancing || self.transition.is_some() {
+                0.0
+            } else {
+                (frame.saturating_sub(drape_blend_start) as f32 / super::HZ as f32).clamp(0.0, 1.0)
+            };
+            self.hair.append_loop_pose(
+                &self.opening_drape,
+                t * t * (3.0 - 2.0 * t),
+                &mut self.drape,
+            );
+            let world_per_pixel = Mat4::from_cols_array(&camera.inverse_view_projection)
+                .transform_vector3(Vec3::Y * (2.0 / viewport.1.max(1) as f32))
+                .length();
+            self.hair_mesh.rebuild(&self.drape, world_per_pixel);
+            let hair_uv = |uv| {
+                back_hair::palette_uv(
+                    uv,
+                    width as usize,
+                    height as usize,
+                    HAIR_PALETTE_COLUMN,
+                    HAIR_PALETTE_ROW,
+                )
+            };
+            for vertex in &self.hair_mesh.vertices {
+                let position = view_projection.transform_point3(vertex.position);
+                append_clip_vertex(output, position, hair_uv(vertex.uv));
+            }
+            self.indices.extend(
+                self.hair_mesh
+                    .triangles
+                    .iter()
+                    .flatten()
+                    .flat_map(|&index| (next_vertex + index).to_le_bytes()),
+            );
+            next_vertex = (output.len() / VERTEX_BYTES) as u32;
+            for stroke in &self.hair_mesh.strokes {
+                for vertex in back_hair::clip_stroke(stroke, view_projection, viewport) {
+                    append_clip_vertex(output, vertex.position, hair_uv(vertex.uv));
+                }
+                self.indices.extend(
+                    back_hair::QUAD_INDICES
+                        .map(|index| next_vertex + index)
+                        .into_iter()
+                        .flat_map(u32::to_le_bytes),
+                );
+                next_vertex += 4;
+            }
+        }
+        let mut append = |position: Vec3, uv: [f32; 2]| {
+            append_clip_vertex(output, view_projection.transform_point3(position), uv);
+        };
         if self.dress_visible {
-            let lighting = Lighting::with_key(diffuse_direction, back);
             self.indices.extend(
                 self.dress
                     .indices()

@@ -1,7 +1,7 @@
 pub(super) const CLEAR_RGBA: u32 = 0;
 pub(super) const SWATCH_ROWS: usize = 4;
 const SWATCHES: [[u8; 3]; 3] = [
-    [0x87, 0x53, 0xbd], // Hair
+    [0x2a, 0x20, 0x3d], // Hair
     [0xd0, 0xc8, 0xbe], // Mouth
     [0, 0, 0],          // Pupil
 ];

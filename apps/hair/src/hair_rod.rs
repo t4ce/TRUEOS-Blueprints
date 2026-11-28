@@ -66,6 +66,7 @@ impl Default for RodEffects {
     }
 }
 
+#[derive(Clone)]
 pub(crate) struct Rod {
     positions: [Vec3; MAX_POINTS],
     direction_velocity: [Vec3; MAX_POINTS],

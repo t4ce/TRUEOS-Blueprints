@@ -5,6 +5,15 @@ use crate::animation::SAMPLE_HZ;
 pub(super) const WIND_FRAMES: usize = 15 * SAMPLE_HZ as usize;
 pub(super) const IDLE_FRAMES: usize = WIND_FRAMES + 5 * SAMPLE_HZ as usize;
 
+/// One gentle gust in world space, calm at the start and end of an action.
+pub(super) fn breeze(progress: f32) -> Vec3 {
+    if !(0.0..1.0).contains(&progress) {
+        return Vec3::ZERO;
+    }
+    let envelope = (std::f32::consts::PI * progress).sin();
+    Vec3::new(2.2, 0.0, 0.7) * (envelope * envelope)
+}
+
 // World-space acceleration in metres per second squared. The avatar faces -Z.
 const TRAILING_BREEZE: Vec3 = Vec3::new(2.1, 0.0, -1.0);
 const GUSTS: [(f32, Vec3); 9] = [
@@ -36,6 +45,13 @@ pub(super) fn acceleration(frame: usize) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn action_breeze_starts_and_ends_calm() {
+        assert_eq!(breeze(0.0), Vec3::ZERO);
+        assert_eq!(breeze(0.5), Vec3::new(2.2, 0.0, 0.7));
+        assert_eq!(breeze(1.0), Vec3::ZERO);
+    }
 
     #[test]
     fn wind_starts_calm_and_leaves_five_seconds_to_settle() {

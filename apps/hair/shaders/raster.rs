@@ -1,5 +1,6 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
 
+pub(crate) use crate::geometry::{HairVertex as Vertex, Texture};
 use crate::obstacle::Ellipsoid;
 
 const BACKGROUND: [u8; 4] = [229, 235, 239, 255];
@@ -66,12 +67,6 @@ impl Camera {
     }
 }
 
-pub(crate) struct Texture {
-    pub(crate) width: u32,
-    pub(crate) height: u32,
-    pub(crate) pixels: Vec<[u8; 4]>,
-}
-
 impl Texture {
     fn sample(&self, uv: Vec2) -> Vec4 {
         let size = Vec2::new(self.width as f32, self.height as f32);
@@ -88,13 +83,6 @@ impl Texture {
         let bottom = texel(x, y_next).lerp(texel(x_next, y_next), uv.x.fract());
         top.lerp(bottom, uv.y.fract())
     }
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct Vertex {
-    pub(crate) position: Vec3,
-    pub(crate) normal: Vec3,
-    pub(crate) uv: Vec2,
 }
 
 #[derive(Clone, Copy)]

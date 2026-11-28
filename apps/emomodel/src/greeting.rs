@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use bfly::backdrop::Backdrop;
 use glam::{Vec2, Vec3};
+use procedural_hair::{BackHair, BackHairMesh, HairCurve};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
@@ -19,12 +20,10 @@ use trueos::{
 use crate::{
     EyeStyle,
     animation::{ARM_RECOVERY_SECONDS, Animation, SAMPLE_HZ as HZ},
-    autobs::{Autobs, BASE_YAW, Bounds, Framing, ObserverPose, camera_back},
+    autobs::{Autobs, BASE_YAW, Bounds, Framing, ObserverPose},
     greeting_motion::{MotionPhase, MotionSample, Timeline},
-    hair::{Hair, PARTICLES, breeze},
     hair_body::BodyBack,
-    hair_ribbon,
-    idle_wind::{IDLE_FRAMES, WIND_FRAMES},
+    idle_wind::{IDLE_FRAMES, WIND_FRAMES, breeze},
     mesh::{self, Mesh},
     preview::{UI4_IMPORT_BUSY, gpu_error, ui_error, window_placement, write_geometry},
 };
@@ -37,6 +36,7 @@ use sky_light::{Key, Levels, SkyLight};
 use sky_palette::NormalPalette;
 use top_controls::TopControls;
 
+mod back_hair;
 mod base_color;
 mod belly_detail;
 mod body_tint;
@@ -90,7 +90,10 @@ const SKIN_NORMAL_MAPS: [&[u8]; LIT_MATERIALS] = [
 ];
 const QUAD_VERTEX_COUNT: u32 = 4;
 const HAIRBAND_COLUMN: usize = eye_sprite::SIZE + 1;
+const BACK_HAIR_SKIN_COLUMN: usize = back_hair::PALETTE_WIDTH + 1;
 const _: () = assert!(HAIRBAND_COLUMN + hairband::WIDTH <= 512);
+const _: () = assert!(BACK_HAIR_SKIN_COLUMN + back_hair::SATIN_WIDTH <= eye_sprite::SIZE);
+const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::HEIGHT);
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
@@ -357,6 +360,7 @@ struct PoseDraw {
     phase: Phase,
     mesh: usize,
     ranges: [RetainedDrawRange; DRAW_GROUPS],
+    hair_index_count: u32,
 }
 
 #[derive(Clone, Copy)]
@@ -365,6 +369,79 @@ struct Staging {
     indices: Buffer,
     vertex_capacity: usize,
     index_capacity: usize,
+}
+
+// The live preview draws all curves. Keep the twenty-second retained idle
+// loop near the old strand budget while solving the full set of guides.
+const RETAINED_HAIR_STRIDE: usize = 8;
+// A 13-link guide plus its scalp attachment leaves 12 links for the strips.
+const MAX_HAIR_STRIP_LINKS: usize = 12;
+const MAX_HAIR_STROKES: usize = 6;
+
+struct RetainedHair {
+    mesh: BackHairMesh,
+    curves: Vec<HairCurve>,
+    view_back: Vec3,
+    units_per_pixel: f32,
+    palette_extent: [usize; 2],
+    palette_row: usize,
+}
+
+impl RetainedHair {
+    fn capacity(guide_count: usize) -> [usize; 2] {
+        let guides = guide_count.div_ceil(RETAINED_HAIR_STRIDE);
+        [
+            guides * (4 * (MAX_HAIR_STRIP_LINKS + 1) + 4 * MAX_HAIR_STROKES),
+            guides * (4 * 6 * MAX_HAIR_STRIP_LINKS + 6 * MAX_HAIR_STROKES),
+        ]
+    }
+
+    fn append(
+        &mut self,
+        pose: &[HairCurve],
+        vertices: &mut Vec<u8>,
+        indices: &mut Vec<u32>,
+        mut visit: impl FnMut(Vec3),
+    ) -> Result<()> {
+        self.curves.clear();
+        self.curves.extend(
+            pose.chunks(RETAINED_HAIR_STRIDE)
+                .enumerate()
+                .map(|(i, curves)| curves[i % curves.len()]),
+        );
+        self.mesh.rebuild(&self.curves, self.units_per_pixel);
+        let base = u32::try_from(vertices.len() / VERTEX_BYTES)?;
+        let mut append = |vertex: procedural_hair::HairVertex| {
+            visit(vertex.position);
+            let [width, height] = self.palette_extent;
+            let uv = back_hair::palette_uv(vertex.uv, width, height, 0, self.palette_row);
+            for value in vertex
+                .position
+                .to_array()
+                .into_iter()
+                .chain(vertex.normal.to_array())
+                .chain(uv)
+            {
+                vertices.extend_from_slice(&value.to_le_bytes());
+            }
+        };
+        for &vertex in &self.mesh.vertices {
+            append(vertex);
+        }
+        for &[a, b, c] in &self.mesh.triangles {
+            // Crossed strips can turn either face toward the retained camera arc.
+            indices.extend([a, b, c, a, c, b].map(|index| base + index));
+        }
+        let stroke_base = base + u32::try_from(self.mesh.vertices.len())?;
+        for (i, stroke) in self.mesh.strokes.iter().enumerate() {
+            for vertex in back_hair::world_stroke(stroke, self.view_back, self.units_per_pixel) {
+                append(vertex);
+            }
+            let quad_base = stroke_base + u32::try_from(i)? * QUAD_VERTEX_COUNT;
+            indices.extend(back_hair::QUAD_INDICES.map(|index| quad_base + index));
+        }
+        Ok(())
+    }
 }
 
 fn append_range(
@@ -407,7 +484,7 @@ fn section_indices<'a>(
 
 fn advance_hair<'a>(
     animation: &'a mut Animation,
-    hair: &mut Hair,
+    hair: &mut BackHair,
     body: &mut BodyBack,
     body_indices: &[u32],
     wind: Vec3,
@@ -417,7 +494,7 @@ fn advance_hair<'a>(
         .context("missing hair root joint")?;
     let positions = animation.skin().positions;
     body.update(positions, body_indices);
-    hair.step(head, wind, body);
+    back_hair::step(hair, head, wind, body);
     Ok(positions)
 }
 
@@ -440,8 +517,8 @@ impl AvatarRenderer {
         let timeline = Timeline::new(greeting_duration, nod_duration);
         let pose_count = timeline.forward_frame_count();
         let frame_count = timeline.frame_count();
-        let (source_vertices, compact_indices) = compact_mesh(mesh);
-        let back = camera_back(BASE_YAW);
+        let (source_vertices, compact_indices, satin_start) = mesh.compact_vertices(!color);
+        let back = crate::autobs::view_back(BASE_YAW);
         sequence.nod.apply(sequence.nod.duration());
         let settled = sequence.nod.skin();
         let skin_indices = &mesh.indices[..mesh.skin_triangle_count * 3];
@@ -455,8 +532,6 @@ impl AvatarRenderer {
             .map(|&index| settled.positions[index as usize][1])
             .fold(f32::INFINITY, f32::min)
             - 0.004;
-        let strand_count = mesh.strand_guides.len();
-        ensure!(strand_count > 0, "missing long back hair guides");
         let recovery = if greeting_duration.is_some() {
             ARM_RECOVERY_SECONDS
         } else {
@@ -474,12 +549,14 @@ impl AvatarRenderer {
         let head = initial
             .head_from_bind()
             .context("missing hair root joint")?;
-        let mut hair = Hair::new(mesh.strand_guides.clone(), head);
+        let mut hair = BackHair::new(head)?;
+        let strand_count = hair.guide_count();
+        ensure!(strand_count > 0, "missing long back hair guides");
         let mut body = BodyBack::default();
         body.update(initial.skin().positions, body_indices);
         // Settle before the held opening pose, then warm the complete motion loop.
         for _ in 0..2 * HZ {
-            hair.step(head, Vec3::ZERO, &body);
+            back_hair::step(&mut hair, head, Vec3::ZERO, &body);
         }
         let preroll = if greeting_duration.is_some() { 1 } else { 2 };
         let mut hair_frames = Vec::with_capacity(frame_count * strand_count);
@@ -515,31 +592,45 @@ impl AvatarRenderer {
                         );
                         hair_frames.extend_from_slice(&loop_pose);
                     } else {
-                        hair_frames.extend(hair.strands().copied());
+                        hair.append_pose(&mut hair_frames);
                     }
                 }
             }
         }
         let eye_row = floor_material::SWATCH_ROWS;
         let iris_row = eye_row + eye_detail::HEIGHT;
+        let hair_row = iris_row + eye_sprite::SIZE;
         let texture_rows = iris_row + eye_sprite::SIZE.max(hairband::HEIGHT);
         let mut palette = contacts.bake_rows(&[512, 1024, 2048], 4096, texture_rows)?;
+        let mut hair_texture = vec![0; back_hair::PALETTE_WIDTH * back_hair::PALETTE_HEIGHT * 4];
+        back_hair::Palette::new().write(&mut hair_texture, back_hair::PALETTE_WIDTH, 0, 0);
+        let sky = SkyLight::new(back, Levels::default());
+        let satin_lighting = skin_study::Lighting::with_key(sky.key_direction(), back);
+        if satin_start < source_vertices.len() {
+            for (column, [r, g, b, _]) in back_hair::satin_ramp().into_iter().enumerate() {
+                palette.set(BACK_HAIR_SKIN_COLUMN + column, hair_row, [r, g, b]);
+            }
+        }
         let mut accessories = hairband.rgba().to_vec();
         if !color {
-            let view = crate::autobs::view_back(BASE_YAW);
-            let sky = SkyLight::new(view, Levels::default());
             hairband.shade(
                 &mut accessories,
                 hairband::WIDTH * 4,
                 [0, 0],
                 sequence.apply(timeline.sample(0)).skin().normals,
-                view,
+                back,
                 &sky,
             );
         }
         for (column, row, width, pixels) in [
             (0, eye_row, eye_detail::WIDTH, eye.rgba()),
             (0, iris_row, eye_sprite::SIZE, iris.rgba()),
+            (
+                0,
+                hair_row,
+                back_hair::PALETTE_WIDTH,
+                hair_texture.as_slice(),
+            ),
             (
                 HAIRBAND_COLUMN,
                 iris_row,
@@ -555,7 +646,8 @@ impl AvatarRenderer {
                 );
             }
         }
-        let [palette_width, palette_height] = palette.extent().map(|size| size as f32);
+        let palette_extent = palette.extent().map(|size| size as usize);
+        let [palette_width, palette_height] = palette_extent.map(|size| size as f32);
         let eye_uv = |[u, v]: [f32; 2]| {
             [
                 u * eye_detail::WIDTH as f32 / palette_width,
@@ -568,9 +660,7 @@ impl AvatarRenderer {
                 (iris_row as f32 + v * hairband::HEIGHT as f32) / palette_height,
             ]
         };
-        let hair_uv = palette.swatch(0);
         let pupil_uv = palette.pupil();
-        let strand_vertices = u32::try_from(PARTICLES * 2)?;
         let eye_base = u32::try_from(source_vertices.len())?;
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT;
@@ -596,26 +686,50 @@ impl AvatarRenderer {
             .chain(hairband_triangles)
             .flat_map(|[a, b, c]| [a, b, c, a, c, b])
             .collect();
-        let strand_indices: Vec<_> = (0..u32::try_from(strand_count)?)
-            .flat_map(|strand| {
-                let first = first_strand_vertex + strand * strand_vertices;
-                hair_ribbon::TRIANGLES
-                    .into_iter()
-                    .flatten()
-                    .map(move |index| first + index)
-            })
-            .collect();
-        let hair_vertex_count = u32::try_from(strand_count)? * strand_vertices;
+        let [hair_vertex_count, hair_index_count] = RetainedHair::capacity(strand_count);
+        let mut retained_hair = RetainedHair {
+            mesh: BackHairMesh::default(),
+            curves: Vec::with_capacity(strand_count.div_ceil(RETAINED_HAIR_STRIDE)),
+            view_back: back,
+            units_per_pixel: mesh.pixels_per_unit.recip(),
+            palette_extent,
+            palette_row: hair_row,
+        };
         let variants = if greeting_duration.is_some() { 2 } else { 1 };
         let vertex_bytes = (first_strand_vertex as usize
-            + hair_vertex_count as usize * variants
+            + hair_vertex_count * variants
             + QUAD_VERTEX_COUNT as usize * floor::CONTACTS)
             * VERTEX_BYTES;
         let batch_poses = pose_count.min(POSES_PER_MESH);
         let vertex_capacity = vertex_bytes * batch_poses;
+        let sections: [Vec<Range<usize>>; DRAW_GROUPS] = if color {
+            let [face, body, hair, mouth] = mesh.material_triangles.as_slice() else {
+                anyhow::bail!("unexpected avatar material sections");
+            };
+            [
+                vec![face.clone(), mouth.clone()],
+                vec![body.clone()],
+                vec![hair.clone()],
+            ]
+        } else {
+            let mut sections: [Vec<Range<usize>>; DRAW_GROUPS] = Default::default();
+            for triangle in 0..mesh.skin_triangle_count {
+                let ranges = &mut sections[usize::from(mesh.is_back_hair_skin_triangle(triangle))];
+                if let Some(range) = ranges.last_mut().filter(|range| range.end == triangle) {
+                    range.end += 1;
+                } else {
+                    ranges.push(triangle..triangle + 1);
+                }
+            }
+            sections[1].push(mesh.skin_triangle_count..mesh.triangle_count);
+            sections
+        };
+        let draw_group_count = if color { 3 } else { 2 };
+        let flat_group = draw_group_count - 1;
+        let flat_index_count = 3 * sections[flat_group].iter().map(Range::len).sum::<usize>();
         let index_capacity = (compact_indices.len() * 2
-            + (compact_indices.len() - skin_indices.len()) * 2 * (variants - 1)
-            + (detail_indices.len() + strand_indices.len() + floor::CONTACTS * 6) * variants)
+            + flat_index_count * 2 * (variants - 1)
+            + (detail_indices.len() + hair_index_count + floor::CONTACTS * 6) * variants)
             * size_of::<u32>()
             * batch_poses;
         let vertex_buffer = device
@@ -645,25 +759,10 @@ impl AvatarRenderer {
         let mut poses = vec![None; frame_count];
         let mut idle_base = None;
         let mut geometry_bytes = 0;
+        let mut strand_indices: [Vec<u32>; 2] =
+            std::array::from_fn(|_| Vec::with_capacity(hair_index_count));
+        let mut max_hair_triangles = 0;
         let mut bounds = Bounds::new(false);
-        let sections: [Vec<Range<usize>>; DRAW_GROUPS] = if color {
-            let [face, body, hair, mouth] = mesh.material_triangles.as_slice() else {
-                anyhow::bail!("unexpected avatar material sections");
-            };
-            [
-                vec![face.clone(), mouth.clone()],
-                vec![body.clone()],
-                vec![hair.clone()],
-            ]
-        } else {
-            [
-                vec![0..mesh.skin_triangle_count],
-                vec![mesh.skin_triangle_count..mesh.triangle_count],
-                Vec::new(),
-            ]
-        };
-        let draw_group_count = if color { 3 } else { 2 };
-        let flat_group = draw_group_count - 1;
         let mut material_coordinates = vec![None; mesh.vertex_count()];
         for (slot, vertices) in mesh.material_vertices[LIT_MATERIALS..].iter().enumerate() {
             material_coordinates[vertices.clone()].fill(Some(palette.swatch(slot)));
@@ -692,15 +791,24 @@ impl AvatarRenderer {
                         vertices.extend_from_slice(&value.to_le_bytes());
                     }
                 };
-                for &source in &source_vertices {
+                for (index, &source) in source_vertices.iter().enumerate() {
                     let position = sample.positions[source];
                     let normal = sample.normals[source];
                     ensure!(
                         position.iter().all(|p| p.is_finite()),
                         "nonfinite avatar pose"
                     );
-                    let material_uv = material_coordinates[source]
-                        .unwrap_or_else(|| NormalPalette::coordinates(Vec3::from_array(normal)));
+                    let normal_vec = Vec3::from_array(normal);
+                    let material_uv = if index >= satin_start {
+                        let column = back_hair::satin_column(&satin_lighting, normal_vec);
+                        [
+                            (BACK_HAIR_SKIN_COLUMN as f32 + column) / palette_width,
+                            (hair_row as f32 + 0.5) / palette_height,
+                        ]
+                    } else {
+                        material_coordinates[source]
+                            .unwrap_or_else(|| NormalPalette::coordinates(normal_vec))
+                    };
                     append_vertex(position, normal, material_uv);
                     compact_positions.push(position);
                 }
@@ -721,12 +829,17 @@ impl AvatarRenderer {
                 }
                 // Reverse playback shares the body pose. The hair was simulated in
                 // playback order, so the same head pose can have different strands.
-                for frame in [Some(pose), reverse].into_iter().flatten() {
-                    let start = frame * strand_count;
-                    for points in &hair_frames[start..start + strand_count] {
-                        for vertex in hair_ribbon::vertices(points, back).into_iter().flatten() {
-                            append_vertex(vertex.to_array(), back.to_array(), hair_uv);
-                        }
+                for (hair_indices, frame) in strand_indices.iter_mut().zip([Some(pose), reverse]) {
+                    hair_indices.clear();
+                    if let Some(frame) = frame {
+                        let start = frame * strand_count;
+                        retained_hair.append(
+                            &hair_frames[start..start + strand_count],
+                            &mut vertices,
+                            hair_indices,
+                            |position| bounds.include(position),
+                        )?;
+                        max_hair_triangles = max_hair_triangles.max(hair_indices.len() / 3);
                     }
                 }
                 let contact_offset = vertices.len();
@@ -747,25 +860,31 @@ impl AvatarRenderer {
                 {
                     let body_indices =
                         section_indices(mesh, &compact_indices, &compact_positions, sections);
-                    let extra_indices = (group == flat_group)
-                        .then_some(detail_indices.iter().chain(&strand_indices).copied())
+                    let detail = (group == flat_group)
+                        .then_some(detail_indices.iter().copied())
+                        .into_iter()
+                        .flatten();
+                    let hair = (group == flat_group)
+                        .then_some(strand_indices[0].iter().copied())
                         .into_iter()
                         .flatten();
                     let draw = body_indices
-                        .chain(extra_indices)
+                        .chain(detail)
                         .map(|index| base_vertex + index)
                         .chain(
                             (group == flat_group)
                                 .then(contact_indices)
                                 .into_iter()
                                 .flatten(),
-                        );
+                        )
+                        .chain(hair);
                     *range = append_range(&mut indices, draw)?;
                 }
                 poses[pose] = Some(PoseDraw {
                     phase: Phase::Motion(motion.phase),
                     mesh: mesh_index,
                     ranges,
+                    hair_index_count: u32::try_from(strand_indices[0].len())?,
                 });
                 if let Some(frame) = reverse {
                     let mut reverse_ranges = ranges;
@@ -777,18 +896,15 @@ impl AvatarRenderer {
                     );
                     let draw = body_indices
                         .chain(detail_indices.iter().copied())
-                        .chain(
-                            strand_indices
-                                .iter()
-                                .map(|&index| index + hair_vertex_count),
-                        )
                         .map(|index| base_vertex + index)
-                        .chain(contact_indices());
+                        .chain(contact_indices())
+                        .chain(strand_indices[1].iter().copied());
                     reverse_ranges[flat_group] = append_range(&mut indices, draw)?;
                     poses[frame] = Some(PoseDraw {
                         phase: Phase::Motion(timeline.sample(frame).phase),
                         mesh: mesh_index,
                         ranges: reverse_ranges,
+                        hair_index_count: u32::try_from(strand_indices[1].len())?,
                     });
                 }
                 if greeting_duration.is_none() && pose + 1 == pose_count {
@@ -852,7 +968,7 @@ impl AvatarRenderer {
             .into_iter()
             .collect::<Option<Vec<_>>>()
             .context("incomplete motion loop geometry")?;
-        drop((vertices, indices));
+        drop((vertices, indices, hair_frames));
         let idle = if let Some(base) = idle_base {
             let idle = idle::Idle::bake(
                 device,
@@ -860,13 +976,12 @@ impl AvatarRenderer {
                 base,
                 idle::IdleHair {
                     hair: &mut hair,
+                    retained: &mut retained_hair,
                     head: sequence
                         .nod
                         .head_from_bind()
                         .context("missing idle hair root joint")?,
                     body: &body,
-                    view_back: back,
-                    hair_uv,
                 },
                 |position| bounds.include(position),
             )?;
@@ -892,7 +1007,7 @@ impl AvatarRenderer {
             .max()
             .unwrap_or(0);
         report(format_args!(
-            "avatar ready target_hz={HZ} clips={} baked_s={:.3} poses={frame_count} body_poses={pose_count} idle_wind_frames={} idle_settle_frames={} resident_meshes={} geometry_bytes={geometry_bytes} triangles={} hair_triangles={} hair_strands={strand_count} segments_per_strand={} max_indices={max_indices} cull=back bake_upload_ms={elapsed_ms}",
+            "avatar ready target_hz={HZ} clips={} baked_s={:.3} poses={frame_count} body_poses={pose_count} idle_wind_frames={} idle_settle_frames={} resident_meshes={} geometry_bytes={geometry_bytes} triangles={} hair_triangles={} hair_guides={strand_count} hair_strands={} max_indices={max_indices} cull=back bake_upload_ms={elapsed_ms}",
             if greeting_duration.is_some() {
                 "Greeting,Nod,Reverse-Greeting"
             } else {
@@ -906,9 +1021,9 @@ impl AvatarRenderer {
                 0
             },
             atlas.len() + idle.as_ref().map_or(0, idle::Idle::mesh_count),
-            mesh.triangle_count + strand_indices.len() / 3,
-            mesh.hair_triangle_count + strand_indices.len() / 3,
-            PARTICLES - 1,
+            mesh.triangle_count + max_hair_triangles,
+            mesh.hair_triangle_count + max_hair_triangles,
+            strand_count.div_ceil(RETAINED_HAIR_STRIDE),
         ));
         Ok(Self {
             device,
@@ -942,6 +1057,7 @@ impl AvatarRenderer {
         camera: RetainedCamera,
         pose: usize,
         skin: &Skin,
+        hair_enabled: bool,
     ) -> Result<(), i32> {
         let mut submit = RetainedTexturedFrameV1 {
             frame: RetainedFrameSubmit {
@@ -954,6 +1070,10 @@ impl AvatarRenderer {
         let base_groups = self.draw_group_count;
         let (mesh, groups) = if let Some(motion) = self.poses.get(pose) {
             submit.ranges[..base_groups].copy_from_slice(&motion.ranges[..base_groups]);
+            // Hair is the tail of the flat range, after accessories and contacts.
+            if !hair_enabled {
+                submit.ranges[base_groups - 1].index_count -= motion.hair_index_count;
+            }
             (self.atlas[motion.mesh], base_groups)
         } else {
             let (mesh, shared, hair) = self
@@ -962,8 +1082,10 @@ impl AvatarRenderer {
                 .expect("idle playback has a mesh")
                 .draw(pose - self.poses.len());
             submit.ranges[..base_groups].copy_from_slice(&shared[..base_groups]);
-            submit.ranges[base_groups] = hair;
-            (mesh, base_groups + 1)
+            if hair_enabled {
+                submit.ranges[base_groups] = hair;
+            }
+            (mesh, base_groups + usize::from(hair_enabled))
         };
         submit.frame.seed_count = groups as u32;
         submit.frame.seeds[..groups].fill(RetainedTransformSeed {
@@ -1010,24 +1132,6 @@ enum Skin {
 fn camera_view_back(camera: RetainedCamera) -> Vec3 {
     let [x, y, z, _] = camera.forward_far;
     -Vec3::new(x, y, z)
-}
-
-fn compact_mesh(mesh: &Mesh) -> (Vec<usize>, Vec<u32>) {
-    let mut mapping = vec![u32::MAX; mesh.vertex_count()];
-    let mut source_vertices = Vec::new();
-    let indices = mesh
-        .indices
-        .iter()
-        .map(|&index| {
-            let source = index as usize;
-            if mapping[source] == u32::MAX {
-                mapping[source] = source_vertices.len() as u32;
-                source_vertices.push(source);
-            }
-            mapping[source]
-        })
-        .collect();
-    (source_vertices, indices)
 }
 
 struct ResizeTrace {
@@ -1094,12 +1198,15 @@ async fn play(
     let mut epoch = None;
     let mut next_frame = 0;
     let mut stats = Timing::default();
+    let mut fps = PresentedFps::default();
+    let mut clear_fps = false;
     let mut receipts = VecDeque::new();
     let mut last_camera_pose = observer.pose(clock::monotonic_nanos());
     let mut resize_trace = None;
     let mut previous_phase = None;
     let mut display_backdrop = None::<(Backdrop, [u8; 3])>;
     let mut levels = Levels::default();
+    let mut hair_enabled = true;
     let mut presented_levels = None;
     let lighting_active = !matches!(playback, Playback::Retained(_, Skin::BaseColor(_)));
     let (msaa2_available, msaa4_available) = if matches!(playback, Playback::Reel(_)) {
@@ -1119,6 +1226,17 @@ async fn play(
         4 if msaa4_available => 4,
         _ => 1,
     };
+    if (msaa2_available || msaa4_available)
+        && let Some(terminal) = &mut controls
+        && let Err(error) =
+            terminal.enable_msaa(msaa2_available, msaa4_available, requested_samples)
+    {
+        report(format_args!(
+            "avatar MSAA terminal controls unavailable: {error}"
+        ));
+        controls = None;
+    }
+    let mut sync_msaa_choice = false;
     let mut previous_samples = 1;
     let mut previous_top = None;
     let mut butterfly_requested = false;
@@ -1131,19 +1249,47 @@ async fn play(
     }
     loop {
         if let Some(terminal) = &mut controls {
-            match terminal.poll() {
-                Ok(selected) => {
-                    if let Some(selected) = selected {
-                        levels = selected;
-                    }
+            let updated = (|| {
+                if std::mem::take(&mut sync_msaa_choice) {
+                    terminal.set_msaa_samples(requested_samples)?;
+                }
+                terminal.set_msaa_extent_supported(vgpu::indexed_msaa_extent_supported(
+                    frame.width(),
+                    frame.height(),
+                ))?;
+                if let Some(selected) = terminal.poll()? {
+                    levels = selected;
+                }
+                if let Some(samples) = terminal.msaa_samples() {
+                    requested_samples = samples;
+                }
+                if terminal.hair() != hair_enabled {
+                    hair_enabled = terminal.hair();
                     if let Playback::Reel(preview) = playback {
-                        preview.set_dress(terminal.dress());
+                        preview.set_hair_enabled(hair_enabled);
                     }
+                    stats = Timing::default();
+                    receipts.clear();
+                    fps = PresentedFps::default();
+                    clear_fps = true;
+                    report(format_args!("avatar back hair enabled={hair_enabled}"));
                 }
-                Err(error) => {
-                    report(format_args!("avatar lighting terminal closed: {error}"));
-                    controls = None;
+                if let Playback::Reel(preview) = playback {
+                    preview.set_dress(terminal.dress());
                 }
+                if std::mem::take(&mut clear_fps) {
+                    terminal.set_presented_fps(None, fps.samples)?;
+                    terminal.set_frame_budget(None)?;
+                }
+                if let Some((rate, budget)) = fps.sample(clock::monotonic_nanos()) {
+                    terminal.set_presented_fps(Some(rate), fps.samples)?;
+                    terminal.set_frame_budget(budget)?;
+                }
+                Ok::<_, std::io::Error>(())
+            })();
+            if let Err(error) = updated {
+                report(format_args!("avatar controls terminal closed: {error}"));
+                controls = None;
             }
         }
         if matches!(playback, Playback::Reel(_)) {
@@ -1202,6 +1348,7 @@ async fn play(
                         } else {
                             selected
                         };
+                        sync_msaa_choice = true;
                     }
                     Ok(Some(_)) => (),
                     Ok(None) => break,
@@ -1224,6 +1371,8 @@ async fn play(
                     pending_resize = None;
                     stats = Timing::default();
                     receipts.clear();
+                    fps = PresentedFps::default();
+                    clear_fps = true;
                     resize_trace = None;
                     resizing = true;
                 }
@@ -1285,6 +1434,8 @@ async fn play(
         if samples != previous_samples {
             stats = Timing::default();
             receipts.clear();
+            fps = PresentedFps::default();
+            clear_fps = true;
             report(format_args!(
                 "avatar sampling requested={requested_samples} effective={samples} extent={}x{}",
                 extent.0, extent.1,
@@ -1338,13 +1489,19 @@ async fn play(
         };
         let submit_started = clock::monotonic_nanos();
         let rendered = match playback {
-            Playback::Retained(renderer, skin) => renderer.submit(surface, camera, pose, skin),
+            Playback::Retained(renderer, skin) => renderer
+                .submit(surface, camera, pose, skin, hair_enabled)
+                .map(|_| RenderWork {
+                    stage_ns: 0,
+                    gpu_call_ns: clock::monotonic_nanos() - submit_started,
+                    phases: StageWork::default(),
+                }),
             Playback::Reel(preview) => {
                 preview.submit(surface, camera, pose, elapsed, admitted, samples, &sky)
             }
         };
-        match rendered {
-            Ok(()) => (),
+        let work = match rendered {
+            Ok(work) => work,
             Err(vgpu::ERR_BUSY) => {
                 // The consumed import cancels the write lease on a busy submit.
                 stats.busy += 1;
@@ -1352,6 +1509,7 @@ async fn play(
             }
             Err(vgpu::ERR_UNSUPPORTED) if samples > 1 => {
                 requested_samples = 1;
+                sync_msaa_choice = true;
                 report(format_args!(
                     "avatar MSAA admission declined ({samples}x), resuming at 1x"
                 ));
@@ -1359,7 +1517,7 @@ async fn play(
             }
             Err(UI4_SURFACE_GONE) => return Ok(()),
             Err(code) => return Err(gpu_error(code)).context("draw the avatar pose"),
-        }
+        };
         let submitted = clock::monotonic_nanos();
         let firefly = match playback {
             Playback::Reel(preview) => preview.firefly_phase(),
@@ -1406,11 +1564,27 @@ async fn play(
                     }
                 }
             }
-            stats.add(wait_start, admitted, finished, submitted - submit_started);
+            stats.add(
+                wait_start,
+                admitted,
+                finished,
+                submitted - submit_started,
+                work,
+            );
             let camera_sample = resize_trace
                 .as_mut()
                 .and_then(|trace| trace.sample(admitted, extent, camera_pose));
-            receipts.push_back((serial, camera_sample, phase, pose, levels, firefly));
+            let budget = work.budget_ns(submitted - submit_started);
+            receipts.push_back((
+                serial,
+                camera_sample,
+                phase,
+                pose,
+                levels,
+                firefly,
+                samples,
+                budget,
+            ));
         }
         resizing = false;
         // UI4 retains eight recent display receipts. Leave delayed ones in the queue
@@ -1418,10 +1592,18 @@ async fn play(
         let mut remaining = receipts.len();
         while remaining > 0 {
             let receipt = receipts.pop_front().expect("pending presentation receipt");
-            let (serial, camera_sample, phase, pose, levels, firefly) = receipt;
+            let (serial, camera_sample, phase, pose, levels, firefly, samples, budget) = receipt;
             match frame.was_presented(serial) {
                 Ok(true) => {
                     stats.displayed += 1;
+                    fps.record(budget);
+                    if fps.samples != Some(samples) {
+                        fps.samples = Some(samples);
+                        report(format_args!(
+                            "avatar sampling presented samples={samples} present_serial={serial} extent={}x{} hair={hair_enabled}",
+                            extent.0, extent.1,
+                        ));
+                    }
                     if previous_phase != Some(phase) {
                         previous_phase = Some(phase);
                         report(format_args!(
@@ -1450,7 +1632,16 @@ async fn play(
                     }
                 }
                 Ok(false) => {
-                    receipts.push_back((serial, camera_sample, phase, pose, levels, firefly));
+                    receipts.push_back((
+                        serial,
+                        camera_sample,
+                        phase,
+                        pose,
+                        levels,
+                        firefly,
+                        samples,
+                        budget,
+                    ));
                 }
                 Err(Error::NotFound) => return Ok(()),
                 Err(error) => return Err(ui_error(error)),
@@ -1465,25 +1656,124 @@ async fn play(
 }
 
 #[derive(Default)]
+struct PresentedFps {
+    started: Option<u64>,
+    displayed: u32,
+    samples: Option<u8>,
+    budget_ns: [u64; 6],
+}
+
+impl PresentedFps {
+    fn record(&mut self, budget: [u64; 6]) {
+        self.displayed += 1;
+        for (total, ns) in self.budget_ns.iter_mut().zip(budget) {
+            *total += ns;
+        }
+    }
+
+    fn sample(&mut self, now: u64) -> Option<(f64, Option<FrameBudget>)> {
+        let started = *self.started.get_or_insert(now);
+        let elapsed = now - started;
+        if elapsed < SECOND_NS {
+            return None;
+        }
+        self.started = Some(now);
+        let displayed = std::mem::take(&mut self.displayed);
+        let total = std::mem::take(&mut self.budget_ns);
+        let budget = (displayed != 0).then(|| {
+            let ms = total.map(|ns| ns as f64 / (f64::from(displayed) * 1_000_000.0));
+            let [
+                stage_ms,
+                upload_ms,
+                gpu_call_ms,
+                pose_ms,
+                skin_ms,
+                accessory_ms,
+            ] = ms;
+            FrameBudget {
+                stage_ms,
+                upload_ms,
+                gpu_call_ms,
+                pose_ms,
+                skin_ms,
+                accessory_ms,
+            }
+        });
+        Some((
+            f64::from(displayed) * SECOND_NS as f64 / elapsed as f64,
+            budget,
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct FrameBudget {
+    stage_ms: f64,
+    upload_ms: f64,
+    gpu_call_ms: f64,
+    pose_ms: f64,
+    skin_ms: f64,
+    accessory_ms: f64,
+}
+
+#[derive(Default)]
 struct Timing {
     started: Option<u64>,
     last_finish: Option<u64>,
     active_ns: Vec<u64>,
     submit_ns: Vec<u64>,
+    stage_ns: Vec<u64>,
+    gpu_call_ns: Vec<u64>,
     acquire_ns: Vec<u64>,
     gap_ns: Vec<u64>,
     displayed: u32,
     busy: u32,
 }
 
+#[derive(Clone, Copy, Default)]
+struct StageWork {
+    pose_ns: u64,
+    skin_ns: u64,
+    accessory_ns: u64,
+}
+
+#[derive(Clone, Copy)]
+struct RenderWork {
+    stage_ns: u64,
+    gpu_call_ns: u64,
+    phases: StageWork,
+}
+
+impl RenderWork {
+    fn budget_ns(self, submit_ns: u64) -> [u64; 6] {
+        [
+            self.stage_ns,
+            submit_ns.saturating_sub(self.stage_ns + self.gpu_call_ns),
+            self.gpu_call_ns,
+            self.phases.pose_ns,
+            self.phases.skin_ns,
+            self.phases.accessory_ns,
+        ]
+    }
+}
+
 impl Timing {
-    fn add(&mut self, acquire_start: u64, admitted: u64, finished: u64, submitted_ns: u64) {
+    fn add(
+        &mut self,
+        acquire_start: u64,
+        admitted: u64,
+        finished: u64,
+        submitted_ns: u64,
+        work: RenderWork,
+    ) {
         self.started.get_or_insert(admitted);
         if let Some(previous) = self.last_finish.replace(finished) {
             self.gap_ns.push(finished - previous);
         }
         self.active_ns.push(finished - admitted);
         self.submit_ns.push(submitted_ns);
+        self.stage_ns.push(work.stage_ns);
+        self.gpu_call_ns.push(work.gpu_call_ns);
         self.acquire_ns.push(admitted - acquire_start);
     }
 
@@ -1502,10 +1792,12 @@ impl Timing {
         let seconds = elapsed as f64 / SECOND_NS as f64;
         let (active_avg, active_p95, active_max) = distribution_ms(&mut self.active_ns);
         let (submit_avg, submit_p95, submit_max) = distribution_ms(&mut self.submit_ns);
+        let (stage_avg, stage_p95, _) = distribution_ms(&mut self.stage_ns);
+        let (gpu_call_avg, gpu_call_p95, _) = distribution_ms(&mut self.gpu_call_ns);
         let (_, acquire_p95, acquire_max) = distribution_ms(&mut self.acquire_ns);
         let (_, gap_p95, gap_max) = distribution_ms(&mut self.gap_ns);
         report(format_args!(
-            "avatar timing extent={width}x{height} target_hz={HZ} published={count} presented={} window_s={seconds:.3} publish_hz={:.2} present_hz={:.2} active_ms_avg={active_avg:.3} active_ms_p95={active_p95:.3} active_ms_max={active_max:.3} submit_ms_avg={submit_avg:.3} submit_ms_p95={submit_p95:.3} submit_ms_max={submit_max:.3} back_buffer_ms_p95={acquire_p95:.3} back_buffer_ms_max={acquire_max:.3} frame_gap_ms_p95={gap_p95:.3} frame_gap_ms_max={gap_max:.3} over_budget={over} submit_busy={} samples={samples}",
+            "avatar timing extent={width}x{height} target_hz={HZ} published={count} presented={} window_s={seconds:.3} publish_hz={:.2} present_hz={:.2} active_ms_avg={active_avg:.3} active_ms_p95={active_p95:.3} active_ms_max={active_max:.3} submit_ms_avg={submit_avg:.3} submit_ms_p95={submit_p95:.3} submit_ms_max={submit_max:.3} stage_ms_avg={stage_avg:.3} stage_ms_p95={stage_p95:.3} gpu_call_ms_avg={gpu_call_avg:.3} gpu_call_ms_p95={gpu_call_p95:.3} back_buffer_ms_p95={acquire_p95:.3} back_buffer_ms_max={acquire_max:.3} frame_gap_ms_p95={gap_p95:.3} frame_gap_ms_max={gap_max:.3} over_budget={over} submit_busy={} samples={samples}",
             self.displayed,
             count as f64 / seconds,
             f64::from(self.displayed) / seconds,
@@ -1514,6 +1806,8 @@ impl Timing {
         self.started = Some(now);
         self.active_ns.clear();
         self.submit_ns.clear();
+        self.stage_ns.clear();
+        self.gpu_call_ns.clear();
         self.acquire_ns.clear();
         self.gap_ns.clear();
         self.displayed = 0;

@@ -144,12 +144,15 @@ mod tests {
         assert!(PINK[0] > PINK[2] && PINK[2] > PINK[1]);
 
         let mut dress = Dress::from_normal_map(&read_normal_map().unwrap()).unwrap();
+        assert_eq!(dress.heart().vertex_count(), 864);
+        assert_eq!(dress.heart().indices().len(), 5_184);
         let mut body = Animation::procedural(HUMANOID_GLB, &[BODY_MATERIAL]).unwrap();
         body.apply_procedural(0, Vec3::ZERO, &[]);
         let world = body.skin().joint_world;
         let mut original = Animation::procedural(GLB, &[MATERIAL]).unwrap();
         let original = original.skin_from_world(world).unwrap();
-        let (textured, _) = dress.pose(world).unwrap();
+        let (textured, heart) = dress.pose(world).unwrap();
+        let heart_rest: Vec<_> = heart.vertices(textured.positions).unwrap().collect();
         assert_eq!(textured.positions, original.positions);
         let detailed = textured
             .normals
@@ -171,7 +174,7 @@ mod tests {
 
         let shift = Vec3::new(0.12, 0.09, -0.08);
         body.apply_procedural(0, shift, &[]);
-        let (posed, _) = dress.pose(body.skin().joint_world).unwrap();
+        let (posed, heart) = dress.pose(body.skin().joint_world).unwrap();
         for (&position, &original) in posed.positions.iter().zip(&rest) {
             assert!(
                 (Vec3::from_array(position) - Vec3::from_array(original) - shift).length() < 0.0001
@@ -183,5 +186,12 @@ mod tests {
                 .iter()
                 .all(|&normal| (Vec3::from_array(normal).length() - 1.0).abs() < 0.0001)
         );
+        for ((position, normal), (rest_position, rest_normal)) in
+            heart.vertices(posed.positions).unwrap().zip(heart_rest)
+        {
+            assert!((position - rest_position - shift).length() < 0.0001);
+            assert!(normal.abs_diff_eq(rest_normal, 0.0001));
+            assert!((normal.length() - 1.0).abs() < 0.0001);
+        }
     }
 }

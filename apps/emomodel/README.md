@@ -50,10 +50,21 @@ from the [offline sunlight study](studies/sky/emomodel-sunlight-study.html).
 Kelvin ranges from 9,000 K (cool) to 2,200 K (warm) and uses an equal-luminance
 blackbody color curve.
 
+Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
+the procedural back hair. Off pauses the live hair solver and skips its draw.
+The top-right FPS readout counts frames presented by UI4 over roughly one
+second and starts a fresh sample when the hair state or active MSAA changes.
+On wider terminals it also shows the MSAA mode used by the presented frames.
+The frame budget rows average CPU preparation, buffer upload, and the native
+draw call over the same sample window. The CPU row breaks out pose sampling,
+skin shading, and clip lighting.
+
 Turn **Dress** on in the Shell3 controls to show AvatarSample_B's original
 pink skirt. A 128 × 128 normal map derived from the original skirt texture
 adds fold detail to the bind normals. The skirt follows the avatar's pose and
 uses a pink plastic finish with 0.55 roughness in the existing atlas draw.
+The same draw includes a polished gold wire heart made from the authored
+Blender curve and rigidly mounted to the posed waistband.
 
 Press `Space` in `skin`, `butterfly`, or `reel` to roll a matching pastel shirt
 and socks with black pants. One in four rolls uses a darker shade of the same
@@ -85,9 +96,12 @@ half as wide as the sleeve and hem trim. A shallow procedural bump makes the
 ribbons catch the light as the avatar moves.
 
 The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
+In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
+Off uses single-sample rendering.
 Use `--msaa 1` for single-sample rendering or `--msaa 2` to start at 2×.
-Press `M` to toggle 2× MSAA or `Shift+M` to toggle 4× MSAA during playback.
-Both modes support render targets up to 1280×720, with 1× used outside that limit.
+In the avatar window, press `M` to toggle 2× MSAA or `Shift+M` to toggle 4×.
+Both modes support drawables up to the full 2560×1440 panel. Larger drawables
+use single-sample rendering until resized back within the limit.
 
 The [offline MToon study](studies/mtoon/emomodel-mtoon-study.html) compares
 the isolated shade-map difference, a directional toon ramp on flat skin, and
@@ -200,21 +214,17 @@ on the animated avatar. It reads `AvatarSample_B-face-base-color-4096.png` and
 `/apps/emomodel`. This optional preview samples the painted skin and mouth per
 fragment through the unlit retained shader and uses 128 MiB of texture residency.
 
-In the animated preview, 28 procedural guides take the place of the long
-back hair. The source surface provides the roots, segment lengths, the direction
-each guide leaves the scalp, and its side-to-side spread. The scalp, bangs, and
-remaining short hair use the GLB mesh. The eight side locks split out for future
-procedural hair have been removed from the embedded asset. Each guide has eight
-fixed-length segments.
-The roots follow the head, and the free lengths settle into a straighter hang
-under gravity. The idle wind pushes mostly sideways and toward the avatar's
-front, with softer breezes from other directions. The guides slide over the
-posed body and keep moving as the wind falls calm. The motion is baked into
-45 Hz frames at startup. The reverse Greeting shares forward body poses and
-simulates hair in playback order. The crouched ends of the loop blend into the
-same drape. Idle frames share their settled body pose. The primary guides draw
-as tapered ribbons in the same flat hair color, about 3 to 4 pixels wide at the
-default preview size.
+The animated previews share the procedural back hair from the Hair Blueprint.
+The 225 bending-rod guides start at the authored anchor surface, follow the
+animated head, and settle under gravity against the posed body. Crossed strips
+carry the atlas-derived purple palette and taper into one- and two-pixel tip
+strokes with staggered lengths and an extra high offshoot. The scalp and bangs
+use their original geometry with a matching root color.
+
+Skin, Reel, and Butterfly render all guides live. Greeting and Base Color bake
+the motion at 45 Hz and draw a distributed sample of 29 guides to bound retained
+mesh memory. Reverse Greeting shares forward body poses, and idle wind frames
+share their settled body pose.
 
 `autobs` normally holds a fixed camera in each playback mode. The frame reserves
 room for the full motion, including raised and outstretched hands. Butterfly and
