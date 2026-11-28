@@ -18,7 +18,10 @@ pub(crate) const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
 pub(crate) const FRAME_SECONDS: f32 = 1.0 / 45.0;
 // Half-frame units give both 45 FPS and 10 Hz exact integer periods.
 const PREVIEW_FRAME_TICKS: u8 = 2;
-pub(crate) const PHYSICS_SAMPLE_PERIODS: [u8; 4] = [2, 4, 6, 9];
+const PREVIEW_PHYSICS_TICKS: u8 = 9;
+const PREVIEW_PHYSICS_FRAMES: f32 = PREVIEW_PHYSICS_TICKS as f32 / PREVIEW_FRAME_TICKS as f32;
+const PREVIEW_SPREAD_PERCENT: u8 = 130;
+pub(crate) const WIGGLE_DAMPING_LEVELS: [f32; 5] = [0.0, 0.125, 0.25, 0.375, 0.5];
 const SUBSTEPS: u32 = 4;
 const ROD_SPEED: f32 = 0.9;
 const ROD_SETTLE_DAMPING: f32 = 1.0; // Medium
@@ -76,8 +79,7 @@ impl HairMotion {
 pub(crate) struct RodTuning {
     pub(crate) wind_strength_percent: u8,
     pub(crate) wind_heading: u8,
-    pub(crate) physics_rate: u8,
-    pub(crate) spread_width_percent: u8,
+    pub(crate) damping_level: u8,
 }
 
 impl Default for RodTuning {
@@ -85,8 +87,7 @@ impl Default for RodTuning {
         Self {
             wind_strength_percent: 0,
             wind_heading: 1,
-            physics_rate: 0,
-            spread_width_percent: 100,
+            damping_level: 0,
         }
     }
 }
@@ -182,7 +183,6 @@ pub(crate) struct RopeGuides {
 
 #[derive(Clone)]
 struct PreviewSamples {
-    period: u8,
     elapsed: u8,
     last_rotation: Quat,
     previous: Vec<[Vec3; MAX_SEGMENTS + 1]>,
@@ -190,7 +190,7 @@ struct PreviewSamples {
 
 impl PreviewSamples {
     fn blend(&self) -> f32 {
-        f32::from(self.elapsed) / f32::from(self.period)
+        f32::from(self.elapsed) / f32::from(PREVIEW_PHYSICS_TICKS)
     }
 }
 
@@ -402,7 +402,6 @@ impl RopeGuides {
             pose,
             step_seconds: FRAME_SECONDS * speed / SUBSTEPS as f32,
             preview: PreviewSamples {
-                period: PREVIEW_FRAME_TICKS,
                 elapsed: 0,
                 last_rotation: pose.rotation,
                 previous: Vec::new(),
@@ -415,64 +414,46 @@ impl RopeGuides {
 
     pub(crate) fn advance(&mut self, rotation: Quat, tuning: RodTuning) {
         let (rotation, frames) = if self.motion == HairMotion::Rod {
-            let Some(sample) = self.preview_step(rotation, tuning.physics_rate) else {
+            let Some(rotation) = self.preview_step(rotation) else {
                 return;
             };
-            sample
+            (rotation, PREVIEW_PHYSICS_FRAMES)
         } else {
             (rotation, 1.0)
         };
         self.advance_frame(
             GuidePose::preview(rotation),
             tuning.wind_target(),
-            tuning.spread_width_percent,
+            PREVIEW_SPREAD_PERCENT,
             frames,
+            WIGGLE_DAMPING_LEVELS[usize::from(tuning.damping_level)],
             |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
         );
     }
 
-    fn preview_step(&mut self, rotation: Quat, rate: u8) -> Option<(Quat, f32)> {
+    fn preview_step(&mut self, rotation: Quat) -> Option<Quat> {
         let last_rotation = std::mem::replace(&mut self.preview.last_rotation, rotation);
-        let period = PHYSICS_SAMPLE_PERIODS[usize::from(rate)];
-        let elapsed = self.preview.elapsed + PREVIEW_FRAME_TICKS;
-        let changed = period != self.preview.period;
-        if !changed && elapsed < period {
-            self.preview.elapsed = elapsed;
+        self.preview.elapsed += PREVIEW_FRAME_TICKS;
+        if self.preview.elapsed < PREVIEW_PHYSICS_TICKS {
             return None;
         }
 
-        if period > PREVIEW_FRAME_TICKS {
-            // Start a new rate from the last displayed shape. Once the rate is
-            // steady, blend from the last solved sample to the next one.
-            let blend = if changed && !self.preview.previous.is_empty() {
-                self.preview.blend()
-            } else {
-                1.0
-            };
-            self.preview
-                .previous
-                .resize(self.strands.len(), [Vec3::ZERO; MAX_SEGMENTS + 1]);
-            for (previous, strand) in self.preview.previous.iter_mut().zip(&self.strands) {
-                for (local, &point) in previous.iter_mut().zip(strand.chain.points()) {
-                    *local = local.lerp(self.pose.point_to_bind(point), blend);
-                }
+        self.preview
+            .previous
+            .resize(self.strands.len(), [Vec3::ZERO; MAX_SEGMENTS + 1]);
+        for (previous, strand) in self.preview.previous.iter_mut().zip(&self.strands) {
+            for (local, &point) in previous.iter_mut().zip(strand.chain.points()) {
+                *local = self.pose.point_to_bind(point);
             }
-        } else {
-            self.preview.previous.clear();
         }
 
-        // A rate change solves once at the current frame, consuming any pending
-        // time. At a steady rate, preserve fractional time for the next sample.
-        let ticks = if changed { elapsed } else { period };
-        self.preview.period = period;
-        self.preview.elapsed = elapsed - ticks;
-        let frame_fraction = 1.0 - f32::from(self.preview.elapsed) / f32::from(PREVIEW_FRAME_TICKS);
-        let rotation = if self.preview.elapsed == 0 {
+        // Every other sample falls halfway between two rendered frames.
+        self.preview.elapsed -= PREVIEW_PHYSICS_TICKS;
+        Some(if self.preview.elapsed == 0 {
             rotation
         } else {
-            last_rotation.slerp(rotation, frame_fraction)
-        };
-        Some((rotation, f32::from(ticks) / f32::from(PREVIEW_FRAME_TICKS)))
+            last_rotation.slerp(rotation, 0.5)
+        })
     }
 
     #[allow(dead_code)] // Used by the animated-avatar library.
@@ -483,7 +464,7 @@ impl RopeGuides {
         frames: f32,
         mut project: impl FnMut(Vec3) -> Vec3,
     ) {
-        self.advance_frame(pose, wind, 100, frames, |pose, point| {
+        self.advance_frame(pose, wind, 100, frames, 0.0, |pose, point| {
             project(pose.head_contact(point))
         });
     }
@@ -494,6 +475,7 @@ impl RopeGuides {
         wind: Vec3,
         spread_width_percent: u8,
         frames: f32,
+        wiggle_damping: f32,
         mut project: impl FnMut(GuidePose, Vec3) -> Vec3,
     ) {
         let rod_motion = self.motion == HairMotion::Rod;
@@ -519,6 +501,7 @@ impl RopeGuides {
                     fixation,
                     spawn_direction,
                     settle_damping: ROD_SETTLE_DAMPING,
+                    wiggle_damping,
                     wind_acceleration: self.wind_baseline * strand.gust_gain,
                     spread_acceleration: if spread {
                         strand.spread_acceleration
@@ -623,6 +606,21 @@ impl RopeGuides {
             }
             emit(index, points);
         });
+    }
+
+    pub(crate) fn write_preview_tips(&self, tips: &mut [Vec3]) {
+        debug_assert_eq!(tips.len(), self.strands.len());
+        let blend = self.preview.blend();
+        for (index, (strand, tip)) in self.strands.iter().zip(tips).enumerate() {
+            let points = strand.chain.points();
+            let last = points.len() - 1;
+            let solved = self.pose.point_to_bind(points[last]);
+            *tip = self
+                .preview
+                .previous
+                .get(index)
+                .map_or(solved, |previous| previous[last].lerp(solved, blend));
+        }
     }
 
     pub(crate) fn for_each_line(&self, mut emit: impl FnMut(Vec3, Vec3, f32)) -> usize {
@@ -907,19 +905,18 @@ mod tests {
         let mut guides = RopeGuides::new(&[root], 0.74, Quat::IDENTITY, HairMotion::Rod);
         let tuning = RodTuning {
             wind_strength_percent: 100,
-            physics_rate: 3,
             ..RodTuning::default()
         };
         let tip = |guides: &RopeGuides| {
-            let mut tip = Vec3::ZERO;
+            let mut tips = [Vec3::ZERO];
+            guides.write_preview_tips(&mut tips);
             guides.for_each_preview_curve(|_, points| {
                 assert_eq!(points[0], root);
                 assert!(points.iter().all(|point| point.is_finite()));
-                tip = *points.last().unwrap();
+                assert_eq!(tips[0], *points.last().unwrap());
             });
-            tip
+            tips[0]
         };
-        guides.advance(Quat::from_rotation_z(0.3), tuning);
         let mut last_tip = tip(&guides);
         let mut solved = Vec::new();
         let mut interpolated = 0;
@@ -936,38 +933,9 @@ mod tests {
             last_tip = current_tip;
         }
         assert_eq!(solved, [5, 9, 14, 18, 23, 27, 32, 36, 41, 45]);
-        assert_eq!(interpolated, 35);
-    }
-
-    #[test]
-    fn switching_preview_rates_keeps_pending_time_and_rebases_the_displayed_sample() {
-        let root = crate::hair_roots::reference_roots()[45];
-        let mut slow = RopeGuides::new(&[root], 0.74, Quat::IDENTITY, HairMotion::Rod);
-        let mut full = slow.clone();
-        let mut tuning = RodTuning {
-            wind_strength_percent: 100,
-            physics_rate: 3,
-            ..RodTuning::default()
-        };
-        let pose = Quat::from_rotation_z(0.3);
-        slow.advance(pose, tuning);
-        slow.advance(pose, tuning);
-        assert_eq!(slow.preview.elapsed, PREVIEW_FRAME_TICKS);
-        let mut displayed_tip = Vec3::ZERO;
-        slow.for_each_preview_curve(|_, points| displayed_tip = *points.last().unwrap());
-
-        tuning.physics_rate = 2;
-        slow.advance(pose, tuning);
-        slow.for_each_preview_curve(|_, points| assert_eq!(*points.last().unwrap(), displayed_tip));
-        tuning.physics_rate = 0;
-        slow.advance(pose, tuning);
-        for _ in 0..4 {
-            full.advance(pose, tuning);
-        }
-        assert_eq!(slow.preview.elapsed, 0);
-        assert!(slow.preview.previous.is_empty());
-        assert!((slow.gust_phase - full.gust_phase).abs() < 1e-6);
-        assert!(slow.wind_baseline.distance(full.wind_baseline) < 1e-5);
+        // The startup frames hold still until there are two samples to blend.
+        assert_eq!(interpolated, 31);
+        assert!((guides.gust_phase - TAU * GUST_HZ).abs() < 1e-6);
     }
 
     #[test]
@@ -1111,18 +1079,22 @@ mod tests {
     #[test]
     fn density_spread_widens_the_avatar_guides() {
         let roots = crate::hair_roots::reference_roots();
-        let settle = |tuning| {
+        let settle = |spread| {
             let mut guides = RopeGuides::new(&roots, 0.74, Quat::IDENTITY, HairMotion::Rod);
-            for _ in 0..90 {
-                guides.advance(Quat::IDENTITY, tuning);
+            for _ in 0..20 {
+                guides.advance_frame(
+                    GuidePose::preview(Quat::IDENTITY),
+                    Vec3::ZERO,
+                    spread,
+                    PREVIEW_PHYSICS_FRAMES,
+                    0.0,
+                    |_, point| contact(point, Quat::IDENTITY, Quat::IDENTITY),
+                );
             }
             guides
         };
-        let base = settle(RodTuning {
-            spread_width_percent: 0,
-            ..RodTuning::default()
-        });
-        let spread = settle(RodTuning::default());
+        let base = settle(0);
+        let spread = settle(PREVIEW_SPREAD_PERCENT);
         let tip_width = |guides: &RopeGuides| {
             let (min, max) = guides
                 .strands

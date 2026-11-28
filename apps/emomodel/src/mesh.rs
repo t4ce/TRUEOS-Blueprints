@@ -2,10 +2,7 @@ use anyhow::{Context, Result, ensure};
 use glam::{DVec3, Vec3};
 use std::ops::Range;
 
-use crate::{
-    autobs::{ARC_LIMIT, BASE_YAW, CAMERA_PITCH, camera_back, view_back},
-    hair_guides,
-};
+use crate::autobs::{ARC_LIMIT, BASE_YAW, CAMERA_PITCH, camera_back, view_back};
 
 pub(super) const HAIR_MATERIAL: &str = "N00_000_Hair_00_HAIR_01 (Instance)";
 pub(super) const BODY_MATERIAL: &str = "N00_000_00_Body_00_SKIN (Instance)";
@@ -48,7 +45,7 @@ pub(super) fn white_nail_rim_step(span_pixels: f32) -> usize {
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
     // These source triangles match the separated Blender clips and hairband by position.
-    matches!(index, 642..=668 | 3924..=4150 | 4971..=4976)
+    matches!(index, 642..=668 | 1500..=1726 | 2547..=2552)
 }
 
 pub(super) struct Mesh {
@@ -266,7 +263,7 @@ pub(super) fn prepare_materials(
     width: u32,
     height: u32,
     materials: &[&str],
-    procedural_hair: bool,
+    separate_hair_accessories: bool,
 ) -> Result<Mesh> {
     ensure!(width != 0 && height != 0, "empty preview extent");
     let asset = gltf::Gltf::from_slice(glb).context("parse humanoid GLB")?;
@@ -316,25 +313,14 @@ pub(super) fn prepare_materials(
         #[cfg(target_os = "trueos")]
         material_vertices.push(first_vertex as usize..vertices.len());
         let start = indices.len();
-        let replacement = (procedural_hair && name == HAIR_MATERIAL)
-            .then(|| hair_guides::back_hair_mask(&primitive, blob))
-            .transpose()?;
         let source_indices = reader
             .read_indices()
             .context("missing skin indices")?
             .into_u32();
-        if let Some(mask) = &replacement {
-            ensure!(
-                mask.len() * 3 == source_indices.len(),
-                "hair replacement mask does not match its mesh"
-            );
-        }
+        let separate_accessories = separate_hair_accessories && name == HAIR_MATERIAL;
         for (corner, index) in source_indices.enumerate() {
             ensure!(index < vertex_count, "skin index outside its vertex range");
-            if replacement.as_ref().is_none_or(|mask| {
-                let triangle = corner / 3;
-                !mask[triangle] && !is_hair_accessory_triangle(triangle)
-            }) {
+            if !separate_accessories || !is_hair_accessory_triangle(corner / 3) {
                 indices.push(first_vertex + index);
             }
         }
@@ -507,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn animated_mesh_reserves_the_back_hair_and_accessories_for_their_own_geometry() {
+    fn animated_mesh_reserves_hair_accessories_for_their_cutouts() {
         let glb = crate::HUMANOID_GLB;
         let reference = prepare(glb, 640, 560).unwrap();
         let procedural = prepare_materials(glb, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
@@ -518,7 +504,7 @@ mod tests {
         let expected = triangles[..hair_start + 642]
             .iter()
             .chain(&triangles[hair_start + 669..hair_start + 1_500])
-            .chain(&triangles[hair_start + 4_151..hair_start + 4_971]);
+            .chain(&triangles[hair_start + 1_727..hair_start + 2_547]);
         assert!(procedural.indices.as_chunks::<3>().0.iter().eq(expected));
     }
 
@@ -547,9 +533,9 @@ mod tests {
         let source_triangles = source_indices.as_chunks::<3>().0;
         let (face, body_and_hair) = source_triangles.split_at(3_440);
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
-        assert_eq!(hair.len(), 10_633);
+        assert_eq!(hair.len(), 2_553);
         let mesh = prepare(glb, 640, 560).unwrap();
-        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 8_522);
+        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_308);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());
         assert_eq!(mesh.hair_triangle_count, hair.len());
         assert_eq!(mesh.indices, source_indices);

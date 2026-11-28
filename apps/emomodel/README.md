@@ -33,7 +33,7 @@ emomodel setup 32m
 emomodel setup 4m
 ```
 
-On TRUEOS, explicit `show` displays the original GLB's body, face, and hair in
+On TRUEOS, explicit `show` displays the GLB's body, face, and short hair in
 their rest pose through the built-in flat-color vGPU pipeline. The app redraws
 when UI4 delivers a final window extent. The avatar stays centered at its
 original pixel size, with any overflow clipped by the frame.
@@ -228,12 +228,13 @@ on the animated avatar. It reads `AvatarSample_B-face-base-color-4096.png` and
 `/apps/emomodel`. This optional preview samples the painted skin and mouth per
 fragment through the unlit retained shader and uses 128 MiB of texture residency.
 
-The animated previews share the procedural back hair from the Hair Blueprint.
+The animated previews draw the long back hair procedurally from the Hair Blueprint.
 The 225 bending-rod guides start at the authored anchor surface, follow the
 animated head, and settle under gravity against the posed body. Crossed strips
 carry the atlas-derived purple palette and taper into one- and two-pixel tip
 strokes with staggered lengths and an extra high offshoot. The scalp and bangs
-use their original geometry with a matching root color.
+use their original geometry with a matching root color. The original hair
+colors are still in the body atlas.
 
 Skin, Reel, and Butterfly render all guides live. Greeting and Base Color bake
 the motion at 45 Hz and draw a distributed sample of 29 guides to bound retained
@@ -273,11 +274,14 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 30,929 triangles in three meshes and seven material sections.
+The GLB contains 22,849 triangles in three meshes and seven material sections.
 The cleaned face, body, and short-hair topology uses the canonical vertex slots
-and skin weights for the installed motion clips. The renderer compacts the
-vertices referenced by each draw. The 54 humanoid node mappings are in
-`extras.humanoidBones`. The GLB uses plain materials and contains
+and skin weights for the installed motion clips. Body skin uses the welded
+`AvatarSample_B-Hair-body-weld-review.blend` as its source geometry. The Blender
+body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate
+render vertices where UVs, normals, or skin weights differ. The renderer
+compacts the vertices referenced by each draw. The 54 humanoid node mappings
+are in `extras.humanoidBones`. The GLB uses plain materials and contains
 zero textures, facial morph targets, or animation clips. The source VRM
 contains a joint hierarchy and bind data for posing but no glTF animation
 tracks. The body and face sections total 13,372 triangles and can be selected

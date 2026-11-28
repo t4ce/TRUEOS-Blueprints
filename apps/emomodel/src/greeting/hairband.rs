@@ -88,28 +88,28 @@ const PIECES: [PieceLayout; 6] = [
         target: PINS,
     },
     PieceLayout {
-        vertices: 3235..3247,
+        vertices: 1373..1385,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: [271, 145],
     },
     PieceLayout {
-        vertices: 3247..3259,
+        vertices: 1385..1397,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: [312, 145],
     },
     PieceLayout {
-        vertices: 4162..4170,
+        vertices: 2300..2308,
         finish: METAL,
         source: [160, 25],
         size: [53, 63],
         target: [160, 25],
     },
 ];
-const CLASP_VERTICES: [usize; 5] = [3354, 3356, 3363, 3368, 3375];
+const CLASP_VERTICES: [usize; 5] = [1492, 1494, 1501, 1506, 1513];
 
 struct Piece {
     vertices: Vec<usize>,

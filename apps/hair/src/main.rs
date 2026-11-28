@@ -4,6 +4,8 @@ use std::{fs::File, path::PathBuf};
 use hair_rope::HairMotion;
 
 mod geometry;
+mod guide_followers;
+mod guide_neighbors;
 mod hair_rod;
 mod hair_roots;
 mod hair_rope;
@@ -199,7 +201,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction, 5 cycles physics through 45, 22.5, 15, and 10 Hz, and 6 cycles spread strength through 100%, 110%, 120%, and 130%. Hold Shift to step backward. Close the window to exit."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles five wiggle damping levels. Hold Shift to step backward. Close the window to exit."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");
@@ -224,7 +226,7 @@ fn main() -> Result<()> {
         encoder.set_depth(png::BitDepth::Eight);
         encoder.write_header()?.write_image_data(&pixels)?;
         println!(
-            "hair: rendered {count} solver step(s) to {} in {:.3}s",
+            "hair: advanced {count} preview frame(s) and saved {} in {:.3}s",
             path.display(),
             started.elapsed().as_secs_f64()
         );
@@ -232,10 +234,11 @@ fn main() -> Result<()> {
             println!("hair: medium water surface, {} triangles", drawn.triangles);
         } else if let Some(motion) = controls.hair_motion {
             println!(
-                "hair: {}, {} roots, {} hair line segments, {} debug line segments",
+                "hair: {}, {} guides, {} guide line segments, {} follower line segments, {} debug line segments",
                 motion.label(),
                 scene.guide_count(),
                 drawn.hair_segments,
+                drawn.follower_segments,
                 drawn.segments,
             );
         } else if controls.layers.field || controls.layers.guides {

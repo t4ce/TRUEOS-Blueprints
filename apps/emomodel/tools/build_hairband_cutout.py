@@ -20,10 +20,10 @@ ATLAS_SIZE = (BAND_SIZE[0] + (CLIP_CROP[2] - CLIP_CROP[0]) // 2, BAND_SIZE[1])
 # The band and the 47 faces of the Blender accessory split share the Hair image.
 # Each half-resolution patch records its source crop and packed atlas origin.
 PATCHES = (
-    (range(3259, 3427), (754, 1514), (0, 0)),
-    (range(4162, 4170), (0, 1672), (158, 0)),
+    (range(1397, 1565), (754, 1514), (0, 0)),
+    (range(2300, 2308), (0, 1672), (158, 0)),
     (range(526, 559), CLIP_CROP[:2], CLIP_ORIGIN),
-    (range(3235, 3259), CLIP_CROP[:2], CLIP_ORIGIN),
+    (range(1373, 1397), CLIP_CROP[:2], CLIP_ORIGIN),
 )
 
 

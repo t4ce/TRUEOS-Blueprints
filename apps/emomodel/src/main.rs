@@ -45,7 +45,7 @@ mod greeting {
 mod greeting_motion;
 #[cfg(any(target_os = "trueos", test))]
 mod hair_body;
-#[cfg(any(target_os = "trueos", test))]
+#[cfg(test)]
 mod hair_guides;
 #[cfg(any(target_os = "trueos", test))]
 mod idle_wind;

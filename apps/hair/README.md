@@ -1,12 +1,13 @@
 # Hair
 
 Standalone Blueprint for studying procedural back hair and airflow around
-AvatarSample_B. The bending-rod preview draws each simulated guide as a black,
-one-pixel line. The cape-like source mesh supplies the resting length and
-appears with its original texture in the airflow study. The white,
-half-opacity sphere shows the head obstacle. The translucent blue
-ellipsoids show five torso and neck obstacles and three per arm, including
-the hands. The proxies are fitted to the static T-pose and the outer clothing.
+AvatarSample_B. The bending-rod preview draws the simulated guides and their
+followers as one-pixel lines in EmoModel's back-hair root color. The cape-like
+source mesh supplies the resting length and appears with its original texture
+in the airflow study. The white, half-opacity sphere shows the head obstacle.
+The translucent blue ellipsoids show five torso and neck obstacles and three
+per arm, including the hands. The proxies are fitted to the static T-pose
+and the outer clothing.
 The outer wire sphere marks a 0.75 m evaluation radius from the head center.
 It encloses the longest resting back hair at hip level. The camera fits this
 sphere and the complete avatar as it orbits.
@@ -41,10 +42,8 @@ Rod motion runs at 90% of the original speed.
   brushes against the body.
 - Headband fixation eases from 50% upright to 0% upside down, based on the
   headband's direction relative to gravity.
-- Top-row `6` cycles guide repulsion through 100%, 110%, 120%, and 130% of its
-  baseline strength. The title shows the selected strength. Hold `Shift` to
-  cycle backward. The solver estimates density at four points along each guide
-  on each physics update.
+- Guide repulsion runs at 130% of its baseline strength. The solver estimates
+  density at four points along each guide on each physics update.
   The spread weight tops out at 90% along each guide, stays at full weight
   through the tip, and falls off logarithmically toward the root.
 - `1` cycles baseline wind strength from 0% to 100% in 10-point steps.
@@ -52,20 +51,24 @@ Rod motion runs at 90% of the original speed.
   peaking at 70% above the baseline before settling back. At 0%, the air is
   calm. `2` cycles eight horizontal world directions, 45° apart. Hold
   `Shift` to step backward. Wind starts at 0% with its heading toward +X/+Z.
-- Top-row `5` cycles the nominal physics rate through 45, 22.5, 15, and 10 Hz.
-  The title shows the selected rate. Hold `Shift` to cycle backward. At reduced
-  rates, the hairlines interpolate between solved guide poses at the same
-  45 FPS target. The displayed hair motion trails the solver by about one
-  physics interval, or 100 ms at 10 Hz.
-- The rod preview uses Medium tip settling and 225 guides. The extra guides
-  fill gaps on the authored anchor surface.
+- Physics runs at a fixed 10 Hz. Hairlines interpolate between solved guide
+  poses at the 45 FPS render target with about 100 ms of display delay.
+- Top-row `5` cycles wiggle damping from `0/4` (the original tip settling) to
+  `4/4` (50% more angular damping for small residual motion near the tips).
+  The title shows the selected level. Hold `Shift` to cycle backward. Extra
+  damping fades out during larger motions, fast head movement, or strong wind.
+- The rod preview simulates 225 guides and draws four follower lines per
+  guide. The 900 followers attach at staggered points along the three links
+  controlled by the headband. Stable angle variations give each strand its
+  own curve and tip sway. Some followers bend gently toward nearby solved
+  guide tips, with the influence fading as the guides move apart.
 
 The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter
 cut to stagger the tips.
 
-Each line follows its guide from root to tip and is depth tested against the
-avatar and neighboring guides.
+The guide and follower lines are depth tested against the avatar and
+neighboring strands.
 The guide solver still runs with the hair layer hidden.
 
 Use `--hide hair --show guides` to inspect the solved paths with the colored

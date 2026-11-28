@@ -1,4 +1,5 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
+use hair::ROOT_SRGB;
 
 pub(crate) use crate::geometry::{HairVertex as Vertex, Texture};
 use crate::obstacle::Ellipsoid;
@@ -397,7 +398,8 @@ impl<'a> Surface<'a> {
     }
 
     pub(crate) fn hair_line(&mut self, camera: Camera, start: Vec3, end: Vec3) {
-        self.line::<true>(camera.project(start), camera.project(end), Vec3::ZERO, 1.0);
+        let color = Vec3::from_array(ROOT_SRGB.map(f32::from)) / 255.0;
+        self.line::<true>(camera.project(start), camera.project(end), color, 1.0);
     }
 
     fn line<const WRITE_DEPTH: bool>(&mut self, start: Vec3, end: Vec3, color: Vec3, opacity: f32) {
@@ -524,7 +526,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hair_line_is_one_pixel_wide_opaque_black_and_depth_tested() {
+    fn hair_line_uses_the_opaque_root_color_at_one_pixel_with_depth_testing() {
         const WIDTH: usize = 5;
         const HEIGHT: usize = 5;
         let camera = Camera {
@@ -553,11 +555,12 @@ mod tests {
             1.0,
         );
 
+        let [r, g, b] = ROOT_SRGB;
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
                 let (expected_color, expected_depth) = match (x, y) {
                     (2, 2) => (BACKGROUND, 1.0),
-                    (2, _) => ([0, 0, 0, 255], 0.5),
+                    (2, _) => ([r, g, b, 255], 0.5),
                     _ => (BACKGROUND, f32::NEG_INFINITY),
                 };
                 let index = y * WIDTH + x;

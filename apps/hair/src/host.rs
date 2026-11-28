@@ -9,14 +9,14 @@ use libloading::Library;
 
 use crate::{
     Controls, TILT_LIMIT,
-    hair_rope::{HairMotion, PHYSICS_SAMPLE_PERIODS, WIND_HEADING_COUNT},
+    hair_rope::{HairMotion, WIGGLE_DAMPING_LEVELS, WIND_HEADING_COUNT},
 };
 
 const TARGET_HZ: u64 = 45;
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / TARGET_HZ);
 const HELP: &str = "Hold A/D to orbit · Mouse wheel zooms · Mouse left/right spins · down tilts forward · up tilts back";
 const ROD_KEYS: &str =
-    "1 wind strength · 2 wind direction · 5 physics rate · 6 spread force · Shift steps backward";
+    "1 wind strength · 2 wind direction · 5 wiggle damping · Shift steps backward";
 const WATER_KEYS: &str = "I/K volume  J/L flow speed  U/O viscosity";
 const RADIANS_PER_PIXEL: f32 = 0.008;
 const ORBIT_RADIANS_PER_SECOND: f32 = std::f32::consts::FRAC_PI_4;
@@ -24,7 +24,6 @@ const ZOOM_PER_NOTCH: f32 = 1.15;
 const FARTHEST_ZOOM: f32 = 1.0 / 3.0;
 const WIND_STRENGTH_MAX: u8 = 100;
 const WIND_STRENGTH_STEP: u8 = 10;
-const SPREAD_LEVELS: [u8; 4] = [100, 110, 120, 130];
 
 #[derive(Default)]
 struct OrbitKeys {
@@ -123,11 +122,10 @@ fn window_title(controls: &Controls, fps: Option<f32>) -> String {
             controls.water_volume, controls.flow.speed, controls.flow.viscosity,
         )
     } else if rod_controls_active(controls) {
-        let period = PHYSICS_SAMPLE_PERIODS[usize::from(controls.rod_tuning.physics_rate)];
-        let physics_hz = (2 * TARGET_HZ) as f64 / f64::from(period);
         format!(
-            "Hair guides{fps} · Physics {physics_hz} Hz (5) · Spread {}% (6) · A/D orbit · Wind {}% toward {} (1/2)",
-            controls.rod_tuning.spread_width_percent,
+            "Hair guides{fps} · Wiggle damping {}/{} (5) · A/D orbit · Wind {}% toward {} (1/2)",
+            controls.rod_tuning.damping_level,
+            WIGGLE_DAMPING_LEVELS.len() - 1,
             controls.rod_tuning.wind_strength_percent,
             controls.rod_tuning.wind_heading_label(),
         )
@@ -169,17 +167,8 @@ fn rod_key(controls: &mut Controls, scancode: i32, repeat: bool, modifiers: u16)
             *heading = cycle_index(*heading, WIND_HEADING_COUNT, backward);
         }
         KEY_5 => {
-            let rate = &mut controls.rod_tuning.physics_rate;
-            *rate = cycle_index(*rate, PHYSICS_SAMPLE_PERIODS.len() as u8, backward);
-        }
-        KEY_6 => {
-            let spread = &mut controls.rod_tuning.spread_width_percent;
-            let index = SPREAD_LEVELS
-                .iter()
-                .position(|level| level == spread)
-                .unwrap_or(0);
-            let next = cycle_index(index as u8, SPREAD_LEVELS.len() as u8, backward);
-            *spread = SPREAD_LEVELS[usize::from(next)];
+            let level = &mut controls.rod_tuning.damping_level;
+            *level = cycle_index(*level, WIGGLE_DAMPING_LEVELS.len() as u8, backward);
         }
         _ => (),
     }
@@ -222,7 +211,6 @@ const KEY_D: i32 = 7;
 const KEY_1: i32 = 30;
 const KEY_2: i32 = 31;
 const KEY_5: i32 = 34;
-const KEY_6: i32 = 35;
 const KEY_I: i32 = 12;
 const KEY_J: i32 = 13;
 const KEY_K: i32 = 14;
@@ -612,7 +600,7 @@ mod tests {
     }
 
     #[test]
-    fn guide_title_reports_physics_spread_wind_and_orbit() {
+    fn guide_title_reports_wiggle_damping_wind_and_orbit() {
         let mut controls = Controls {
             hair_motion: Some(HairMotion::Rod),
             water: false,
@@ -620,50 +608,31 @@ mod tests {
         };
         assert_eq!(
             window_title(&controls, None),
-            "Hair guides · Physics 45 Hz (5) · Spread 100% (6) · A/D orbit · Wind 0% toward +X/+Z (1/2)"
+            "Hair guides · Wiggle damping 0/4 (5) · A/D orbit · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
         rod_key(&mut controls, KEY_5, false, 0);
-        rod_key(&mut controls, KEY_6, false, 0);
         assert_eq!(
             window_title(&controls, Some(45.0)),
-            "Hair guides · 45.0 FPS · Physics 22.5 Hz (5) · Spread 110% (6) · A/D orbit · Wind 10% toward +X/+Z (1/2)"
+            "Hair guides · 45.0 FPS · Wiggle damping 1/4 (5) · A/D orbit · Wind 10% toward +X/+Z (1/2)"
         );
     }
 
     #[test]
-    fn top_row_five_cycles_physics_rate_without_key_repeats() {
+    fn top_row_five_cycles_wiggle_damping_without_key_repeats() {
         let mut controls = Controls {
             hair_motion: Some(HairMotion::Rod),
             water: false,
             ..Controls::default()
         };
-        assert_eq!(controls.rod_tuning.physics_rate, 0);
-        for (rate, hz) in [(1, "22.5"), (2, "15"), (3, "10"), (0, "45")] {
+        assert_eq!(controls.rod_tuning.damping_level, 0);
+        for level in [1, 2, 3, 4, 0] {
             rod_key(&mut controls, KEY_5, false, 0);
             rod_key(&mut controls, KEY_5, true, 0);
-            assert_eq!(controls.rod_tuning.physics_rate, rate);
-            assert!(window_title(&controls, None).contains(&format!("Physics {hz} Hz (5)")));
+            assert_eq!(controls.rod_tuning.damping_level, level);
         }
         rod_key(&mut controls, KEY_5, false, MOD_SHIFT);
-        assert_eq!(controls.rod_tuning.physics_rate, 3);
-    }
-
-    #[test]
-    fn top_row_six_cycles_three_spread_increases_without_key_repeats() {
-        let mut controls = Controls {
-            hair_motion: Some(HairMotion::Rod),
-            water: false,
-            ..Controls::default()
-        };
-        assert_eq!(controls.rod_tuning.spread_width_percent, 100);
-        for spread in [110, 120, 130, 100] {
-            rod_key(&mut controls, KEY_6, false, 0);
-            rod_key(&mut controls, KEY_6, true, 0);
-            assert_eq!(controls.rod_tuning.spread_width_percent, spread);
-        }
-        rod_key(&mut controls, KEY_6, false, MOD_SHIFT);
-        assert_eq!(controls.rod_tuning.spread_width_percent, 130);
+        assert_eq!(controls.rod_tuning.damping_level, 4);
     }
 
     #[test]
@@ -675,7 +644,6 @@ mod tests {
         };
         let initial_tuning = controls.rod_tuning;
         const KEYPAD_FIVE: i32 = 93;
-        const KEYPAD_SIX: i32 = 94;
         for scancode in [
             KEY_A,
             KEY_D,
@@ -684,9 +652,9 @@ mod tests {
             KEY_K,
             KEY_L,
             KEYPAD_FIVE,
-            KEYPAD_SIX,
             32,
             33,
+            35,
             36,
             43,
         ] {
@@ -695,14 +663,14 @@ mod tests {
         assert!(controls.rod_tuning == initial_tuning);
 
         controls.water = true;
-        for scancode in [KEY_1, KEY_2, KEY_5, KEY_6] {
+        for scancode in [KEY_1, KEY_2, KEY_5] {
             rod_key(&mut controls, scancode, false, 0);
         }
         assert!(controls.rod_tuning == initial_tuning);
         controls.water = false;
         for motion in [Some(HairMotion::Spring), Some(HairMotion::Rope), None] {
             controls.hair_motion = motion;
-            for scancode in [KEY_1, KEY_2, KEY_5, KEY_6] {
+            for scancode in [KEY_1, KEY_2, KEY_5] {
                 rod_key(&mut controls, scancode, false, 0);
             }
             assert!(controls.rod_tuning == initial_tuning);

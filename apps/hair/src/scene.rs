@@ -1,11 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Quat, Vec2, Vec3, Vec4};
-use std::io::Cursor;
+use std::{f32::consts::TAU, io::Cursor};
 
 use crate::{
     Controls,
+    guide_followers::for_each_follower_line,
+    guide_neighbors::GuideNeighbors,
     hair_roots::{back_hair_roots, checked_triangles},
-    hair_rope::{HairMotion, RopeGuides},
+    hair_rope::{FRAME_SECONDS, HairMotion, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
     raster::{Alpha, Camera, Finish, Material, Surface, Texture, Vertex},
     solver::{HAIR_REACH_RADIUS, Solver},
@@ -15,6 +17,7 @@ use crate::{
 const AVATAR: &[u8] = include_bytes!("../assets/avatar.glb");
 const CLOTHING_MATERIAL: &str = "N00_005_01_Shoes_01_CLOTH (Instance)";
 const WORLD_FLOW_DOWN: Vec3 = Vec3::NEG_Y;
+const FOLLOWER_DRIFT_HZ: f32 = 0.55;
 
 struct Part {
     vertices: Vec<Vertex>,
@@ -27,6 +30,7 @@ struct Part {
 pub(crate) struct DrawCounts {
     pub(crate) triangles: usize,
     pub(crate) hair_segments: usize,
+    pub(crate) follower_segments: usize,
     pub(crate) segments: usize,
 }
 
@@ -38,7 +42,9 @@ pub(crate) struct Scene {
     textures: Vec<Texture>,
     solver: Option<Solver>,
     ropes: Option<RopeGuides>,
-    rod_guides: bool,
+    guide_neighbors: Option<GuideNeighbors>,
+    guide_tips: Vec<Vec3>,
+    follower_phase: f32,
     water: Option<WaterPass>,
     camera_scale: Option<f32>,
     camera_center: Option<Vec3>,
@@ -75,6 +81,12 @@ impl Scene {
         let hair_bounds = back_hair_bounds(&parts);
         let rods = controls.hair_motion == Some(HairMotion::Rod) && !controls.water;
         let (mut roots, base_count) = back_hair_roots(rods)?;
+        let guide_neighbors = rods.then(|| GuideNeighbors::new(&roots));
+        let guide_tips = if rods {
+            vec![Vec3::ZERO; roots.len()]
+        } else {
+            Vec::new()
+        };
         let pose = world_to_avatar(controls);
         let ropes = controls
             .hair_motion
@@ -132,7 +144,9 @@ impl Scene {
             textures,
             solver,
             ropes,
-            rod_guides: rods,
+            guide_neighbors,
+            guide_tips,
+            follower_phase: 0.0,
             water: controls.water.then(WaterPass::default),
             camera_scale,
             camera_center,
@@ -150,6 +164,10 @@ impl Scene {
         }
         if let Some(ropes) = &mut self.ropes {
             ropes.advance(pose, controls.rod_tuning);
+        }
+        if self.guide_neighbors.is_some() {
+            self.follower_phase =
+                (self.follower_phase + TAU * FOLLOWER_DRIFT_HZ * FRAME_SECONDS).rem_euclid(TAU);
         }
         if let Some(water) = &mut self.water {
             water.advance(controls.flow.speed);
@@ -177,8 +195,8 @@ impl Scene {
 
     pub(crate) fn draw(&mut self, controls: Controls, pixels: &mut [u8]) -> DrawCounts {
         let layers = controls.layers;
-        let rod_hair = layers.hair && self.rod_guides;
-        let reference_hair = layers.hair && !self.rod_guides;
+        let rod_hair = layers.hair && self.guide_neighbors.is_some();
+        let reference_hair = layers.hair && self.guide_neighbors.is_none();
         let mut camera = Camera::new(
             Vec2::new(self.width as f32, self.height as f32),
             controls.yaw,
@@ -246,9 +264,22 @@ impl Scene {
             target.water_mesh(camera, &water.vertices, &water.triangles);
             drawn.triangles = water.triangles.len();
         } else {
-            if rod_hair && let Some(ropes) = &self.ropes {
-                drawn.hair_segments = ropes.for_each_line(|start, end, _| {
-                    target.hair_line(camera, start, end);
+            if rod_hair && let (Some(ropes), Some(neighbors)) = (&self.ropes, &self.guide_neighbors)
+            {
+                ropes.write_preview_tips(&mut self.guide_tips);
+                ropes.for_each_preview_curve(|index, points| {
+                    let mut line = |start, end| target.hair_line(camera, start, end);
+                    for pair in points.windows(2) {
+                        line(pair[0], pair[1]);
+                    }
+                    drawn.hair_segments += points.len() - 1;
+                    drawn.follower_segments += for_each_follower_line(
+                        index,
+                        points,
+                        self.follower_phase,
+                        neighbors.tip_pull(index, &self.guide_tips),
+                        line,
+                    );
                 });
             }
             if layers.field
@@ -444,11 +475,16 @@ fn reference_back_hair() -> Part {
 
 #[cfg(test)]
 mod tests {
+    use hair::ROOT_SRGB;
+
     use super::*;
-    use crate::hair_roots::reference_roots;
+    use crate::{
+        guide_followers::FOLLOWERS_PER_GUIDE, hair_rod::HEADBAND_LINK_COUNT,
+        hair_roots::reference_roots,
+    };
 
     #[test]
-    fn rod_hair_draws_each_guide_link_once_in_black() {
+    fn rod_hair_draws_each_guide_and_four_follower_paths_in_the_root_color() {
         let (roots, base) = back_hair_roots(true).unwrap();
         assert_eq!(base, 150);
         assert_eq!(&roots[..base], reference_roots());
@@ -471,22 +507,30 @@ mod tests {
             links += points.len() - 1;
         });
         assert_eq!(drawn.hair_segments, links);
+        assert!(
+            (FOLLOWERS_PER_GUIDE * (links - HEADBAND_LINK_COUNT * roots.len())
+                ..=FOLLOWERS_PER_GUIDE * (links - roots.len()))
+                .contains(&drawn.follower_segments)
+        );
         assert_eq!(drawn.triangles, 0);
         assert_eq!(drawn.segments, 0);
         assert_eq!(scene.guide_count(), roots.len());
-        let black = [0, 0, 0, 255];
-        assert!(pixels.as_chunks::<4>().0.contains(&black));
+        let [r, g, b] = ROOT_SRGB;
+        let root_color = [r, g, b, 255];
+        assert!(pixels.as_chunks::<4>().0.contains(&root_color));
 
         controls.layers.guides = true;
         let both = scene.draw(controls, &mut pixels);
         assert_eq!(both.hair_segments, links);
+        assert_eq!(both.follower_segments, drawn.follower_segments);
         assert_eq!(both.segments, 0);
 
         controls.layers.hair = false;
         let guides = scene.draw(controls, &mut pixels);
         assert_eq!(guides.hair_segments, 0);
+        assert_eq!(guides.follower_segments, 0);
         assert_eq!(guides.segments, links);
-        assert!(!pixels.as_chunks::<4>().0.contains(&black));
+        assert!(!pixels.as_chunks::<4>().0.contains(&root_color));
     }
 
     #[test]

@@ -16,15 +16,16 @@ const TIP_CONTACT_RETENTION: f32 = 0.63;
 const BEND_COSINE: f32 = 0.866_025_4;
 const BEND_SINE: f32 = 0.5;
 const CONTACT_PASSES: usize = 4;
+pub(crate) const HEADBAND_LINK_COUNT: usize = 3;
 // Mobility at 50% and 100% fixation, followed by the cone angles in degrees.
-const HEADBAND_LINKS: [(f32, f32, f32, f32); 3] = [
+const HEADBAND_LINKS: [(f32, f32, f32, f32); HEADBAND_LINK_COUNT] = [
     (0.25, 0.10, 15.0, 7.5),
     (0.50, 0.25, 22.5, 12.5),
     (0.75, 0.50, 30.0, 20.0),
 ];
 
 #[derive(Clone, Copy)]
-pub(crate) struct HeadbandFixation(Option<[(f32, f32, f32); 3]>);
+pub(crate) struct HeadbandFixation(Option<[(f32, f32, f32); HEADBAND_LINK_COUNT]>);
 
 impl HeadbandFixation {
     pub(crate) fn new(strength: f32) -> Self {
@@ -51,6 +52,7 @@ pub(crate) struct RodEffects {
     pub(crate) wind_acceleration: Vec3,
     pub(crate) fixation: HeadbandFixation,
     pub(crate) settle_damping: f32,
+    pub(crate) wiggle_damping: f32,
 }
 
 impl Default for RodEffects {
@@ -62,6 +64,7 @@ impl Default for RodEffects {
             wind_acceleration: Vec3::ZERO,
             fixation: HeadbandFixation::new(0.5),
             settle_damping: 0.0,
+            wiggle_damping: 0.0,
         }
     }
 }
@@ -103,6 +106,7 @@ impl Rod {
         self.positions[0] = anchor;
 
         let damping = 1.0 / (1.0 + ANGULAR_DAMPING * dt);
+        let settle_drag = SETTLE_ANGULAR_DAMPING * (1.0 + effects.wiggle_damping);
         let reference_steps = dt * REFERENCE_HZ;
         let joint_lag = if reference_steps == 1.0 {
             JOINT_LAG
@@ -153,7 +157,7 @@ impl Rod {
                     * (1.0 - smoothstep(0.2, 1.25, incoming.length()));
             }
             // Resist small residual swings at the tips while the strand settles.
-            let link_damping = damping / (1.0 + SETTLE_ANGULAR_DAMPING * settle * dt);
+            let link_damping = damping / (1.0 + settle_drag * settle * dt);
             let velocity = (incoming * link_damping + tangent(torque, direction) * dt)
                 .clamp_length_max(MAX_ANGULAR_SPEED);
 
@@ -314,6 +318,47 @@ mod tests {
         let off = step(0.0, Vec3::ZERO, Vec3::ZERO, fast_tip);
         let medium = step(1.0, Vec3::ZERO, Vec3::ZERO, fast_tip);
         assert_eq!(off.points(), medium.points());
+    }
+
+    #[test]
+    fn extra_wiggle_damping_reduces_small_tip_sway_at_the_preview_step() {
+        // 10 Hz samples with four substeps at 90% simulation speed.
+        const PREVIEW_DT: f32 = 0.1 * 0.9 / 4.0;
+        let step = |wiggle_damping, wind_acceleration, anchor, tip_speed| {
+            let mut rod = hanging_rod();
+            rod.direction_velocity[SEGMENTS] = Vec3::X * tip_speed;
+            rod.step(
+                anchor,
+                LINK_LENGTH,
+                PREVIEW_DT,
+                RodEffects {
+                    settle_damping: 1.0,
+                    wiggle_damping,
+                    wind_acceleration,
+                    ..RodEffects::default()
+                },
+                |_, point| point,
+            );
+            rod
+        };
+        let sway = [0.0, 0.125, 0.25, 0.375, 0.5].map(|strength| {
+            let rod = step(strength, Vec3::ZERO, Vec3::ZERO, 0.12);
+            (rod.points()[SEGMENTS] - rod.points()[SEGMENTS - 1]).x
+        });
+        assert!(
+            sway.windows(2)
+                .all(|pair| pair[1] > 0.0 && pair[1] < pair[0])
+        );
+
+        for (wind, anchor, tip_speed) in [
+            (Vec3::X * 10.0, Vec3::ZERO, 0.12),
+            (Vec3::ZERO, Vec3::X * 0.05, 0.12),
+            (Vec3::ZERO, Vec3::ZERO, 2.0),
+        ] {
+            let baseline = step(0.0, wind, anchor, tip_speed);
+            let strongest = step(0.5, wind, anchor, tip_speed);
+            assert_eq!(baseline.points(), strongest.points());
+        }
     }
 
     #[test]

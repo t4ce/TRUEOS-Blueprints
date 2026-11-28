@@ -97,7 +97,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn back_hair_mask_selects_the_authored_cape_and_preserves_other_hair() {
+    fn embedded_mesh_has_no_baked_long_back_hair() {
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let primitive = asset
             .meshes()
@@ -106,30 +106,7 @@ mod tests {
             .unwrap();
         let blob = asset.blob.as_deref().unwrap();
         let mask = back_hair_mask(&primitive, blob).unwrap();
-        assert_eq!(mask.len(), 10_633);
-        for (triangle, &replaced) in mask.iter().enumerate() {
-            assert_eq!(
-                replaced,
-                (1500..3924).contains(&triangle) || triangle >= 4977
-            );
-        }
-        let reader = primitive.reader(|_| Some(blob));
-        let positions: Vec<_> = reader
-            .read_positions()
-            .unwrap()
-            .map(Vec3::from_array)
-            .collect();
-        let mut minimum = Vec3::splat(f32::INFINITY);
-        let mut maximum = Vec3::splat(f32::NEG_INFINITY);
-        for (corner, index) in reader.read_indices().unwrap().into_u32().enumerate() {
-            if mask[corner / 3] {
-                let point = positions[index as usize];
-                minimum = minimum.min(point);
-                maximum = maximum.max(point);
-            }
-        }
-        assert!(minimum.x < -0.28 && maximum.x > 0.28);
-        assert!(minimum.y < 0.75 && maximum.y > 1.47);
-        assert!(minimum.z > 0.06 && maximum.z > 0.31);
+        assert_eq!(mask.len(), 2_553);
+        assert!(mask.into_iter().all(|replaced| !replaced));
     }
 }
