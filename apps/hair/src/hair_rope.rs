@@ -15,7 +15,7 @@ pub(crate) const POINTS: usize = 13;
 pub(crate) const MAX_SEGMENTS: usize = 13;
 pub(crate) const TIP_LINK_FRACTION: f32 = 2.0 / 3.0;
 pub(crate) const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
-const FRAME_SECONDS: f32 = 1.0 / 45.0;
+pub(crate) const FRAME_SECONDS: f32 = 1.0 / 45.0;
 // Half-frame units give both 45 FPS and 10 Hz exact integer periods.
 const PREVIEW_FRAME_TICKS: u8 = 2;
 pub(crate) const PHYSICS_SAMPLE_PERIODS: [u8; 4] = [2, 4, 6, 9];
@@ -77,7 +77,7 @@ pub(crate) struct RodTuning {
     pub(crate) wind_strength_percent: u8,
     pub(crate) wind_heading: u8,
     pub(crate) physics_rate: u8,
-    spread_width_percent: u8,
+    pub(crate) spread_width_percent: u8,
 }
 
 impl Default for RodTuning {
@@ -480,9 +480,10 @@ impl RopeGuides {
         &mut self,
         pose: GuidePose,
         wind: Vec3,
+        frames: f32,
         mut project: impl FnMut(Vec3) -> Vec3,
     ) {
-        self.advance_frame(pose, wind, 100, 1.0, |pose, point| {
+        self.advance_frame(pose, wind, 100, frames, |pose, point| {
             project(pose.head_contact(point))
         });
     }
@@ -1060,20 +1061,26 @@ mod tests {
         let root = Vec3::new(0.0, 1.45, -0.5);
         let near = root + 0.05 * Vec3::X;
         let far = root + 0.33 * Vec3::X;
-        let pressure = |roots: &[Vec3]| {
+        let pressure = |roots: &[Vec3], strength: f32| {
             // Use the untrimmed geometry to isolate the effect of local guide count.
             let mut guides = RopeGuides::new(roots, 0.74, Quat::IDENTITY, HairMotion::Spring);
-            guides.update_spread(1.0);
+            guides.update_spread(strength);
             let strand = &guides.strands[0];
             strand.spread_acceleration[strand.chain.points().len() - 1]
         };
-        let alone = pressure(&[root, far]);
-        let pair = pressure(&[root, near]);
-        let crowded = pressure(&[root, near, near + 0.01 * Vec3::Z, near - 0.01 * Vec3::Z]);
+        let alone = pressure(&[root, far], 1.0);
+        let pair = pressure(&[root, near], 1.0);
+        let crowded = pressure(
+            &[root, near, near + 0.01 * Vec3::Z, near - 0.01 * Vec3::Z],
+            1.0,
+        );
         assert_eq!(alone, Vec3::ZERO);
         assert!(pair.x < -0.1);
         assert!(crowded.x < 2.0 * pair.x);
-        assert_eq!(pressure(&[root, near, far]), pair);
+        assert_eq!(pressure(&[root, near, far], 1.0), pair);
+        for strength in [1.1, 1.2, 1.3] {
+            assert!(pressure(&[root, near], strength).abs_diff_eq(pair * strength, 1e-6));
+        }
     }
 
     #[test]

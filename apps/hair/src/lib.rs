@@ -19,7 +19,7 @@ use glam::{Mat4, Vec2, Vec3};
 pub use geometry::HairVertex;
 use hair_hull::{BACK_HAIR_PALETTE, HairHull, LockProfile, ROOT_INSET, lock_texture};
 use hair_roots::back_hair_roots;
-use hair_rope::{GuidePose, MAX_SEGMENTS, RopeGuides};
+use hair_rope::{FRAME_SECONDS, GuidePose, MAX_SEGMENTS, RopeGuides};
 use obstacle::HEAD_CENTER;
 
 // The authored Back Hair slot in avatar.glb, without pulling the full avatar
@@ -32,31 +32,6 @@ pub const PALETTE_WIDTH: u32 = hair_hull::PALETTE_WIDTH;
 pub const PALETTE_HEIGHT: u32 = hair_hull::PALETTE_HEIGHT;
 /// Opaque base color sampled at the center of the procedural locks' root.
 pub const ROOT_SRGB: [u8; 3] = BACK_HAIR_PALETTE[0].1;
-/// Ink color used on the edges of the procedural locks.
-pub const OUTLINE_SRGB: [u8; 3] = hair_hull::OUTLINE_SRGB;
-
-/// Visit the existing strip edges and main tip of one solved guide in bind space.
-/// The root is inset under the scalp, as it is in the filled mesh.
-pub fn for_each_lock_outline(
-    index: usize,
-    points: &mut [Vec3],
-    tip_half_width: f32,
-    emit: impl FnMut(Vec3, Vec3),
-) -> usize {
-    let Some(root) = points.first_mut() else {
-        return 0;
-    };
-    let normal = (*root - HEAD_CENTER).normalize_or(Vec3::Z);
-    *root -= ROOT_INSET * normal;
-    let profile = LockProfile::for_guide(
-        index,
-        HAIR_ROOT_Y,
-        HAIR_ROOT_Y - HAIR_TIP_Y,
-        tip_half_width,
-        false,
-    );
-    hair_hull::for_each_outline(points, normal, profile, emit)
-}
 
 pub fn palette_rgba() -> Vec<u8> {
     let palette = lock_texture(&BACK_HAIR_PALETTE);
@@ -89,9 +64,23 @@ impl BackHair {
         wind_acceleration: Vec3,
         project: impl FnMut(Vec3) -> Vec3,
     ) {
+        self.step_with_elapsed(head_from_bind, wind_acceleration, FRAME_SECONDS, project);
+    }
+
+    /// Advance one solver sample over a positive, finite simulation interval.
+    /// A 10 Hz driver passes 0.1 seconds and interpolates the solved curves.
+    pub fn step_with_elapsed(
+        &mut self,
+        head_from_bind: Mat4,
+        wind_acceleration: Vec3,
+        elapsed_seconds: f32,
+        project: impl FnMut(Vec3) -> Vec3,
+    ) {
+        assert!(elapsed_seconds.is_finite() && elapsed_seconds > 0.0);
         self.guides.advance_head(
             GuidePose::from_head(head_from_bind),
             wind_acceleration,
+            elapsed_seconds / FRAME_SECONDS,
             project,
         );
     }
@@ -159,6 +148,34 @@ impl HairCurve {
 
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    /// Blend solved guide shapes in bind space and attach them to the current head pose.
+    pub fn append_interpolated_pose(
+        previous: &[Self],
+        latest: &[Self],
+        blend: f32,
+        head_from_bind: Mat4,
+        out: &mut Vec<Self>,
+    ) {
+        debug_assert_eq!(previous.len(), latest.len());
+        let pose = GuidePose::from_head(head_from_bind);
+        out.extend(previous.iter().zip(latest).map(|(previous, latest)| {
+            debug_assert_eq!(
+                (previous.index, previous.point_count),
+                (latest.index, latest.point_count)
+            );
+            let mut curve = *latest;
+            curve.pose = pose;
+            let moving = 1..usize::from(curve.point_count);
+            for (point, &start) in curve.points[moving.clone()]
+                .iter_mut()
+                .zip(&previous.points[moving])
+            {
+                *point = start.lerp(*point, blend);
+            }
+            curve
+        }));
     }
 }
 
@@ -233,6 +250,38 @@ mod tests {
     use glam::Quat;
 
     use super::*;
+
+    #[test]
+    fn interpolated_slow_samples_follow_the_current_head() {
+        let mut hair = BackHair::new(Mat4::IDENTITY).unwrap();
+        let mut previous = Vec::new();
+        hair.append_pose(&mut previous);
+        let sampled_head = Mat4::from_rotation_z(0.5);
+        hair.step_with_elapsed(sampled_head, Vec3::X, 0.1, |point| point);
+        let mut latest = Vec::new();
+        hair.append_pose(&mut latest);
+
+        let head =
+            Mat4::from_rotation_translation(Quat::from_rotation_z(0.2), Vec3::new(0.02, 0.04, 0.1));
+        let mut displayed = Vec::new();
+        for blend in [0.0, 0.5, 1.0] {
+            displayed.clear();
+            HairCurve::append_interpolated_pose(&previous, &latest, blend, head, &mut displayed);
+            assert_eq!(displayed.len(), hair.guide_count());
+            for ((curve, previous), latest) in displayed.iter().zip(&previous).zip(&latest) {
+                let root = previous.points[0];
+                let end = usize::from(curve.point_count) - 1;
+                assert!(
+                    curve
+                        .pose
+                        .point_to_world(curve.points[0])
+                        .abs_diff_eq(head.transform_point3(root), 1e-6)
+                );
+                let tip = previous.points[end].lerp(latest.points[end], blend);
+                assert!(curve.points[end].is_finite() && curve.points[end].abs_diff_eq(tip, 1e-6));
+            }
+        }
+    }
 
     #[test]
     fn animated_roots_attach_to_the_head_and_emit_the_complete_render() {

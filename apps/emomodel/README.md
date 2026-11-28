@@ -51,13 +51,16 @@ Kelvin ranges from 9,000 K (cool) to 2,200 K (warm) and uses an equal-luminance
 blackbody color curve.
 
 Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
-the procedural back hair. Off pauses the live hair solver and skips its draw.
+the procedural back hair. The live reel solves the hair at 10 Hz on a TRUEOS
+worker lane when one is available. Each rendered frame interpolates the solved
+shape on the current head pose. This smooths the 100 ms physics interval while
+the avatar keeps its 45 Hz render target. Off pauses sampling and skips the hair draw.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, Trim light, or active MSAA changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
 The frame budget rows average CPU preparation, buffer upload, and the native
 draw call over the same sample window. The CPU row breaks out pose sampling,
-skin shading, and clip lighting.
+skin shading, render-side hair work, and clip lighting.
 
 Turn **Dress** on in the Shell3 controls to show AvatarSample_B's original
 pink skirt. A 128 × 128 normal map derived from the original skirt texture

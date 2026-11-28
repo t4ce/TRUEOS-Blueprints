@@ -1,8 +1,8 @@
 # Hair
 
 Standalone Blueprint for studying procedural back hair and airflow around
-AvatarSample_B. The bending-rod preview traces each simulated lock with
-one-pixel outlines. The cape-like source mesh supplies the resting length and
+AvatarSample_B. The bending-rod preview draws each simulated guide as a black,
+one-pixel line. The cape-like source mesh supplies the resting length and
 appears with its original texture in the airflow study. The white,
 half-opacity sphere shows the head obstacle. The translucent blue
 ellipsoids show five torso and neck obstacles and three per arm, including
@@ -28,8 +28,9 @@ The rod preview opens on a close-up of the hair, with room for the scalp
 and tips. Move the mouse left or right to spin the avatar
 in the plane of the screen. Move down to tilt her toward the camera or up to
 tilt her back to horizontal. Hold `A` or `D` to orbit the view around the
-avatar's own vertical axis while keeping her simulated pose. Use the window
-close button to exit.
+avatar's own vertical axis while keeping her simulated pose. Scroll down to
+pull back and up to return to the starting close-up. Use the window close
+button to exit.
 The bending rod is the default. Shorter guides use the existing length-based
 resolution of eight links per 0.68 m, with a minimum of four. Above 87.5% of the
 longest authored guide's rest length, resolution ramps up to twelve links.
@@ -40,8 +41,10 @@ Rod motion runs at 90% of the original speed.
   brushes against the body.
 - Headband fixation eases from 50% upright to 0% upside down, based on the
   headband's direction relative to gravity.
-- Density spread is fixed at 100%. Nearby guides push away from crowded regions.
-  The solver estimates density at four points along each guide on each physics update.
+- Top-row `6` cycles guide repulsion through 100%, 110%, 120%, and 130% of its
+  baseline strength. The title shows the selected strength. Hold `Shift` to
+  cycle backward. The solver estimates density at four points along each guide
+  on each physics update.
   The spread weight tops out at 90% along each guide, stays at full weight
   through the tip, and falls off logarithmically toward the root.
 - `1` cycles baseline wind strength from 0% to 100% in 10-point steps.
@@ -61,19 +64,17 @@ The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter
 cut to stagger the tips.
 
-Each lock follows the edges of the two crossed strips and the main curved tip
-with the same one-pixel stroke. The outline pass is depth tested against the
-avatar and neighboring locks.
+Each line follows its guide from root to tip and is depth tested against the
+avatar and neighboring guides.
 The guide solver still runs with the hair layer hidden.
 
-The guide centerline overlay is disabled by default in rod mode. Set
-`DRAW_ROD_GUIDES` in `src/main.rs` to enable it in code, or use
-`--hide hair --show guides` to inspect the solved guide paths.
+Use `--hide hair --show guides` to inspect the solved paths with the colored
+diagnostic overlay.
 
 `--motion 1`, `--motion 2`, and `--motion 3` select the loose rope, elastic
 springs, and bending rod at launch.
 `--motion flow` opens the original field-tracing study.
-Use `--yaw 180 --hide body-obstacles` for a clear view of the outlines behind the
+Use `--yaw 180 --hide body-obstacles` for a clear view of the guides behind the
 avatar. Add `--hide jacket` to inspect the hair with the jacket hidden.
 
 A headless run can write a PNG.

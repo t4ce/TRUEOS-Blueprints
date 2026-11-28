@@ -62,6 +62,7 @@ mod pelvis_detail;
 mod pupil;
 mod reel;
 mod reel_draw;
+mod reel_hair;
 mod reel_preview;
 mod skin_study;
 mod skirt_heart;
@@ -1683,11 +1684,11 @@ struct PresentedFps {
     started: Option<u64>,
     displayed: u32,
     samples: Option<u8>,
-    budget_ns: [u64; 6],
+    budget_ns: [u64; 7],
 }
 
 impl PresentedFps {
-    fn record(&mut self, budget: [u64; 6]) {
+    fn record(&mut self, budget: [u64; 7]) {
         self.displayed += 1;
         for (total, ns) in self.budget_ns.iter_mut().zip(budget) {
             *total += ns;
@@ -1712,6 +1713,7 @@ impl PresentedFps {
                 pose_ms,
                 skin_ms,
                 accessory_ms,
+                hair_ms,
             ] = ms;
             FrameBudget {
                 stage_ms,
@@ -1720,6 +1722,7 @@ impl PresentedFps {
                 pose_ms,
                 skin_ms,
                 accessory_ms,
+                hair_ms,
             }
         });
         Some((
@@ -1737,6 +1740,7 @@ struct FrameBudget {
     pose_ms: f64,
     skin_ms: f64,
     accessory_ms: f64,
+    hair_ms: f64,
 }
 
 #[derive(Default)]
@@ -1758,6 +1762,7 @@ struct StageWork {
     pose_ns: u64,
     skin_ns: u64,
     accessory_ns: u64,
+    hair_ns: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -1768,7 +1773,7 @@ struct RenderWork {
 }
 
 impl RenderWork {
-    fn budget_ns(self, submit_ns: u64) -> [u64; 6] {
+    fn budget_ns(self, submit_ns: u64) -> [u64; 7] {
         [
             self.stage_ns,
             submit_ns.saturating_sub(self.stage_ns + self.gpu_call_ns),
@@ -1776,6 +1781,7 @@ impl RenderWork {
             self.phases.pose_ns,
             self.phases.skin_ns,
             self.phases.accessory_ns,
+            self.phases.hair_ns,
         ]
     }
 }

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, ensure};
+use std::ops::Range;
 use trueos::{
     clock,
     vgpu::{self, Buffer, Device, IndexedDraw, Queue, QueueClass, RenderPipeline, Ui4Surface},
@@ -9,6 +10,8 @@ use crate::preview::gpu_error;
 use super::floor_material::CLEAR_RGBA;
 
 pub(super) const VERTEX_BYTES: usize = 5 * size_of::<f32>();
+const INDEX_COMPARE_BYTES: usize = 4 * 1024;
+const ATLAS_COMPARE_BYTES: usize = 128 * 1024;
 
 pub(super) struct ReelDraw {
     device: Device,
@@ -20,6 +23,8 @@ pub(super) struct ReelDraw {
     vertex_capacity: usize,
     index_capacity: usize,
     texture_capacity: usize,
+    uploaded_indices: Vec<u8>,
+    uploaded_atlas: Vec<u8>,
     required_vertex_bytes: usize,
     draw: IndexedDraw,
 }
@@ -81,6 +86,8 @@ impl ReelDraw {
             vertex_capacity,
             index_capacity,
             texture_capacity,
+            uploaded_indices: Vec::new(),
+            uploaded_atlas: Vec::new(),
             required_vertex_bytes: 0,
             draw,
         })
@@ -88,10 +95,27 @@ impl ReelDraw {
 
     pub(super) fn set_indices(&mut self, indices: &[u8]) -> std::result::Result<(), i32> {
         let count = indices.len() / size_of::<u32>();
-        if count == 0 || !indices.len().is_multiple_of(3 * size_of::<u32>()) {
+        if count == 0
+            || indices.len() > self.index_capacity
+            || !indices.len().is_multiple_of(3 * size_of::<u32>())
+        {
             return Err(vgpu::ERR_UNSUPPORTED);
         }
         let count = u32::try_from(count).map_err(|_| vgpu::ERR_UNSUPPORTED)?;
+        let mut first_changed = indices.len();
+        let mut changed_end = 0;
+        for (block, bytes) in indices.chunks(INDEX_COMPARE_BYTES).enumerate() {
+            let start = block * INDEX_COMPARE_BYTES;
+            let end = start + bytes.len();
+            if self.uploaded_indices.get(start..end) != Some(bytes) {
+                first_changed = first_changed.min(start);
+                changed_end = end;
+            }
+        }
+        if changed_end == 0 && self.uploaded_indices.len() == indices.len() {
+            return Ok(());
+        }
+
         let (words, _) = indices.as_chunks::<{ size_of::<u32>() }>();
         let required_vertices =
             words.iter().copied().map(u32::from_le_bytes).max().unwrap() as usize;
@@ -100,7 +124,25 @@ impl ReelDraw {
             .and_then(|vertices| vertices.checked_mul(VERTEX_BYTES))
             .filter(|&bytes| bytes <= self.vertex_capacity)
             .ok_or(vgpu::ERR_UNSUPPORTED)?;
-        self.write(self.indices, self.index_capacity, indices)?;
+        // Most of the index buffer is stable. A single write covers the
+        // changed blocks, even when the animated part grows or shrinks.
+        if first_changed < changed_end {
+            let range = first_changed..changed_end;
+            if let Err(error) = self.write(
+                self.indices,
+                self.index_capacity,
+                first_changed,
+                &indices[range.clone()],
+            ) {
+                // The guest upload can complete some chunks before failing.
+                self.uploaded_indices.clear();
+                return Err(error);
+            }
+            self.uploaded_indices.resize(indices.len(), 0);
+            self.uploaded_indices[range.clone()].copy_from_slice(&indices[range]);
+        } else {
+            self.uploaded_indices.truncate(indices.len());
+        }
         self.required_vertex_bytes = required_vertex_bytes;
         self.draw.index_count = count;
         Ok(())
@@ -115,13 +157,47 @@ impl ReelDraw {
         let expected = (pitch as usize)
             .checked_mul(height as usize)
             .ok_or(vgpu::ERR_UNSUPPORTED)?;
-        if expected == 0 || expected != rgba.len() {
+        if expected == 0 || expected != rgba.len() || expected > self.texture_capacity {
             return Err(vgpu::ERR_UNSUPPORTED);
         }
-        self.write(self.texture, self.texture_capacity, rgba)?;
+
+        // Coalesce adjacent changes so a fresh or fully changing atlas
+        // still uses one write, and leave stable regions in the device buffer.
+        let mut dirty_start = None;
+        for (block, pixels) in rgba.chunks(ATLAS_COMPARE_BYTES).enumerate() {
+            let start = block * ATLAS_COMPARE_BYTES;
+            let end = start + pixels.len();
+            if self.uploaded_atlas.get(start..end) != Some(pixels) {
+                dirty_start.get_or_insert(start);
+            } else if let Some(dirty_start) = dirty_start.take() {
+                self.upload_atlas_range(rgba, dirty_start..start)?;
+            }
+        }
+        if let Some(dirty_start) = dirty_start {
+            self.upload_atlas_range(rgba, dirty_start..rgba.len())?;
+        }
+        self.uploaded_atlas.truncate(rgba.len());
         self.draw.texture_width = width;
         self.draw.texture_height = height;
         self.draw.texture_pitch = pitch;
+        Ok(())
+    }
+
+    fn upload_atlas_range(
+        &mut self,
+        rgba: &[u8],
+        range: Range<usize>,
+    ) -> std::result::Result<(), i32> {
+        let pixels = &rgba[range.clone()];
+        if let Err(error) = self.write(self.texture, self.texture_capacity, range.start, pixels) {
+            // An earlier range or part of this range may already be on the device.
+            self.uploaded_atlas.clear();
+            return Err(error);
+        }
+        if self.uploaded_atlas.len() < range.end {
+            self.uploaded_atlas.resize(range.end, 0);
+        }
+        self.uploaded_atlas[range].copy_from_slice(pixels);
         Ok(())
     }
 
@@ -158,7 +234,7 @@ impl ReelDraw {
             4 => vgpu::INDEXED_DRAW_MSAA4,
             _ => return Err(vgpu::ERR_UNSUPPORTED),
         };
-        self.write(self.vertices, self.vertex_capacity, vertices)?;
+        self.write(self.vertices, self.vertex_capacity, 0, vertices)?;
         let draw = IndexedDraw {
             clear_rgba8_srgb: CLEAR_RGBA,
             texture_reserved: sample_flag,
@@ -176,11 +252,20 @@ impl ReelDraw {
         Ok(clock::monotonic_nanos() - started)
     }
 
-    fn write(&self, buffer: Buffer, capacity: usize, data: &[u8]) -> std::result::Result<(), i32> {
-        if data.len() > capacity {
+    fn write(
+        &self,
+        buffer: Buffer,
+        capacity: usize,
+        offset: usize,
+        data: &[u8],
+    ) -> std::result::Result<(), i32> {
+        if !offset
+            .checked_add(data.len())
+            .is_some_and(|end| end <= capacity)
+        {
             return Err(vgpu::ERR_UNSUPPORTED);
         }
-        if self.device.write_buffer(buffer, 0, data)? != data.len() {
+        if self.device.write_buffer(buffer, offset, data)? != data.len() {
             return Err(vgpu::ERR_IO);
         }
         Ok(())

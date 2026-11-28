@@ -391,13 +391,13 @@ impl<'a> Surface<'a> {
         self.line::<true>(camera.project(start), camera.project(end), color, opacity);
     }
 
-    pub(crate) fn hair_line(&mut self, camera: Camera, start: Vec3, end: Vec3, shade: f32) {
+    pub(crate) fn guide_line(&mut self, camera: Camera, start: Vec3, end: Vec3, shade: f32) {
         let color = Vec3::new(0.40, 0.25, 0.57).lerp(Vec3::new(0.69, 0.53, 0.86), shade);
         self.line::<true>(camera.project(start), camera.project(end), color, 0.86);
     }
 
-    pub(crate) fn hair_outline(&mut self, camera: Camera, start: Vec3, end: Vec3, color: Vec3) {
-        self.line::<true>(camera.project(start), camera.project(end), color, 1.0);
+    pub(crate) fn hair_line(&mut self, camera: Camera, start: Vec3, end: Vec3) {
+        self.line::<true>(camera.project(start), camera.project(end), Vec3::ZERO, 1.0);
     }
 
     fn line<const WRITE_DEPTH: bool>(&mut self, start: Vec3, end: Vec3, color: Vec3, opacity: f32) {
@@ -524,7 +524,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hair_outline_is_one_pixel_wide_opaque_and_depth_tested() {
+    fn hair_line_is_one_pixel_wide_opaque_black_and_depth_tested() {
         const WIDTH: usize = 5;
         const HEIGHT: usize = 5;
         let camera = Camera {
@@ -536,8 +536,6 @@ mod tests {
             offset: Vec2::ZERO,
             scale: 1.0,
         };
-        let color = [76, 62, 98, 255];
-        let ink = Vec3::new(76.0, 62.0, 98.0) / 255.0;
         let mut pixels = [0; WIDTH * HEIGHT * 4];
         let mut depth = [0.0; WIDTH * HEIGHT];
         let mut surface = Surface::new(WIDTH as u32, HEIGHT as u32, &mut pixels, &mut depth);
@@ -546,15 +544,20 @@ mod tests {
 
         let start = Vec3::new(2.25, -0.25, 0.5);
         let end = Vec3::new(2.25, -4.25, 0.5);
-        surface.hair_outline(camera, start, end, ink);
-        let behind = -0.25 * Vec3::Z;
-        surface.hair_outline(camera, start + behind, end + behind, Vec3::X);
+        surface.hair_line(camera, start, end);
+        let behind = 0.25 * Vec3::Z;
+        surface.line::<true>(
+            camera.project(start - behind),
+            camera.project(end - behind),
+            Vec3::X,
+            1.0,
+        );
 
         for y in 0..HEIGHT {
             for x in 0..WIDTH {
                 let (expected_color, expected_depth) = match (x, y) {
                     (2, 2) => (BACKGROUND, 1.0),
-                    (2, _) => (color, 0.5),
+                    (2, _) => ([0, 0, 0, 255], 0.5),
                     _ => (BACKGROUND, f32::NEG_INFINITY),
                 };
                 let index = y * WIDTH + x;

@@ -64,6 +64,8 @@ pub(crate) struct Controls {
     pub(crate) layers: Layers,
     pub(crate) yaw: f32,
     pub(crate) view_orbit: f32,
+    #[cfg(target_os = "linux")]
+    pub(crate) zoom: f32,
     pub(crate) roll: f32,
     pub(crate) tilt: f32,
     pub(crate) hair_motion: Option<HairMotion>,
@@ -98,6 +100,8 @@ impl Default for Controls {
                 0.0
             },
             view_orbit: 0.0,
+            #[cfg(target_os = "linux")]
+            zoom: 1.0,
             roll: 0.0,
             tilt: 0.0,
             hair_motion,
@@ -195,7 +199,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles physics through 45, 22.5, 15, and 10 Hz. Hold Shift to step backward. Close the window to exit."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction, 5 cycles physics through 45, 22.5, 15, and 10 Hz, and 6 cycles spread strength through 100%, 110%, 120%, and 130%. Hold Shift to step backward. Close the window to exit."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");
@@ -228,10 +232,10 @@ fn main() -> Result<()> {
             println!("hair: medium water surface, {} triangles", drawn.triangles);
         } else if let Some(motion) = controls.hair_motion {
             println!(
-                "hair: {}, {} roots, {} hair outline segments, {} debug line segments",
+                "hair: {}, {} roots, {} hair line segments, {} debug line segments",
                 motion.label(),
                 scene.guide_count(),
-                drawn.outline_segments,
+                drawn.hair_segments,
                 drawn.segments,
             );
         } else if controls.layers.field || controls.layers.guides {

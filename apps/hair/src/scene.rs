@@ -1,6 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Quat, Vec2, Vec3, Vec4};
-use hair::{OUTLINE_SRGB, for_each_lock_outline};
 use std::io::Cursor;
 
 use crate::{
@@ -27,7 +26,7 @@ struct Part {
 #[derive(Default)]
 pub(crate) struct DrawCounts {
     pub(crate) triangles: usize,
-    pub(crate) outline_segments: usize,
+    pub(crate) hair_segments: usize,
     pub(crate) segments: usize,
 }
 
@@ -39,11 +38,11 @@ pub(crate) struct Scene {
     textures: Vec<Texture>,
     solver: Option<Solver>,
     ropes: Option<RopeGuides>,
-    rod_outlines: bool,
+    rod_guides: bool,
     water: Option<WaterPass>,
     camera_scale: Option<f32>,
     camera_center: Option<Vec3>,
-    base_key: Option<([f32; 4], bool, bool)>,
+    base_key: Option<([f32; 5], bool, bool)>,
     base_pixels: Vec<u8>,
     base_depth: Vec<f32>,
     depth: Vec<f32>,
@@ -133,7 +132,7 @@ impl Scene {
             textures,
             solver,
             ropes,
-            rod_outlines: rods,
+            rod_guides: rods,
             water: controls.water.then(WaterPass::default),
             camera_scale,
             camera_center,
@@ -178,17 +177,8 @@ impl Scene {
 
     pub(crate) fn draw(&mut self, controls: Controls, pixels: &mut [u8]) -> DrawCounts {
         let layers = controls.layers;
-        let reference_hair = layers.hair && !self.rod_outlines;
-        let key = (
-            [
-                controls.yaw,
-                controls.roll,
-                controls.tilt,
-                controls.view_orbit,
-            ],
-            layers.avatar,
-            reference_hair,
-        );
+        let rod_hair = layers.hair && self.rod_guides;
+        let reference_hair = layers.hair && !self.rod_guides;
         let mut camera = Camera::new(
             Vec2::new(self.width as f32, self.height as f32),
             controls.yaw,
@@ -199,9 +189,24 @@ impl Scene {
             self.camera_scale,
         );
         self.camera_scale.get_or_insert(camera.scale);
+        #[cfg(target_os = "linux")]
+        {
+            camera.scale *= controls.zoom;
+        }
         if let Some(center) = self.camera_center {
             camera.center = center;
         }
+        let key = (
+            [
+                controls.yaw,
+                controls.roll,
+                controls.tilt,
+                controls.view_orbit,
+                camera.scale,
+            ],
+            layers.avatar,
+            reference_hair,
+        );
         if self.base_key != Some(key) {
             let mut base = Surface::new(
                 self.width,
@@ -241,17 +246,9 @@ impl Scene {
             target.water_mesh(camera, &water.vertices, &water.triangles);
             drawn.triangles = water.triangles.len();
         } else {
-            if layers.hair
-                && self.rod_outlines
-                && let Some(ropes) = &self.ropes
-            {
-                let color = Vec3::from_array(OUTLINE_SRGB.map(f32::from)) / 255.0;
-                let tip_half_width = camera.scale.recip();
-                ropes.for_each_preview_curve(|index, points| {
-                    drawn.outline_segments +=
-                        for_each_lock_outline(index, points, tip_half_width, |start, end| {
-                            target.hair_outline(camera, start, end, color);
-                        });
+            if rod_hair && let Some(ropes) = &self.ropes {
+                drawn.hair_segments = ropes.for_each_line(|start, end, _| {
+                    target.hair_line(camera, start, end);
                 });
             }
             if layers.field
@@ -262,10 +259,10 @@ impl Scene {
                     target.flow_line(camera, start, end, value, 0.24);
                 });
             }
-            if layers.guides {
+            if layers.guides && !rod_hair {
                 if let Some(ropes) = &self.ropes {
                     drawn.segments += ropes.for_each_line(|start, end, shade| {
-                        target.hair_line(camera, start, end, shade);
+                        target.guide_line(camera, start, end, shade);
                     });
                 } else if let Some(solver) = &self.solver {
                     let opacity = if cfg!(target_os = "trueos") {
@@ -451,7 +448,7 @@ mod tests {
     use crate::hair_roots::reference_roots;
 
     #[test]
-    fn rod_hair_draws_only_the_outline_layer_for_all_guides() {
+    fn rod_hair_draws_each_guide_link_once_in_black() {
         let (roots, base) = back_hair_roots(true).unwrap();
         assert_eq!(base, 150);
         assert_eq!(&roots[..base], reference_roots());
@@ -473,24 +470,23 @@ mod tests {
         scene.ropes.as_ref().unwrap().for_each_curve(|_, points| {
             links += points.len() - 1;
         });
-        let edge_segments = 4 * (links - roots.len());
-        let tip_segments = drawn.outline_segments - edge_segments;
-        assert!((3 * roots.len()..=4 * roots.len()).contains(&tip_segments));
+        assert_eq!(drawn.hair_segments, links);
         assert_eq!(drawn.triangles, 0);
         assert_eq!(drawn.segments, 0);
         assert_eq!(scene.guide_count(), roots.len());
-        let outline_rgba = [OUTLINE_SRGB[0], OUTLINE_SRGB[1], OUTLINE_SRGB[2], 255];
-        assert!(pixels.as_chunks::<4>().0.contains(&outline_rgba));
-
-        controls.layers.hair = false;
-        let hidden = scene.draw(controls, &mut pixels);
-        assert_eq!(hidden.outline_segments, 0);
-        assert!(!pixels.as_chunks::<4>().0.contains(&outline_rgba));
+        let black = [0, 0, 0, 255];
+        assert!(pixels.as_chunks::<4>().0.contains(&black));
 
         controls.layers.guides = true;
+        let both = scene.draw(controls, &mut pixels);
+        assert_eq!(both.hair_segments, links);
+        assert_eq!(both.segments, 0);
+
+        controls.layers.hair = false;
         let guides = scene.draw(controls, &mut pixels);
-        assert_eq!(guides.outline_segments, 0);
+        assert_eq!(guides.hair_segments, 0);
         assert_eq!(guides.segments, links);
+        assert!(!pixels.as_chunks::<4>().0.contains(&black));
     }
 
     #[test]
@@ -514,6 +510,31 @@ mod tests {
             assert_eq!((finish.roughness, finish.metallic), (roughness, metallic));
             assert!(matches!(part.material.alpha, Alpha::Mask(0.5)));
         }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn zoom_rebuilds_the_cached_avatar_and_can_return_to_the_close_up() {
+        let mut controls = Controls {
+            yaw: core::f32::consts::PI,
+            ..Controls::default()
+        };
+        controls.layers.hair = false;
+        controls.layers.body_obstacles = false;
+        let mut scene = Scene::new(240, 180, controls).unwrap();
+        let mut pixels = vec![0; 240 * 180 * 4];
+        scene.draw(controls, &mut pixels);
+        let close_up = pixels.clone();
+        let fitted_scale = scene.camera_scale;
+
+        controls.zoom = 0.5;
+        scene.draw(controls, &mut pixels);
+        assert_ne!(pixels, close_up);
+        assert_eq!(scene.camera_scale, fitted_scale);
+
+        controls.zoom = 1.0;
+        scene.draw(controls, &mut pixels);
+        assert_eq!(pixels, close_up);
     }
 
     #[cfg(target_os = "linux")]

@@ -39,12 +39,18 @@ pub(super) fn satin_column(lighting: &Lighting, posed_normal: Vec3) -> f32 {
 }
 
 pub(super) fn step(hair: &mut BackHair, head: Mat4, wind: Vec3, body: &BodyBack) {
-    hair.step(head, wind, |mut point| {
-        point.z = point
-            .z
-            .max(body.depth_at(point.x, point.y) + BODY_CLEARANCE);
-        point
-    });
+    hair.step(head, wind, |point| body_contact(body, point));
+}
+
+pub(super) fn step_with_elapsed(hair: &mut BackHair, head: Mat4, seconds: f32, body: &BodyBack) {
+    hair.step_with_elapsed(head, Vec3::ZERO, seconds, |point| body_contact(body, point));
+}
+
+fn body_contact(body: &BodyBack, mut point: Vec3) -> Vec3 {
+    point.z = point
+        .z
+        .max(body.depth_at(point.x, point.y) + BODY_CLEARANCE);
+    point
 }
 
 pub(super) struct Palette(Vec<u8>);

@@ -27,6 +27,7 @@ use super::{
     pupil::{self, Stage},
     reel::{GROUND_Y, PlacedPose, Reel},
     reel_draw::{ReelDraw, VERTEX_BYTES},
+    reel_hair::{LiveHair, Reset as HairReset},
     report,
     skin_study::{self, Lighting, Material},
     skirt_heart,
@@ -429,14 +430,10 @@ pub(super) struct Preview<'a> {
     pupil: pupil::Transition,
     body_start: usize,
     hair_enabled: bool,
-    restart_hair: bool,
-    hair: BackHair,
-    settled: BackHair,
+    hair: LiveHair,
     drape: Vec<HairCurve>,
-    opening_drape: Vec<HairCurve>,
     hair_mesh: BackHairMesh,
     hair_palette: back_hair::Palette,
-    body: BodyBack,
     previous_pose: Option<usize>,
     feet: FootProbe,
     hands: HandProbe,
@@ -538,16 +535,22 @@ impl<'a> Preview<'a> {
         let (stroke_pairs, stroke_indices) = gesture.stroke_capacity();
         let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
         let initial = motion.sample(0)?;
+        let body_triangles = mesh.material_triangles[1].clone();
+        let body_indices = mesh.indices[body_triangles.start * 3..body_triangles.end * 3]
+            .iter()
+            .map(|&index| index - body_start as u32)
+            .collect::<Vec<_>>();
         let mut body = BodyBack::default();
-        body.update(initial.positions, body_indices(mesh, body_start));
+        body.update(
+            &initial.positions[mesh.material_vertices[1].clone()],
+            &body_indices,
+        );
         let mut hair = BackHair::new(initial.head_from_bind)?;
         let strand_count = hair.guide_count();
         for _ in 0..2 * super::HZ {
             back_hair::step(&mut hair, initial.head_from_bind, Vec3::ZERO, &body);
         }
-        let mut opening_drape = Vec::with_capacity(strand_count);
-        hair.append_pose(&mut opening_drape);
-        let settled = hair.clone();
+        let hair = LiveHair::new(hair, body, body_indices);
         let trim_vertices = mesh.material_triangles[1].len() * 3;
         let vertex_count = geometry_vertices as usize
             + nail_outlines.len() * NAIL_OUTLINE_VERTICES
@@ -661,14 +664,10 @@ impl<'a> Preview<'a> {
             pupil: pupil::Transition::default(),
             body_start,
             hair_enabled: true,
-            restart_hair: false,
             hair,
-            settled,
             drape: Vec::with_capacity(strand_count),
-            opening_drape,
             hair_mesh: BackHairMesh::default(),
             hair_palette: back_hair::Palette::new(),
-            body,
             previous_pose: None,
             feet,
             hands,
@@ -707,8 +706,10 @@ impl<'a> Preview<'a> {
     pub(super) fn set_hair_enabled(&mut self, enabled: bool) {
         if self.hair_enabled != enabled {
             self.hair_enabled = enabled;
-            self.restart_hair = enabled;
             self.previous_pose = None;
+            if enabled {
+                self.hair.reset(HairReset::Head);
+            }
         }
     }
 
@@ -1031,23 +1032,6 @@ impl<'a> Preview<'a> {
         {
             self.transition = None;
         }
-        if self.hair_enabled
-            && !dancing
-            && self.transition.is_none()
-            && let Some(previous) = self.previous_pose
-        {
-            if frame < previous {
-                self.hair = self.settled.clone();
-            } else {
-                // Advance the solver for skipped ticks too, while bounding catch-up work.
-                for skipped in (previous + 1).max(frame.saturating_sub(3))..frame {
-                    let pose = motion.sample(skipped)?;
-                    self.body
-                        .update(pose.positions, body_indices(self.mesh, self.body_start));
-                    back_hair::step(&mut self.hair, pose.head_from_bind, Vec3::ZERO, &self.body);
-                }
-            }
-        }
         let dance_seconds = dance_clue
             .map(|snapshot| now_ns.saturating_sub(snapshot.started_ns) as f64 / SECOND_NS as f64);
         let stage = if let (Some((dance, _)), Some(seconds)) = (&self.lico, dance_seconds) {
@@ -1118,19 +1102,27 @@ impl<'a> Preview<'a> {
             .save(pose.joint_world, pose.world_offset);
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         if self.hair_enabled {
-            let restart = std::mem::take(&mut self.restart_hair);
-            if restart {
-                self.hair = BackHair::new(pose.head_from_bind)?;
-            }
-            if restart
-                || (frame != 0 || dancing || self.transition.is_some())
-                    && self.previous_pose != Some(frame)
-            {
-                self.body
-                    .update(pose.positions, body_indices(self.mesh, self.body_start));
-                back_hair::step(&mut self.hair, pose.head_from_bind, Vec3::ZERO, &self.body);
-            }
+            let hair_started = clock::monotonic_nanos();
+            let loop_blend = if dancing || self.transition.is_some() {
+                0.0
+            } else {
+                if self.previous_pose.is_some_and(|previous| frame < previous) {
+                    self.hair.reset(HairReset::Opening);
+                }
+                let blend_start = frame_count.saturating_sub(super::HZ as usize);
+                let t =
+                    (frame.saturating_sub(blend_start) as f32 / super::HZ as f32).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
+            self.hair.update(
+                elapsed_ns,
+                &pose.positions[self.mesh.material_vertices[1].clone()],
+                pose.head_from_bind,
+                loop_blend,
+                &mut self.drape,
+            )?;
             self.previous_pose = Some(frame);
+            phases.hair_ns = clock::monotonic_nanos() - hair_started;
         }
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
@@ -1464,18 +1456,7 @@ impl<'a> Preview<'a> {
             next_vertex += 1 + segments;
         }
         if self.hair_enabled {
-            self.drape.clear();
-            let drape_blend_start = frame_count.saturating_sub(super::HZ as usize);
-            let t = if dancing || self.transition.is_some() {
-                0.0
-            } else {
-                (frame.saturating_sub(drape_blend_start) as f32 / super::HZ as f32).clamp(0.0, 1.0)
-            };
-            self.hair.append_loop_pose(
-                &self.opening_drape,
-                t * t * (3.0 - 2.0 * t),
-                &mut self.drape,
-            );
+            let hair_started = clock::monotonic_nanos();
             let world_per_pixel = Mat4::from_cols_array(&camera.inverse_view_projection)
                 .transform_vector3(Vec3::Y * (2.0 / viewport.1.max(1) as f32))
                 .length();
@@ -1513,6 +1494,7 @@ impl<'a> Preview<'a> {
                 );
                 next_vertex += 4;
             }
+            phases.hair_ns += clock::monotonic_nanos() - hair_started;
         }
         let mut append = |position: Vec3, uv: [f32; 2]| {
             append_clip_vertex(output, view_projection.transform_point3(position), uv);
@@ -1660,11 +1642,6 @@ fn set_swatch(texture: &mut [u8], stride: usize, slot: usize, [r, g, b, a]: [u8;
             texture[start..start + 4].copy_from_slice(&rgba);
         }
     }
-}
-
-fn body_indices(mesh: &Mesh, body_start: usize) -> &[u32] {
-    let skin = &mesh.indices[..mesh.skin_triangle_count * 3];
-    &skin[skin.partition_point(|&index| (index as usize) < body_start)..]
 }
 
 fn frame_motion(motion: &mut Motion, source: &[usize], hairband: &Hairband) -> Result<Framing> {

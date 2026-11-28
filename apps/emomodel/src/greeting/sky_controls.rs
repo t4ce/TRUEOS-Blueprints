@@ -575,6 +575,7 @@ impl SkyControls {
                     &[
                         ("Pose", budget.pose_ms),
                         ("Skin", budget.skin_ms),
+                        ("Hair", budget.hair_ms),
                         ("Clips", budget.accessory_ms),
                     ],
                 ),

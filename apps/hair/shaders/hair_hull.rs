@@ -9,7 +9,7 @@ const MAX_TIP_MIDPOINT_OFFSET: f32 = 0.003;
 const TIP_THREAD_SPLAY: f32 = 0.12;
 const THREAD_ROOT_FRACTION: f32 = 2.0 / 3.0;
 const HIGH_THREAD_OFFSET: f32 = 3.25;
-pub(crate) const OUTLINE_SRGB: [u8; 3] = [9, 7, 12];
+const OUTLINE_COLOR: [f32; 3] = [9.0, 7.0, 12.0];
 const OUTLINE_STRENGTH: f32 = 0.42;
 const OUTLINE_WIDTH: f32 = 0.045;
 pub(crate) const ROOT_INSET: f32 = 0.006;
@@ -80,8 +80,7 @@ pub(crate) fn lock_texture(stops: &[(f32, [u8; 3]); 5]) -> Texture {
             // Blend a thin ink line into the fill so overlapping strips stay soft.
             let ink = OUTLINE_STRENGTH * (1.0 - smooth_ramp(edge / OUTLINE_WIDTH));
             let [red, green, blue] = std::array::from_fn(|channel| {
-                (color[channel] + (f32::from(OUTLINE_SRGB[channel]) - color[channel]) * ink).round()
-                    as u8
+                (color[channel] + (OUTLINE_COLOR[channel] - color[channel]) * ink).round() as u8
             });
             pixels.push([red, green, blue, 255]);
         }
@@ -225,78 +224,7 @@ impl HairHull {
         if profile.half_width <= 0.0 || profile.half_depth <= 0.0 {
             return;
         }
-        let Some(path) = LockPath::new(points) else {
-            return;
-        };
-        self.tips.push(path.tip(root_normal, profile));
-        let first_section = self.vertices.len() as u32;
-        path.for_each_section(root_normal, profile, |positions, normals| {
-            let section = self.vertices.len() as u32;
-            for (pair, normal) in positions.chunks_exact(2).zip(normals) {
-                for (&position, across) in pair.iter().zip([0.0, 1.0]) {
-                    self.vertices.push(Vertex {
-                        position,
-                        normal,
-                        uv: Vec2::new(across, profile.palette_height(position)),
-                    });
-                }
-            }
-            if section != first_section {
-                for strip in STRIP_OFFSETS {
-                    let next = section + strip;
-                    let previous = next - SECTION_VERTICES;
-                    self.triangles.push([previous, previous + 1, next]);
-                    self.triangles.push([previous + 1, next + 1, next]);
-                }
-            }
-        });
-    }
-}
 
-pub(crate) fn for_each_outline(
-    points: &[Vec3],
-    root_normal: Vec3,
-    profile: LockProfile,
-    mut emit: impl FnMut(Vec3, Vec3),
-) -> usize {
-    let Some(path) = LockPath::new(points) else {
-        return 0;
-    };
-    let mut previous_edges: Option<[Vec3; 4]> = None;
-    let mut segments = 0;
-    path.for_each_section(root_normal, profile, |edges, _| {
-        if let Some(previous) = previous_edges.replace(edges) {
-            for (start, end) in previous.into_iter().zip(edges) {
-                emit(start, end);
-                segments += 1;
-            }
-        }
-    });
-    let tip = path.tip(root_normal, profile);
-    let points = tip.stroke_points();
-    if let Some(edges) = previous_edges {
-        // Bring the strip edges together where the existing tip stroke begins.
-        for start in edges {
-            emit(start, points[0]);
-            segments += 1;
-        }
-    }
-    for pair in points.windows(2) {
-        emit(pair[0], pair[1]);
-        segments += 1;
-    }
-    segments
-}
-
-struct LockPath<'a> {
-    points: &'a [Vec3],
-    total_length: f32,
-    link_count: usize,
-    last_links: [usize; 3],
-}
-
-impl<'a> LockPath<'a> {
-    fn new(points: &'a [Vec3]) -> Option<Self> {
         let mut total_length = 0.0;
         let mut link_count = 0;
         let mut last_links = [0; 3];
@@ -308,25 +236,14 @@ impl<'a> LockPath<'a> {
                 last_links = [last_links[1], last_links[2], index];
             }
         }
-        (link_count > 0).then_some(Self {
-            points,
-            total_length,
-            link_count,
-            last_links,
-        })
-    }
+        if link_count == 0 {
+            return;
+        }
 
-    fn tip(&self, root_normal: Vec3, profile: LockProfile) -> HairTip {
-        let Self {
-            points,
-            link_count,
-            last_links,
-            ..
-        } = *self;
         let tip = points[points.len() - 1];
         if link_count == 1 {
             let start = points[last_links[2]];
-            return HairTip::new(
+            self.tips.push(HairTip::new(
                 None,
                 start,
                 start.lerp(tip, 2.0 / 3.0),
@@ -334,10 +251,11 @@ impl<'a> LockPath<'a> {
                 root_normal,
                 profile,
                 None,
-            );
+            ));
+            return;
         }
         let [previous, stroke_start, split] = last_links;
-        HairTip::new(
+        self.tips.push(HairTip::new(
             (link_count > 2).then(|| points[previous]),
             points[stroke_start],
             points[split],
@@ -346,23 +264,15 @@ impl<'a> LockPath<'a> {
             profile,
             (profile.high_offshoot && link_count > 2)
                 .then(|| high_thread_root(points, last_links, profile.thread_starts_earlier)),
-        )
-    }
-
-    fn for_each_section(
-        &self,
-        root_normal: Vec3,
-        profile: LockProfile,
-        mut emit: impl FnMut([Vec3; 4], [Vec3; 2]),
-    ) {
-        if self.link_count < 3 {
+        ));
+        if link_count == 2 {
             return;
         }
 
-        let stroke_start = self.last_links[1];
+        let first_section = self.vertices.len() as u32;
         let mut frame = None;
         let mut distance = 0.0;
-        for (link, pair) in self.points.windows(2).take(stroke_start + 1).enumerate() {
+        for (link, pair) in points.windows(2).take(stroke_start + 1).enumerate() {
             let [start, end] = [pair[0], pair[1]];
             let chord = end - start;
             let length = chord.length();
@@ -370,28 +280,61 @@ impl<'a> LockPath<'a> {
                 continue;
             }
             let direction = chord / length;
-            let start_tangent = guide_tangent(self.points, link, direction);
+            let start_tangent = guide_tangent(points, link, direction);
             let curve = Frame::transport(frame, root_normal, start_tangent);
             let width_limit = if link == stroke_start {
                 profile.tip_half_width
             } else {
                 f32::INFINITY
             };
-            let progress = distance / self.total_length;
-            let taper = (1.0 - progress).max(0.0);
-            let half_width =
-                (profile.half_width * taper.sqrt() * (1.0 + 0.30 * progress)).min(width_limit);
-            let half_depth =
-                (profile.half_depth * taper * (1.0 - 0.55 * progress)).min(width_limit);
-            let depth_axis = curve.tangent.cross(curve.width_axis);
-            let width = half_width * curve.width_axis;
-            let depth = half_depth * depth_axis;
-            emit(
-                [start - width, start + width, start - depth, start + depth],
-                [-depth_axis, curve.width_axis],
+            self.append_section(
+                first_section,
+                start,
+                curve,
+                profile,
+                distance / total_length,
+                width_limit,
             );
             frame = Some(curve);
             distance += length;
+        }
+    }
+
+    fn append_section(
+        &mut self,
+        first_section: u32,
+        center: Vec3,
+        frame: Frame,
+        profile: LockProfile,
+        progress: f32,
+        width_limit: f32,
+    ) {
+        let taper = (1.0 - progress).max(0.0);
+        let half_width =
+            (profile.half_width * taper.sqrt() * (1.0 + 0.30 * progress)).min(width_limit);
+        let half_depth = (profile.half_depth * taper * (1.0 - 0.55 * progress)).min(width_limit);
+        let depth_axis = frame.tangent.cross(frame.width_axis);
+        let section = self.vertices.len() as u32;
+        for (offset, normal) in [
+            (half_width * frame.width_axis, -depth_axis),
+            (half_depth * depth_axis, frame.width_axis),
+        ] {
+            for (position, across) in [(center - offset, 0.0), (center + offset, 1.0)] {
+                self.vertices.push(Vertex {
+                    position,
+                    normal,
+                    uv: Vec2::new(across, profile.palette_height(position)),
+                });
+            }
+        }
+
+        if section != first_section {
+            for strip in STRIP_OFFSETS {
+                let next = section + strip;
+                let previous = next - SECTION_VERTICES;
+                self.triangles.push([previous, previous + 1, next]);
+                self.triangles.push([previous + 1, next + 1, next]);
+            }
         }
     }
 }
