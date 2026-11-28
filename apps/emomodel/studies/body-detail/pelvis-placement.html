@@ -1,0 +1,326 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pelvis bump placement · EmoModel</title>
+<style>
+  :root { color-scheme: dark; font: 16px/1.5 system-ui, sans-serif; background: #121722; color: #eef3fc; }
+  body { max-width: 970px; margin: 36px auto; padding: 0 20px; }
+  h1 { margin: 0 0 6px; font-size: 1.75rem; }
+  p { margin: 0 0 16px; color: #bac8dd; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) 265px; gap: 20px; }
+  canvas { width: 100%; display: block; background: #181f2b; border-radius: 8px; touch-action: none; }
+  aside { display: grid; align-content: start; gap: 14px; border: 1px solid #37475e; padding: 16px; border-radius: 8px; }
+  fieldset { margin: 0; padding: 0; border: 0; display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  label { display: grid; gap: 3px; }
+  input, button, textarea { box-sizing: border-box; font: inherit; color: inherit; border: 1px solid #485a77; border-radius: 5px; background: #1c2636; }
+  input, textarea { width: 100%; padding: 5px 8px; }
+  textarea { font: .85rem/1.45 ui-monospace, monospace; resize: vertical; }
+  button { cursor: pointer; padding: 6px 10px; }
+  #download { background: #aee9dc; color: #0a2926; font-weight: 650; }
+  :focus-visible { outline: 2px solid #8de6d4; outline-offset: 2px; }
+  small, output { color: #bac8dd; }
+  @media (max-width: 680px) { body { margin-top: 20px; } main { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<h1>Pelvis bump placement</h1>
+<p>Drag the patch or its lower-right handle to fit the body mesh. Coordinates use the 1024 × 1024 atlas, with Y increasing downward.</p>
+<main>
+  <canvas id="mesh" width="720" height="720" aria-label="Body UV wireframe with the crease patch and mesh centerline"></canvas>
+  <aside aria-label="Patch placement">
+    <fieldset aria-label="Patch coordinates in atlas texels">
+      <label>Origin X<input id="x" type="number" step="0.1"></label>
+      <label>Origin Y<input id="y" type="number" step="0.1"></label>
+      <label>Width<input id="w" type="number" step="0.1"></label>
+      <label>Height<input id="h" type="number" step="0.1"></label>
+    </fieldset>
+    <output id="coverage"></output>
+    <small>Mint points are UV vertices inside the patch. The dashed line marks the body center.</small>
+    <label>Placement JSON<textarea id="coordinates" readonly rows="4" spellcheck="false"></textarea></label>
+    <button id="download" type="button">Download placement JSON</button>
+    <label>Load saved placement<input id="import" type="file" accept=".json,application/json"></label>
+    <button id="reset" type="button">Reset placement</button>
+    <output id="message" role="status" hidden></output>
+  </aside>
+</main>
+<script id="mesh-data" type="application/json">{
+  "uv":[
+    [276.9332,787.438],[276.9901,793.3713],[267.3053,794.7039],[285.075,791.3821],[285.1924,782.7417],[292.8927,784.5742],[292.6595,790.196],[304.6388,789.7878],[304.7166,782.7312],[293.1159,779.1058],
+    [278.1844,778.8898],[285.7191,774.1992],[304.7507,776.6461],[269.2756,787.1104],[267.3053,794.7039],[207.6652,761.8827],[304.6502,771.9861],[293.2434,770.8591],[207.8069,756.6705],[218.2932,760.402],
+    [218.4657,754.1945],[304.4764,767.16],[208.1776,751.2059],[208.4218,747.4713],[218.857,747.8266],[304.3348,761.8827],[293.7373,765.6349],[286.131,769.2505],[226.1518,749.6588],[293.7068,760.402],
+    [279.804,772.708],[283.6882,764.2103],[271.5573,779.0356],[273.8554,770.158],[304.1931,756.6705],[303.8224,751.2059],[303.5782,747.4713],[293.5343,754.1945],[284.6662,756.9596],[277.007,759.7048],
+    [293.143,747.8266],[285.8482,749.6588],[279.0245,751.6437],[271.747,754.4755],[273.5597,746.3741],[270.0247,762.0938],[264.7213,788.3741],[263.1338,795.8148],[268.1057,773.5486],[263.2333,807.1288],
+    [266.4585,781.2864],[260.3777,807.6744],[260.4103,788.6673],[259.279,796.0455],[260.2848,820.3631],[258.0271,820.5403],[258.1721,807.8562],[258.7841,828.8761],[257.4651,829.1736],[257.9734,832.3826],
+    [262.1771,774.8167],[263.1048,764.6652],[256.0,833.9313],[261.0234,782.0117],[263.5213,757.1682],[264.416,749.786],[256.0,788.7628],[256.0,796.2075],[256.0,782.6694],[256.0,808.1761],
+    [256.0,775.9601],[256.0,820.4688],[256.0,765.2979],[256.0,829.2311],[254.5349,829.1736],[254.0266,832.3826],[253.2159,828.8761],[253.9729,820.5403],[251.7152,820.3631],[253.8278,807.8562],
+    [251.6223,807.6744],[248.7667,807.1288],[252.7211,796.0455],[248.8662,795.8148],[244.6947,794.7039],[251.5897,788.6673],[247.2786,788.3741],[243.8943,773.5486],[245.5415,781.2864],[240.4427,779.0356],
+    [250.9766,782.0117],[242.7244,787.1104],[235.0668,787.438],[233.8156,778.8898],[256.0,757.4957],[248.8952,764.6652],[249.8229,774.8167],[256.0,750.1931],[248.4787,757.1682],[241.9753,762.0938],
+    [247.584,749.786],[238.1446,770.158],[240.253,754.4755],[232.196,772.708],[232.9755,751.6437],[234.993,759.7048],[227.3338,756.9596],[226.2809,774.1992],[228.3118,764.2103],[225.869,769.2505],
+    [238.4403,746.3741],[226.8076,782.7417],[218.7566,770.8591],[218.8841,779.1058],[218.2627,765.6349],[207.5236,767.16],[226.925,791.3821],[207.3498,771.9861],[235.0098,793.3713],[244.6947,794.7039],
+    [207.2834,782.7312],[207.2493,776.6461],[219.1073,784.5742],[219.3405,790.196],[207.3612,789.7878],[257.0861,802.0319],[301.2696,832.6079],[289.3041,835.4221],[279.8944,833.3076],[296.1901,825.2],
+    [296.1285,819.9286],[294.8294,834.4932],[296.6474,830.2456],[292.2692,827.9946],[292.6073,823.2212],[293.2547,817.5729],[289.3064,826.5792],[289.5726,821.2144],[290.7182,815.6221],[285.7646,819.3505],
+    [286.5255,824.4584],[282.7924,821.588],[210.7304,832.6079],[273.7459,828.3981],[267.9153,839.6534],[264.1546,835.6178],[222.6959,835.4221],[232.1056,833.3076],[215.8099,825.2],[215.8715,819.9286],
+    [217.1706,834.4932],[215.3526,830.2456],[219.7308,827.9946],[219.3927,823.2212],[218.7453,817.5729],[222.6936,826.5792],[222.4274,821.2144],[221.2818,815.6221],[226.2354,819.3505],[225.4745,824.4584],
+    [229.2076,821.588],[238.2541,828.3981],[244.0847,839.6534],[247.8454,835.6178]
+  ],
+  "triangles":[
+    [2,1,0],[0,1,3],[0,3,4],[3,5,4],[6,5,3],[5,6,7],[7,8,5],[9,4,5],[9,5,8],[0,4,10],
+    [9,11,4],[10,4,11],[8,12,9],[10,13,0],[14,0,13],[12,16,9],[9,16,17],[19,18,15],[20,18,19],[21,17,16],
+    [22,18,20],[22,20,23],[20,24,23],[11,9,17],[21,25,26],[17,26,27],[27,11,17],[26,17,21],[28,24,20],[25,29,26],
+    [26,29,27],[11,27,30],[30,10,11],[31,27,29],[27,31,30],[32,10,30],[13,10,32],[33,30,31],[30,33,32],[29,25,34],
+    [35,36,37],[29,37,38],[38,31,29],[31,38,39],[39,33,31],[37,36,40],[41,38,37],[37,40,41],[39,38,42],[38,41,42],
+    [39,42,43],[43,42,44],[37,29,34],[43,45,39],[34,35,37],[33,39,45],[14,13,46],[46,47,14],[45,48,33],[49,14,47],
+    [32,33,48],[50,32,48],[47,51,49],[13,32,50],[50,46,13],[53,47,52],[49,51,54],[56,55,51],[55,54,51],[56,51,53],
+    [57,54,55],[55,58,57],[57,58,59],[61,60,48],[59,58,62],[50,48,60],[48,45,61],[63,46,50],[64,61,45],[60,63,50],
+    [45,43,64],[46,52,47],[64,43,65],[65,43,44],[53,52,66],[66,67,53],[68,66,52],[52,63,68],[55,56,69],[70,68,63],
+    [63,60,70],[69,71,55],[58,55,71],[72,70,60],[60,61,72],[71,73,58],[73,62,58],[73,74,62],[74,73,71],[75,62,74],
+    [76,75,74],[71,77,74],[76,74,77],[77,71,69],[76,77,78],[77,69,79],[79,69,67],[77,80,78],[79,80,77],[81,78,80],
+    [79,67,82],[80,79,82],[82,67,66],[81,80,83],[82,83,80],[81,83,84],[66,85,82],[83,82,85],[52,46,63],[85,66,68],
+    [84,83,86],[47,53,51],[85,86,83],[89,88,87],[85,68,90],[86,85,90],[93,92,91],[90,68,70],[84,86,91],[91,89,93],
+    [84,91,92],[95,72,94],[70,96,90],[94,72,61],[96,70,72],[61,64,94],[90,88,86],[97,94,64],[88,91,86],[88,90,96],
+    [64,65,97],[98,95,94],[95,96,72],[96,87,88],[98,94,97],[87,96,95],[95,99,87],[91,88,89],[99,95,98],[97,100,98],
+    [87,101,89],[87,99,101],[98,102,99],[102,98,100],[103,89,101],[106,105,104],[89,103,93],[101,99,105],[102,105,99],[93,103,107],
+    [101,108,103],[109,103,108],[109,107,103],[105,108,101],[106,19,108],[108,19,109],[100,110,102],[93,107,111],[92,93,111],[104,28,106],
+    [105,102,104],[20,19,106],[104,102,110],[106,108,105],[20,106,28],[112,107,109],[113,111,107],[107,112,113],[15,114,19],[115,112,114],
+    [114,109,19],[114,112,109],[15,115,114],[92,111,116],[113,112,117],[92,116,118],[115,117,112],[119,92,118],[113,121,120],[116,111,122],
+    [121,113,117],[113,122,111],[123,116,122],[124,123,122],[120,124,122],[120,122,113],[132,131,126],[131,132,133],[133,127,131],[133,132,129],
+    [130,134,129],[129,134,133],[135,134,130],[133,136,127],[136,133,134],[128,127,136],[135,137,134],[134,137,136],[135,138,137],[137,138,139],
+    [137,140,136],[140,137,139],[128,136,140],[139,141,140],[128,140,141],[141,143,128],[143,144,128],[145,144,143],[150,151,142],[150,152,151],
+    [146,152,150],[151,152,148],[148,153,149],[153,148,152],[154,149,153],[155,152,146],[152,155,153],[146,147,155],[153,156,154],[156,153,155],
+    [157,154,156],[156,158,157],[155,159,156],[158,156,159],[147,159,155],[159,160,158],[160,159,147],[160,147,161],[161,147,162],[163,161,162],
+    [56,53,125],[53,67,125],[67,69,125],[69,56,125]
+  ]
+}</script>
+<script>
+  const { uv, triangles } = JSON.parse(document.querySelector("#mesh-data").textContent);
+  const initial = { x: 248, y: 780, w: 16, h: 26 };
+  const bounds = { x: 216, y: 752, size: 80 };
+  const canvas = document.querySelector("#mesh");
+  const ctx = canvas.getContext("2d");
+  const fields = Object.fromEntries(Object.keys(initial).map(name => [name, document.getElementById(name)]));
+  const coordinates = document.querySelector("#coordinates");
+  const coverage = document.querySelector("#coverage");
+  const message = document.querySelector("#message");
+  const margin = 39;
+  const scale = (canvas.width - 2 * margin) / bounds.size;
+  const px = x => margin + (x - bounds.x) * scale;
+  const py = y => margin + (y - bounds.y) * scale;
+  const round = n => Math.round(10 * n) / 10;
+  const clamp = (n, low, high) => Math.min(high, Math.max(low, n));
+  const vertices = [...new Map(uv.map(point => [point.join(","), point])).values()];
+  let patch;
+  let drag;
+  let preview;
+
+  function place({ x, y, w, h }) {
+    const width = round(clamp(w, 1, bounds.size));
+    const height = round(clamp(h, 1, bounds.size));
+    patch = {
+      x: round(clamp(x, bounds.x, bounds.x + bounds.size - width)),
+      y: round(clamp(y, bounds.y, bounds.y + bounds.size - height)),
+      w: width,
+      h: height,
+    };
+    for (const [name, field] of Object.entries(fields)) {
+      field.value = patch[name];
+    }
+    coordinates.value = `{\n  "origin": [${patch.x}, ${patch.y}],\n  "span": [${patch.w}, ${patch.h}]\n}`;
+    draw();
+  }
+
+  function includes([x, y]) {
+    return x > patch.x && x < patch.x + patch.w && y > patch.y && y < patch.y + patch.h;
+  }
+
+  function draw() {
+    ctx.clearRect(0, 0, canvas.width, canvas.height);
+    ctx.font = "14px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#b7c5da";
+    ctx.beginPath();
+    for (let i = 0; i <= bounds.size; i += 8) {
+      const x = px(bounds.x + i);
+      const y = py(bounds.y + i);
+      ctx.moveTo(x, margin);
+      ctx.lineTo(x, canvas.height - margin);
+      ctx.moveTo(margin, y);
+      ctx.lineTo(canvas.width - margin, y);
+      if (i % 16 === 0 || i === 40) {
+        ctx.fillText(bounds.x + i, x, margin - 19);
+        ctx.fillText(bounds.y + i, margin / 2, y);
+      }
+    }
+    ctx.strokeStyle = "#35425a";
+    ctx.stroke();
+
+    const left = px(patch.x);
+    const top = py(patch.y);
+    const width = patch.w * scale;
+    const height = patch.h * scale;
+    ctx.save();
+    ctx.beginPath();
+    ctx.rect(margin, margin, bounds.size * scale, bounds.size * scale);
+    ctx.clip();
+    ctx.fillStyle = "#3e6e6c";
+    ctx.fillRect(left, top, width, height);
+    if (preview) {
+      ctx.drawImage(preview, left, top, width, height);
+    }
+
+    ctx.beginPath();
+    for (const [a, b, c] of triangles) {
+      ctx.moveTo(px(uv[a][0]), py(uv[a][1]));
+      ctx.lineTo(px(uv[b][0]), py(uv[b][1]));
+      ctx.lineTo(px(uv[c][0]), py(uv[c][1]));
+      ctx.closePath();
+    }
+    ctx.strokeStyle = "#889dbd9e";
+    ctx.stroke();
+
+    ctx.beginPath();
+    ctx.setLineDash([5, 6]);
+    ctx.moveTo(px(256), margin);
+    ctx.lineTo(px(256), canvas.height - margin);
+    ctx.strokeStyle = "#ffc687";
+    ctx.stroke();
+    ctx.setLineDash([]);
+
+    let hits = 0;
+    for (const point of vertices) {
+      if (includes(point)) {
+        hits++;
+        ctx.beginPath();
+        ctx.arc(px(point[0]), py(point[1]), 3.5, 0, 2 * Math.PI);
+        ctx.fillStyle = "#aee9dc";
+        ctx.fill();
+      }
+    }
+    ctx.restore();
+
+    ctx.strokeStyle = "#8de6d4";
+    ctx.lineWidth = 2;
+    ctx.strokeRect(left, top, width, height);
+    ctx.lineWidth = 1;
+    ctx.fillStyle = "#aee9dc";
+    ctx.fillRect(left + width - 6, top + height - 6, 12, 12);
+    coverage.value = hits === 1 ? "1 UV point inside patch" : `${hits} UV points inside patch`;
+  }
+
+  function point(event) {
+    const rect = canvas.getBoundingClientRect();
+    return [
+      bounds.x + ((event.clientX - rect.left) * canvas.width / rect.width - margin) / scale,
+      bounds.y + ((event.clientY - rect.top) * canvas.height / rect.height - margin) / scale,
+    ];
+  }
+
+  function target(point) {
+    const [x, y] = point;
+    const handle = 11 * canvas.width / canvas.clientWidth / scale;
+    if (Math.abs(x - patch.x - patch.w) < handle && Math.abs(y - patch.y - patch.h) < handle) {
+      return "resize";
+    }
+    return includes(point) ? "move" : "";
+  }
+
+  canvas.addEventListener("pointerdown", event => {
+    if (drag || event.button !== 0) return;
+    const start = point(event);
+    const action = target(start);
+    if (!action) return;
+    drag = { start, action, original: patch, id: event.pointerId };
+    canvas.setPointerCapture(event.pointerId);
+  });
+
+  canvas.addEventListener("pointermove", event => {
+    const current = point(event);
+    if (!drag) {
+      canvas.style.cursor = { resize: "nwse-resize", move: "grab", "": "default" }[target(current)];
+      return;
+    }
+    if (drag.id !== event.pointerId) return;
+    const [dx, dy] = current.map((value, axis) => value - drag.start[axis]);
+    const { x, y, w, h } = drag.original;
+    if (drag.action === "resize") {
+      canvas.style.cursor = "nwse-resize";
+      place({ x, y, w: clamp(w + dx, 1, bounds.x + bounds.size - x),
+                    h: clamp(h + dy, 1, bounds.y + bounds.size - y) });
+    } else {
+      canvas.style.cursor = "grabbing";
+      place({ x: x + dx, y: y + dy, w, h });
+    }
+  });
+  for (const eventName of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    canvas.addEventListener(eventName, event => {
+      if (drag?.id === event.pointerId) {
+        drag = null;
+        canvas.style.cursor = "";
+      }
+    });
+  }
+
+  for (const [name, field] of Object.entries(fields)) {
+    field.addEventListener("change", () => {
+      const value = field.valueAsNumber;
+      place(Number.isFinite(value) ? { ...patch, [name]: value } : patch);
+    });
+  }
+  document.querySelector("#reset").addEventListener("click", () => {
+    message.hidden = true;
+    place(initial);
+  });
+  document.querySelector("#download").addEventListener("click", () => {
+    const url = URL.createObjectURL(new Blob([coordinates.value + "\n"], { type: "application/json" }));
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = "pelvis-crease-placement.json";
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  });
+  document.querySelector("#import").addEventListener("change", async event => {
+    const field = event.target;
+    if (!field.files.length) return;
+    try {
+      const { origin, span } = JSON.parse(await field.files[0].text());
+      if (!Array.isArray(origin) || origin.length !== 2 || !Array.isArray(span) || span.length !== 2
+          || ![...origin, ...span].every(Number.isFinite)) {
+        throw new Error("Invalid placement");
+      }
+      const [x, y] = origin;
+      const [w, h] = span;
+      if (x < bounds.x || y < bounds.y || w < 1 || h < 1
+          || x + w > bounds.x + bounds.size || y + h > bounds.y + bounds.size) {
+        throw new Error("Outside shown UV crop");
+      }
+      place({ x, y, w, h });
+      message.value = "Placement loaded.";
+    } catch {
+      message.value = "Could not load a placement inside this UV crop.";
+    }
+    message.hidden = false;
+    field.value = "";
+  });
+
+  const heightMap = new Image();
+  heightMap.addEventListener("load", () => {
+    preview = document.createElement("canvas");
+    preview.width = heightMap.width;
+    preview.height = heightMap.height;
+    const mask = preview.getContext("2d");
+    mask.drawImage(heightMap, 0, 0);
+    const image = mask.getImageData(0, 0, preview.width, preview.height);
+    for (let i = 0; i < image.data.length; i += 4) {
+      image.data[i + 3] = clamp((128 - image.data[i]) * 4, 0, 255);
+      image.data.fill(11, i, i + 3);
+    }
+    mask.putImageData(image, 0, 0);
+    draw();
+  });
+  heightMap.src = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAACAAAAAgCAAAAABWESUoAAABOUlEQVR42n2TS3aEMBADS2pz75x7wK0sIDN85oWFF1hPdklt/fD/NwAC+fzSezkE3d1NJwRZtoV2lWCQfm3r1uvsoKplWRab6HAbQK/ruq2vtalliYZKApTdAVwdMrcOhWpUne4xkGtgMbet5wy2daOQTbdNeuvcMH1gClcpia4Gh0Nwjbm0qqrqLpBLM0mSbYyl/BSoQaSnXPYzaiEno2dFInl2AUiusUSCvxQ/goAcpUdjnYr6OFhN2+WQb3WDvO+k70l5bzWQQJK+SfyeEWkfg3w9wpEkl6zkQfGxK5Tui+KdmyTbUpIL5yFId+Qqk+SS5R5UupMgu5mzz3UNdrgEOS6SK+Z+ySAQIskNdG/TEBERmq91Hy6pgDhzjvd8B+ThyXVkxgk4kjNiS9+TFMrl4T6ivu0B8AuZ8qxZf/Uh5AAAAABJRU5ErkJggg==";
+  place(initial);
+</script>
+</body>
+</html>

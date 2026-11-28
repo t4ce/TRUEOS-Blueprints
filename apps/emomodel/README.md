@@ -259,15 +259,16 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 30,931 triangles in three meshes and seven material sections.
+The GLB contains 30,921 triangles in three meshes and seven material sections.
 The cleaned face, body, and short-hair topology uses the canonical vertex slots
 and skin weights for the installed motion clips. The renderer compacts the
 vertices referenced by each draw. The 54 humanoid node mappings are in
 `extras.humanoidBones`. The GLB uses plain materials and contains
 zero textures, facial morph targets, or animation clips. The source VRM
 contains a joint hierarchy and bind data for posing but no glTF animation
-tracks. The body and face skin sections total 13,374 triangles and can be
-selected for a body-only preview.
+tracks. The body and face sections total 13,364 triangles and can be selected
+for a body-only preview. The right little fingernail uses an opaque white
+swatch and follows the fingertip joint.
 
 The source is [AvatarSample_B by VRoid Project](https://hub.vroid.com/en/characters/7939147878897061040/models/2292219474373673889).
 The extracted asset is distributed under the [VRoid sample terms](https://vroid.pixiv.help/hc/en-us/articles/4402394424089-VRoidPreset-A-Z).

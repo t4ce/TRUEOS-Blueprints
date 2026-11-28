@@ -15,9 +15,19 @@ const FRAME_FILL: f32 = 0.86;
 #[cfg(any(target_os = "trueos", test))]
 const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-skin.bin");
 #[cfg(any(target_os = "trueos", test))]
-const BACK_HAIR_SKIN_BODY_TRIANGLES: usize = 9_934;
+const AUTHORED_BODY_TRIANGLES: usize = 9_924;
 #[cfg(any(target_os = "trueos", test))]
-const _: () = assert!(BACK_HAIR_SKIN.len() == BACK_HAIR_SKIN_BODY_TRIANGLES.div_ceil(8));
+const WHITE_NAIL_TRIANGLES: usize = 12;
+#[cfg(any(target_os = "trueos", test))]
+const _: () = assert!(BACK_HAIR_SKIN.len() == AUTHORED_BODY_TRIANGLES.div_ceil(8));
+
+#[cfg(any(target_os = "trueos", test))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CompactMaterial {
+    Base,
+    Satin,
+    WhiteNail,
+}
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
     // These source triangles match the separated Blender clips and hairband by position.
@@ -36,7 +46,7 @@ pub(super) struct Mesh {
     #[cfg(target_os = "trueos")]
     pub skin_triangle_count: usize,
     #[cfg(any(target_os = "trueos", test))]
-    back_hair_skin_start: Option<usize>,
+    authored_body_start: Option<usize>,
     pub indices: Vec<u32>,
     double_sided: Vec<bool>,
     pub triangle_count: usize,
@@ -50,27 +60,51 @@ impl Mesh {
 
     #[cfg(any(target_os = "trueos", test))]
     pub(super) fn is_back_hair_skin_triangle(&self, index: usize) -> bool {
-        self.back_hair_skin_start
+        self.authored_body_start
             .and_then(|start| index.checked_sub(start))
-            .filter(|&index| index < BACK_HAIR_SKIN_BODY_TRIANGLES)
+            .filter(|&index| index < AUTHORED_BODY_TRIANGLES)
             .is_some_and(|index| BACK_HAIR_SKIN[index / 8] & (1 << (index % 8)) != 0)
     }
 
     #[cfg(any(target_os = "trueos", test))]
-    pub(super) fn compact_vertices(&self, include_satin: bool) -> (Vec<usize>, Vec<u32>, usize) {
+    pub(super) fn white_nail_triangles(&self) -> Range<usize> {
+        self.authored_body_start.map_or(0..0, |start| {
+            // The separated Fingernail1/12 polygon is triangulated at the end
+            // of the body primitive to keep the canonical skin vertex slots.
+            let end = start + AUTHORED_BODY_TRIANGLES;
+            end - WHITE_NAIL_TRIANGLES..end
+        })
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub(super) fn uses_authored_body_material(&self, index: usize) -> bool {
+        self.is_back_hair_skin_triangle(index) || self.white_nail_triangles().contains(&index)
+    }
+
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn compact_vertices(
+        &self,
+        include_satin: bool,
+    ) -> (Vec<usize>, Vec<u32>, [usize; 2]) {
         let mut mapping = vec![u32::MAX; self.vertex_count()];
         let mut sources = Vec::new();
         let mut indices = vec![0; self.indices.len()];
-        let mut satin_start = 0;
-        for satin in [false, true] {
-            if satin {
-                satin_start = sources.len();
-                if !include_satin {
-                    break;
-                }
+        let mut starts = [0; 2];
+        let nail_triangles = self.white_nail_triangles();
+        let groups = [
+            CompactMaterial::Base,
+            CompactMaterial::Satin,
+            CompactMaterial::WhiteNail,
+        ];
+        for (group, material) in groups.into_iter().enumerate() {
+            if group > 0 {
+                starts[group - 1] = sources.len();
                 // The material edge can share a position and normal with skin.
                 // Give those vertices one UV for each material.
                 mapping.fill(u32::MAX);
+            }
+            if material == CompactMaterial::Satin && !include_satin {
+                continue;
             }
             for (triangle, (source, destination)) in self
                 .indices
@@ -80,7 +114,14 @@ impl Mesh {
                 .zip(indices.as_chunks_mut::<3>().0)
                 .enumerate()
             {
-                if (include_satin && self.is_back_hair_skin_triangle(triangle)) != satin {
+                let triangle_material = if nail_triangles.contains(&triangle) {
+                    CompactMaterial::WhiteNail
+                } else if include_satin && self.is_back_hair_skin_triangle(triangle) {
+                    CompactMaterial::Satin
+                } else {
+                    CompactMaterial::Base
+                };
+                if triangle_material != material {
                     continue;
                 }
                 *destination = source.map(|index| {
@@ -94,7 +135,7 @@ impl Mesh {
                 });
             }
         }
-        (sources, indices, satin_start)
+        (sources, indices, starts)
     }
 
     pub fn projected_vertices(
@@ -185,7 +226,7 @@ pub(super) fn prepare_materials(
     let mut indices = Vec::new();
     let mut double_sided = Vec::new();
     #[cfg(any(target_os = "trueos", test))]
-    let mut back_hair_skin_start = None;
+    let mut authored_body_start = None;
     let mut skin_index_count = 0;
     let mut hair_triangle_count = 0;
     let back = camera_back(BASE_YAW);
@@ -251,10 +292,10 @@ pub(super) fn prepare_materials(
         #[cfg(any(target_os = "trueos", test))]
         if name == BODY_MATERIAL && glb == crate::HUMANOID_GLB {
             ensure!(
-                index_count / 3 == BACK_HAIR_SKIN_BODY_TRIANGLES,
-                "BackHairSkin mask needs the original body triangle order"
+                index_count / 3 == AUTHORED_BODY_TRIANGLES,
+                "authored body materials need the canonical body triangle order"
             );
-            back_hair_skin_start = Some(start / 3);
+            authored_body_start = Some(start / 3);
         }
         if name == HAIR_MATERIAL {
             hair_triangle_count = index_count / 3;
@@ -308,7 +349,7 @@ pub(super) fn prepare_materials(
         #[cfg(target_os = "trueos")]
         skin_triangle_count: skin_index_count / 3,
         #[cfg(any(target_os = "trueos", test))]
-        back_hair_skin_start,
+        authored_body_start,
         triangle_count,
         hair_triangle_count,
     })
@@ -319,13 +360,25 @@ mod tests {
     use super::*;
 
     #[test]
-    fn back_hair_skin_uses_only_authored_body_faces_and_splits_material_edges() {
+    fn compact_body_materials_use_only_their_authored_faces_and_split_shared_edges() {
         let mesh =
             prepare_materials(crate::HUMANOID_GLB, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
-        let (ordinary_sources, _, _) = mesh.compact_vertices(false);
-        let (sources, indices, satin_start) = mesh.compact_vertices(true);
+        let (ordinary_sources, ordinary_indices, [ordinary_satin, ordinary_nail]) =
+            mesh.compact_vertices(false);
+        let (sources, indices, [satin_start, nail_start]) = mesh.compact_vertices(true);
         assert_eq!(sources.len() - ordinary_sources.len(), 32);
-        assert_eq!(sources.len() - satin_start, 502);
+        assert_eq!(nail_start - satin_start, 502);
+        assert_eq!(sources.len() - nail_start, 14);
+        assert_eq!(mesh.white_nail_triangles(), 13_352..13_364);
+        assert_eq!(ordinary_satin, ordinary_nail);
+        let nails = mesh.white_nail_triangles();
+        for triangle in ordinary_indices.as_chunks::<3>().0[nails.clone()].iter() {
+            assert!(
+                triangle
+                    .iter()
+                    .all(|&index| index as usize >= ordinary_nail)
+            );
+        }
 
         let mut satin_triangles = 0;
         for (triangle, (original, compact)) in mesh
@@ -338,18 +391,17 @@ mod tests {
         {
             let satin = mesh.is_back_hair_skin_triangle(triangle);
             if satin {
-                assert!((3_440..13_374).contains(&triangle));
+                assert!((3_440..nails.start).contains(&triangle));
                 satin_triangles += 1;
             }
             assert_eq!(
                 compact.map(|index| sources[index as usize] as u32),
                 *original
             );
-            assert!(
-                compact
-                    .iter()
-                    .all(|&index| (index as usize >= satin_start) == satin)
-            );
+            assert!(compact.iter().all(|&index| {
+                (satin_start..nail_start).contains(&(index as usize)) == satin
+                    && (index as usize >= nail_start) == nails.contains(&triangle)
+            }));
         }
         assert_eq!(satin_triangles, 908);
     }
@@ -394,7 +446,7 @@ mod tests {
         }
         let source_triangles = source_indices.as_chunks::<3>().0;
         let (face, body_and_hair) = source_triangles.split_at(3_440);
-        let (body, hair) = body_and_hair.split_at(BACK_HAIR_SKIN_BODY_TRIANGLES);
+        let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
         assert_eq!(hair.len(), 10_633);
         let mesh = prepare(glb, 640, 560).unwrap();
         assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 8_522);

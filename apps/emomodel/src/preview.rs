@@ -140,17 +140,35 @@ impl Renderer {
             )
             .map_err(gpu_error)?;
         write_geometry(device, index_buffer, &indices)?;
+        let nail = mesh.white_nail_triangles();
+        ensure!(
+            nail.start <= nail.end && nail.end <= mesh.indices.len() / 3,
+            "invalid fingernail triangle range"
+        );
+        let nail_start = u32::try_from(nail.start * 3)?;
+        let nail_end = u32::try_from(nail.end * 3)?;
+        let base_rgba = [30, 34, 39, 255];
         let mut batch = IndexedDrawBatchV2 {
             clear_rgba8_srgb: 0,
-            draw_count: 1,
             ..Default::default()
         };
-        batch.draws[0] = IndexedBatchDrawV2 {
-            index_count,
-            rgba8_srgb: u32::from_le_bytes([30, 34, 39, 255]),
-            topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-            ..Default::default()
-        };
+        for (range, rgba) in [
+            (0..nail_start, base_rgba),
+            (nail_start..nail_end, [255; 4]),
+            (nail_end..index_count, base_rgba),
+        ] {
+            if range.is_empty() {
+                continue;
+            }
+            batch.draws[batch.draw_count as usize] = IndexedBatchDrawV2 {
+                first_index: range.start,
+                index_count: range.end - range.start,
+                rgba8_srgb: u32::from_le_bytes(rgba),
+                topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                ..Default::default()
+            };
+            batch.draw_count += 1;
+        }
         Ok(Self {
             device,
             queue,

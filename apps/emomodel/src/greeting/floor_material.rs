@@ -1,9 +1,11 @@
 pub(super) const CLEAR_RGBA: u32 = 0;
 pub(super) const SWATCH_ROWS: usize = 4;
-const SWATCHES: [[u8; 3]; 3] = [
+pub(super) const WHITE_NAIL_SLOT: usize = 3;
+const SWATCHES: [[u8; 3]; WHITE_NAIL_SLOT + 1] = [
     [0x2a, 0x20, 0x3d], // Hair
     [0xd0, 0xc8, 0xbe], // Mouth
     [0, 0, 0],          // Pupil
+    [255, 255, 255],    // Fingernail
 ];
 pub(super) struct Palette {
     size: [usize; 2],

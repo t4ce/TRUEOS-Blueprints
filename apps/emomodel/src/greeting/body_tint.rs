@@ -307,7 +307,7 @@ impl TintTile {
             .enumerate()
             .filter_map(|(offset, indices)| {
                 let index = material_triangles.start + offset;
-                if mesh.is_back_hair_skin_triangle(index) {
+                if mesh.uses_authored_body_material(index) {
                     return None;
                 }
                 let sources = indices.map(|index| index as usize);

@@ -10,6 +10,9 @@ pub(super) const SAMPLE_HZ: u32 = 45;
 const HAIR_VERTICES: usize = 8_522;
 const LEGACY_HAIR_VERTICES: usize = 9_263;
 const RETIRED_HAIR_VERTICES: [Range<usize>; 2] = [1310..1502, 3451..4000];
+const INNER_LEG_VERTEX: usize = 3039;
+const LEGACY_LEG_JOINTS: [u16; 4] = [7, 8, 4, 0];
+const LEGACY_LEG_WEIGHTS: [u32; 4] = [0x3f52_0aa3, 0x3e0e_311c, 0x3d26_915b, 0];
 
 pub(super) struct Animation {
     duration: f32,
@@ -126,6 +129,9 @@ impl Animation {
         let mut animation = Self::load_rig(&avatar, materials)?;
         let mut clip_rig = Self::load_rig(&asset, materials)?;
         animation.trim_legacy_clip_hair(&mut clip_rig, materials);
+        if avatar_glb == crate::HUMANOID_GLB {
+            animation.adapt_legacy_inner_leg(&mut clip_rig, materials);
+        }
         // Retargeted files can carry older positions and normals for the same skin.
         ensure!(
             animation.matches_rig(&clip_rig, |a, b| a.joints == b.joints
@@ -492,6 +498,26 @@ impl Animation {
         // order. Compare the surviving vertices against the embedded rig.
         for range in RETIRED_HAIR_VERTICES.into_iter().rev() {
             drop(old_hair.drain(range));
+        }
+    }
+
+    fn adapt_legacy_inner_leg(&self, clip: &mut Self, materials: &[&str]) {
+        let Some(body) = materials
+            .iter()
+            .position(|&name| name == crate::mesh::BODY_MATERIAL)
+        else {
+            return;
+        };
+        // The edited inner leg uses a retired slot with interpolated weights.
+        // Installed motion files can carry the exact old record for that slot.
+        if let (Some(canonical), Some(legacy)) = (
+            self.sections[body].vertices.get(INNER_LEG_VERTEX),
+            clip.sections[body].vertices.get_mut(INNER_LEG_VERTEX),
+        ) && legacy.joints == LEGACY_LEG_JOINTS
+            && legacy.weights.map(f32::to_bits) == LEGACY_LEG_WEIGHTS
+        {
+            legacy.joints = canonical.joints;
+            legacy.weights = canonical.weights;
         }
     }
 
@@ -917,6 +943,22 @@ mod tests {
         let old_x = offset(primitive.get(&Semantic::Positions).unwrap());
         let x = f32::from_le_bytes(bin[old_x..old_x + 4].try_into().unwrap());
         bin[old_x..old_x + 4].copy_from_slice(&(x + 0.005).to_le_bytes());
+        let joints = offset(primitive.get(&Semantic::Joints(0)).unwrap())
+            + INNER_LEG_VERTEX * size_of::<[u16; 4]>();
+        let weights = offset(primitive.get(&Semantic::Weights(0)).unwrap())
+            + INNER_LEG_VERTEX * size_of::<[f32; 4]>();
+        for (bytes, value) in bin[joints..][..8]
+            .chunks_exact_mut(2)
+            .zip(LEGACY_LEG_JOINTS)
+        {
+            bytes.copy_from_slice(&value.to_le_bytes());
+        }
+        for (bytes, bits) in bin[weights..][..16]
+            .chunks_exact_mut(4)
+            .zip(LEGACY_LEG_WEIGHTS)
+        {
+            bytes.copy_from_slice(&bits.to_le_bytes());
+        }
 
         let view = document["bufferViews"].as_array().unwrap().len();
         let times = document["accessors"].as_array().unwrap().len();
@@ -948,6 +990,10 @@ mod tests {
         assert!(greeting.compatible_rig(&canonical));
         greeting.apply(1.0);
         assert_eq!(greeting.local[hips].translation, hip_end);
+
+        clip.bin.as_mut().unwrap().to_mut()[joints] ^= 1;
+        assert!(Animation::prepare(&clip.to_vec().unwrap(), avatar_bytes, &materials).is_err());
+        clip.bin.as_mut().unwrap().to_mut()[joints] ^= 1;
 
         let wrong_bind = offset(body.skin().unwrap().inverse_bind_matrices().unwrap()) + 12 * 4;
         clip.bin.as_mut().unwrap().to_mut()[wrong_bind..wrong_bind + 4]

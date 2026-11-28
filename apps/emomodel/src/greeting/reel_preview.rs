@@ -85,7 +85,7 @@ const MODE_BLEND_NS: u64 = 400_000_000;
 const BUTTERFLY_HOLD_NS: u64 = 800_000_000;
 // Reserve nine groups for consecutive sketches with overlapping flights.
 const MAX_LIVE_BUTTERFLIES: usize = 9 * BUTTERFLIES_PER_SKETCH;
-const SKETCH_OUTLINE_SLOT: usize = 3;
+const SKETCH_OUTLINE_SLOT: usize = floor_material::WHITE_NAIL_SLOT + 1;
 const LIVE_FILL_SLOT: usize = SKETCH_OUTLINE_SLOT + 1;
 const LIVE_OUTLINE_SLOT: usize = LIVE_FILL_SLOT + MAX_LIVE_BUTTERFLIES;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
@@ -413,6 +413,7 @@ pub(super) struct Preview<'a> {
     draw: ReelDraw,
     source_vertices: Vec<usize>,
     satin_start: usize,
+    nail_start: usize,
     satin_ramp: [[u8; 4]; back_hair::SATIN_WIDTH],
     skin_uvs: Vec<[f32; 2]>,
     body_tint: BodyTint,
@@ -507,7 +508,8 @@ impl<'a> Preview<'a> {
         .await?;
         let hairband = Hairband::load(glb, mesh).await?;
         let dress = Dress::load().await?;
-        let (source_vertices, mut compact_indices, satin_start) = mesh.compact_vertices(true);
+        let (source_vertices, mut compact_indices, [satin_start, nail_start]) =
+            mesh.compact_vertices(true);
         body_tint.remap_indices(&mut compact_indices, u32::try_from(source_vertices.len())?);
         let eye_base = source_vertices.len() + body_tint.vertex_count();
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
@@ -635,6 +637,7 @@ impl<'a> Preview<'a> {
             draw,
             source_vertices,
             satin_start,
+            nail_start,
             satin_ramp: back_hair::satin_ramp(),
             skin_uvs: vec![[0.0; 2]; mesh.vertex_count()],
             body_tint,
@@ -747,7 +750,7 @@ impl<'a> Preview<'a> {
                     self.body_start,
                     self.mesh.material_triangles[1]
                         .clone()
-                        .filter(|&triangle| !self.mesh.is_back_hair_skin_triangle(triangle)),
+                        .filter(|&triangle| !self.mesh.uses_authored_body_material(triangle)),
                     self.mesh.indices.as_chunks::<3>().0,
                     |triangle| self.body_tint.triangle_tint(triangle),
                 )
@@ -1162,7 +1165,7 @@ impl<'a> Preview<'a> {
             );
         }
         let stride = width as usize * 4;
-        if self.satin_start < self.source_vertices.len() {
+        if self.satin_start < self.nail_start {
             let texels = self.satin_ramp.as_flattened();
             let start = HAIR_PALETTE_ROW * stride + SATIN_COLUMN * 4;
             self.texture[start..start + texels.len()].copy_from_slice(texels);
@@ -1319,13 +1322,12 @@ impl<'a> Preview<'a> {
             }
         };
         let skin_started = clock::monotonic_nanos();
-        let (skin_vertices, satin_vertices) = self.source_vertices.split_at(self.satin_start);
-        for &index in skin_vertices {
+        for &index in &self.source_vertices[..self.satin_start] {
             let uv = shade_uv(index);
             self.skin_uvs[index] = uv;
             append(Vec3::from_array(pose.positions[index]), uv);
         }
-        for &index in satin_vertices {
+        for &index in &self.source_vertices[self.satin_start..self.nail_start] {
             let normal = Vec3::from_array(pose.normals[index]);
             let column = SATIN_COLUMN as f32 + back_hair::satin_column(&lighting, normal);
             append(
@@ -1335,6 +1337,10 @@ impl<'a> Preview<'a> {
                     (HAIR_PALETTE_ROW as f32 + 0.5) / height as f32,
                 ],
             );
+        }
+        let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
+        for &index in &self.source_vertices[self.nail_start..] {
+            append(Vec3::from_array(pose.positions[index]), nail_uv);
         }
         self.body_tint.write_tiles(
             &mut self.texture,

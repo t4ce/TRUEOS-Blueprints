@@ -1,11 +1,15 @@
 use anyhow::{Context, Result, ensure};
 use glam::{Vec2, Vec3};
+use serde::Deserialize;
 use trueos::vmedia::{self, ImageFormat};
 
 use super::{gpu_error, normal_detail::sample_normal};
 
 const PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-pelvis-normal.png");
+const CREASE_PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-pelvis-crease-normal.png");
+const CREASE_PLACEMENT: &str = include_str!("../../assets/pelvis-crease-placement.json");
 const SIZE: usize = 24;
+const CREASE_SIZE: usize = 32;
 const ATLAS_SIZE: f32 = 1024.0;
 const ORIGIN: Vec2 = Vec2::new(244.0, 781.0);
 
@@ -33,36 +37,85 @@ pub(super) fn smooth_front_seam(normals: &mut [[f32; 3]]) {
     }
 }
 
+#[derive(Deserialize)]
+struct CreasePlacement {
+    origin: [f32; 2],
+    span: [f32; 2],
+}
+
 pub(super) struct PelvisDetail {
-    rgba: Vec<u8>,
+    authored: Vec<u8>,
+    crease: Vec<u8>,
+    crease_origin: Vec2,
+    crease_span: Vec2,
 }
 
 impl PelvisDetail {
     pub(super) async fn load() -> Result<Self> {
-        let image = vmedia::decode(ImageFormat::Png, PNG)
-            .await
-            .map_err(gpu_error)
-            .context("decode the pelvis normal crop")?;
+        let placement: CreasePlacement =
+            serde_json::from_str(CREASE_PLACEMENT).context("parse pelvis crease placement")?;
+        let origin = Vec2::from_array(placement.origin);
+        let span = Vec2::from_array(placement.span);
         ensure!(
-            image.info.width as usize == SIZE
-                && image.info.height as usize == SIZE
-                && image.info.stride_bytes as usize == SIZE * 4
-                && image.rgba.len() == SIZE * SIZE * 4,
-            "unexpected pelvis normal crop extent"
+            origin.is_finite()
+                && span.is_finite()
+                && origin.min_element() >= 0.0
+                && span.min_element() >= 1.0
+                && (origin + span).max_element() <= ATLAS_SIZE,
+            "pelvis crease placement exceeds the body UV atlas"
         );
-        Ok(Self { rgba: image.rgba })
+        Ok(Self {
+            authored: load_normal(PNG, SIZE)
+                .await
+                .context("load authored pelvis relief")?,
+            crease: load_normal(CREASE_PNG, CREASE_SIZE)
+                .await
+                .context("load pelvis crease")?,
+            crease_origin: origin,
+            crease_span: span,
+        })
     }
 
     pub(super) fn tangent_offset(&self, uv: Vec2) -> Vec2 {
-        let local = uv * ATLAS_SIZE - ORIGIN;
+        let atlas_pixel = uv * ATLAS_SIZE;
+        self.authored_offset(atlas_pixel) + self.crease_offset(atlas_pixel)
+    }
+
+    fn authored_offset(&self, atlas_pixel: Vec2) -> Vec2 {
+        let local = atlas_pixel - ORIGIN;
         let edge = local.min(Vec2::splat(SIZE as f32) - local).min_element();
         // Keep the authored detail inside the continuous midline island.
         let t = ((edge - 2.0) / 4.0).clamp(0.0, 1.0);
         if t == 0.0 {
             return Vec2::ZERO;
         }
-        let normal = sample_normal(&self.rgba, SIZE, local / SIZE as f32);
+        let normal = sample_normal(&self.authored, SIZE, local / SIZE as f32);
         let fade = t * t * (3.0 - 2.0 * t);
         normal.truncate() * (fade / normal.z.max(0.25))
     }
+
+    fn crease_offset(&self, atlas_pixel: Vec2) -> Vec2 {
+        let local = (atlas_pixel - self.crease_origin) / self.crease_span;
+        if local.min_element() <= 0.0 || local.max_element() >= 1.0 {
+            return Vec2::ZERO;
+        }
+        let normal = sample_normal(&self.crease, CREASE_SIZE, local);
+        // Account for independent U/V scaling and the neutral value of 128.
+        let slope = (normal.truncate() - Vec2::splat(1.0 / 255.0)) / normal.z.max(0.25);
+        (slope * Vec2::new(16.0, 26.0) / self.crease_span).clamp_length_max(0.32)
+    }
+}
+
+async fn load_normal(png: &[u8], size: usize) -> Result<Vec<u8>> {
+    let image = vmedia::decode(ImageFormat::Png, png)
+        .await
+        .map_err(gpu_error)?;
+    ensure!(
+        image.info.width as usize == size
+            && image.info.height as usize == size
+            && image.info.stride_bytes as usize == size * 4
+            && image.rgba.len() == size * size * 4,
+        "unexpected pelvis normal map extent"
+    );
+    Ok(image.rgba)
 }

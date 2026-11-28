@@ -517,7 +517,8 @@ impl AvatarRenderer {
         let timeline = Timeline::new(greeting_duration, nod_duration);
         let pose_count = timeline.forward_frame_count();
         let frame_count = timeline.frame_count();
-        let (source_vertices, compact_indices, satin_start) = mesh.compact_vertices(!color);
+        let (source_vertices, compact_indices, [satin_start, nail_start]) =
+            mesh.compact_vertices(!color);
         let back = crate::autobs::view_back(BASE_YAW);
         sequence.nod.apply(sequence.nod.duration());
         let settled = sequence.nod.skin();
@@ -606,11 +607,12 @@ impl AvatarRenderer {
         back_hair::Palette::new().write(&mut hair_texture, back_hair::PALETTE_WIDTH, 0, 0);
         let sky = SkyLight::new(back, Levels::default());
         let satin_lighting = skin_study::Lighting::with_key(sky.key_direction(), back);
-        if satin_start < source_vertices.len() {
+        if satin_start < nail_start {
             for (column, [r, g, b, _]) in back_hair::satin_ramp().into_iter().enumerate() {
                 palette.set(BACK_HAIR_SKIN_COLUMN + column, hair_row, [r, g, b]);
             }
         }
+        let white_nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
         let mut accessories = hairband.rgba().to_vec();
         if !color {
             hairband.shade(
@@ -706,15 +708,17 @@ impl AvatarRenderer {
             let [face, body, hair, mouth] = mesh.material_triangles.as_slice() else {
                 anyhow::bail!("unexpected avatar material sections");
             };
-            [
-                vec![face.clone(), mouth.clone()],
-                vec![body.clone()],
-                vec![hair.clone()],
-            ]
+            let nail = mesh.white_nail_triangles();
+            let (body, flat) = if nail.is_empty() {
+                (body.clone(), vec![hair.clone()])
+            } else {
+                (body.start..nail.start, vec![nail, hair.clone()])
+            };
+            [vec![face.clone(), mouth.clone()], vec![body], flat]
         } else {
             let mut sections: [Vec<Range<usize>>; DRAW_GROUPS] = Default::default();
             for triangle in 0..mesh.skin_triangle_count {
-                let ranges = &mut sections[usize::from(mesh.is_back_hair_skin_triangle(triangle))];
+                let ranges = &mut sections[usize::from(mesh.uses_authored_body_material(triangle))];
                 if let Some(range) = ranges.last_mut().filter(|range| range.end == triangle) {
                     range.end += 1;
                 } else {
@@ -799,7 +803,9 @@ impl AvatarRenderer {
                         "nonfinite avatar pose"
                     );
                     let normal_vec = Vec3::from_array(normal);
-                    let material_uv = if index >= satin_start {
+                    let material_uv = if index >= nail_start {
+                        white_nail_uv
+                    } else if index >= satin_start {
                         let column = back_hair::satin_column(&satin_lighting, normal_vec);
                         [
                             (BACK_HAIR_SKIN_COLUMN as f32 + column) / palette_width,
