@@ -1,7 +1,7 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use procedural_hair::{BackHair, HairCurve, PHYSICS_HZ};
 use trueos::worker::{self, CorePreference, JoinHandle, Placement};
 
@@ -29,16 +29,17 @@ impl Solver {
         &mut self,
         positions: &[[f32; 3]],
         head: Mat4,
+        body_yaw: Quat,
         loop_blend: f32,
         reset: Option<Reset>,
     ) -> Result<Vec<HairCurve>> {
         match reset {
-            Some(Reset::Head) => self.hair = BackHair::new(head)?,
+            Some(Reset::Head) => self.hair = BackHair::new_with_body(head, body_yaw)?,
             Some(Reset::Opening) => self.hair.clone_from(&self.opening),
             None => (),
         }
-        self.body.update(positions, &self.indices);
-        back_hair::step(&mut self.hair, head, Vec3::ZERO, &self.body);
+        self.body.update(positions, &self.indices, body_yaw);
+        back_hair::step(&mut self.hair, head, body_yaw, Vec3::ZERO, &self.body);
         let mut curves = Vec::with_capacity(self.hair.guide_count());
         self.hair
             .append_loop_pose(&self.opening_drape, loop_blend, &mut curves);
@@ -96,6 +97,7 @@ impl LiveHair {
         now_ns: u64,
         positions: &[[f32; 3]],
         head: Mat4,
+        body_yaw: Quat,
         loop_blend: f32,
         drape: &mut Vec<HairCurve>,
     ) -> Result<()> {
@@ -128,7 +130,7 @@ impl LiveHair {
                 let curves = solver
                     .lock()
                     .expect("live hair solver lock")
-                    .sample(&snapshot, head, loop_blend, reset)?;
+                    .sample(&snapshot, head, body_yaw, loop_blend, reset)?;
                 Ok(Sample {
                     curves,
                     placement: worker::placement(),
@@ -146,7 +148,7 @@ impl LiveHair {
                         .solver
                         .lock()
                         .expect("live hair solver lock")
-                        .sample(positions, head, loop_blend, reset)?;
+                        .sample(positions, head, body_yaw, loop_blend, reset)?;
                     self.accept(curves, now_ns, head, drape);
                 }
             }

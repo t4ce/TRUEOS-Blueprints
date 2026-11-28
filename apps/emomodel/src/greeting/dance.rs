@@ -674,6 +674,10 @@ impl Dance {
             .animation
             .head_from_bind()
             .context("missing dance head joint")?;
+        let body_yaw = self
+            .animation
+            .body_yaw()
+            .context("missing dance hips joint")?;
         let pose = self.animation.skin();
         Ok(PlacedPose {
             positions: pose.positions,
@@ -681,6 +685,7 @@ impl Dance {
             joint_world: pose.joint_world,
             world_offset: Vec3::ZERO,
             head_from_bind,
+            body_yaw,
         })
     }
 }

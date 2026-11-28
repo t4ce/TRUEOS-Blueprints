@@ -59,7 +59,15 @@ pub struct BackHair {
 impl BackHair {
     /// Start the authored rod guides at the head's animated position and rotation.
     pub fn new(head_from_bind: Mat4) -> Result<Self> {
-        let pose = GuidePose::from_head(head_from_bind);
+        Self::from_pose(GuidePose::from_head(head_from_bind))
+    }
+
+    /// Use the avatar body rotation for turn-driven wind and the head for attachment.
+    pub fn new_with_body(head_from_bind: Mat4, body_rotation: glam::Quat) -> Result<Self> {
+        Self::from_pose(GuidePose::from_head(head_from_bind).with_body_rotation(body_rotation))
+    }
+
+    fn from_pose(pose: GuidePose) -> Result<Self> {
         let (roots, base_count) = back_hair_roots(true)?;
         let guides = RopeGuides::for_head(&roots, base_count, HAIR_TIP_Y, pose);
         Ok(Self { guides })
@@ -85,9 +93,41 @@ impl BackHair {
         elapsed_seconds: f32,
         project: impl FnMut(Vec3) -> Vec3,
     ) {
+        self.step_sample(
+            GuidePose::from_head(head_from_bind),
+            wind_acceleration,
+            elapsed_seconds,
+            project,
+        );
+    }
+
+    /// Advance one solver sample with a body orientation independent of the head.
+    pub fn step_with_body(
+        &mut self,
+        head_from_bind: Mat4,
+        body_rotation: glam::Quat,
+        wind_acceleration: Vec3,
+        elapsed_seconds: f32,
+        project: impl FnMut(Vec3) -> Vec3,
+    ) {
+        self.step_sample(
+            GuidePose::from_head(head_from_bind).with_body_rotation(body_rotation),
+            wind_acceleration,
+            elapsed_seconds,
+            project,
+        );
+    }
+
+    fn step_sample(
+        &mut self,
+        pose: GuidePose,
+        wind_acceleration: Vec3,
+        elapsed_seconds: f32,
+        project: impl FnMut(Vec3) -> Vec3,
+    ) {
         assert!(elapsed_seconds.is_finite() && elapsed_seconds > 0.0);
         self.guides.advance_head(
-            GuidePose::from_head(head_from_bind),
+            pose,
             wind_acceleration,
             elapsed_seconds / FRAME_SECONDS,
             project,
@@ -110,6 +150,23 @@ impl BackHair {
     {
         self.guides.advance_head_frame(
             GuidePose::from_head(head_from_bind),
+            wind_acceleration,
+            prepare_projection,
+        );
+    }
+
+    /// Advance a baked animation frame with a separate body orientation.
+    pub fn step_frame_with_body<Project>(
+        &mut self,
+        head_from_bind: Mat4,
+        body_rotation: glam::Quat,
+        wind_acceleration: Vec3,
+        prepare_projection: impl FnOnce() -> Project,
+    ) where
+        Project: FnMut(Vec3) -> Vec3,
+    {
+        self.guides.advance_head_frame(
+            GuidePose::from_head(head_from_bind).with_body_rotation(body_rotation),
             wind_acceleration,
             prepare_projection,
         );

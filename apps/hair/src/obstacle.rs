@@ -49,6 +49,7 @@ impl Ellipsoid {
 pub(crate) const HEAD_CENTER: Vec3 = Vec3::new(0.0, 1.42, -0.015);
 pub(crate) const HEAD_RADIUS: f32 = 0.135;
 pub(crate) const HEAD: Ellipsoid = Ellipsoid::new(HEAD_CENTER, Vec3::splat(HEAD_RADIUS));
+pub(crate) const HAIR_CLEARANCE: f32 = 0.009;
 
 pub(crate) fn rotate_about_head(position: Vec3, rotation: Quat) -> Vec3 {
     if rotation == Quat::IDENTITY {
@@ -108,3 +109,11 @@ pub(crate) const BODY_OBSTACLES: [Ellipsoid; 11] = [
         Vec3::new(0.083, 0.052, 0.067),
     ),
 ];
+
+pub(crate) fn preview_hair_contact(mut point: Vec3) -> Vec3 {
+    point = HEAD.push_out(point, HAIR_CLEARANCE);
+    for shape in BODY_OBSTACLES {
+        point = shape.push_out(point, HAIR_CLEARANCE);
+    }
+    point
+}

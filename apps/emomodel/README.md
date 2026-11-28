@@ -51,10 +51,16 @@ Kelvin ranges from 9,000 K (cool) to 2,200 K (warm) and uses an equal-luminance
 blackbody color curve.
 
 Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
-the procedural back hair. The live reel solves the hair at 10 Hz on a TRUEOS
-worker lane when one is available. Each rendered frame interpolates the solved
-shape on the current head pose. This smooths the 100 ms physics interval while
-the avatar keeps its 45 Hz render target. Off pauses sampling and skips the hair draw.
+the procedural back hair. The live reel draws 225 simulated guides and two
+interpolated followers per guide. The two-tone lines round the turn at the scalp,
+hold 3 px through the first half of the strand, and taper to 1 px. The last
+five links fade through reduced stroke coverage in the native depth pass.
+The solver samples at 10 Hz with 130% guide spread, on a TRUEOS worker lane
+when one is available. Each rendered frame interpolates the solved shape on
+the current head pose. This smooths the 100 ms physics interval while the avatar
+keeps its 45 Hz render target. Off pauses sampling and skips the hair draw.
+The body collision surface follows the animated hips' heading through spins.
+Rotation speed adds a bounded rearward force with a slight upward lift.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, Trim light, or active MSAA changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
@@ -167,7 +173,9 @@ of calm. Animation credits to pixiv Inc.'s VRoid Project. Install Greeting
 privately from VRMA_02 in the official VRMA Motion Pack.
 
 The lighting study bakes positions and authored skin normals at 45 Hz during
-startup. The reel samples its current pose and reuses one set of draw buffers.
+startup. The baked greeting interpolates 10 Hz hair samples and draws a
+subset of the guide families to limit the retained geometry. The reel samples
+its current pose and reuses one set of draw buffers.
 The Picasso draws include body skin, face skin, eyes, mouth,
 and hair. The face holds its neutral expression and follows the head joint
 during playback. Each frame draws lit skin and flat-color parts from the same

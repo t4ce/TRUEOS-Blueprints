@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use bfly::backdrop::Backdrop;
-use glam::{Vec2, Vec3};
-use procedural_hair::{BackHair, BackHairMesh, HairCurve};
+use glam::{Quat, Vec2, Vec3};
+use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve};
 use std::collections::VecDeque;
 use std::ops::Range;
 use std::path::Path;
@@ -377,16 +377,12 @@ struct Staging {
     index_capacity: usize,
 }
 
-// The live preview draws all curves. Keep the twenty-second retained idle
-// loop near the old strand budget while solving the full set of guides.
+// The live preview draws all families. Bound the twenty-second retained idle
+// loop while solving the full set of guides.
 const RETAINED_HAIR_STRIDE: usize = 8;
-// A 13-link guide plus its scalp attachment leaves 12 links for the strips.
-const MAX_HAIR_STRIP_LINKS: usize = 12;
-const MAX_HAIR_STROKES: usize = 6;
 
 struct RetainedHair {
-    mesh: BackHairMesh,
-    curves: Vec<HairCurve>,
+    lines: BackHairLines,
     view_back: Vec3,
     units_per_pixel: f32,
     palette_extent: [usize; 2],
@@ -397,55 +393,43 @@ impl RetainedHair {
     fn capacity(guide_count: usize) -> [usize; 2] {
         let guides = guide_count.div_ceil(RETAINED_HAIR_STRIDE);
         [
-            guides * (4 * (MAX_HAIR_STRIP_LINKS + 1) + 4 * MAX_HAIR_STROKES),
-            guides * (4 * 6 * MAX_HAIR_STRIP_LINKS + 6 * MAX_HAIR_STROKES),
+            guides * back_hair::VERTICES_PER_GUIDE,
+            guides * back_hair::INDICES_PER_GUIDE,
         ]
     }
 
     fn append(
         &mut self,
         pose: &[HairCurve],
+        seconds: f32,
         vertices: &mut Vec<u8>,
         indices: &mut Vec<u32>,
         mut visit: impl FnMut(Vec3),
     ) -> Result<()> {
-        self.curves.clear();
-        self.curves.extend(
-            pose.chunks(RETAINED_HAIR_STRIDE)
-                .enumerate()
-                .map(|(i, curves)| curves[i % curves.len()]),
-        );
-        self.mesh.rebuild(&self.curves, self.units_per_pixel);
+        let phase =
+            (seconds * FOLLOWER_DRIFT_HZ * std::f32::consts::TAU).rem_euclid(std::f32::consts::TAU);
+        self.lines.rebuild(pose, phase, RETAINED_HAIR_STRIDE);
         let base = u32::try_from(vertices.len() / VERTEX_BYTES)?;
-        let mut append = |vertex: procedural_hair::HairVertex| {
-            visit(vertex.position);
-            let [width, height] = self.palette_extent;
-            let uv = back_hair::palette_uv(vertex.uv, width, height, 0, self.palette_row);
-            for value in vertex
-                .position
-                .to_array()
-                .into_iter()
-                .chain(vertex.normal.to_array())
-                .chain(uv)
-            {
-                vertices.extend_from_slice(&value.to_le_bytes());
-            }
-        };
-        for &vertex in &self.mesh.vertices {
-            append(vertex);
-        }
-        for &[a, b, c] in &self.mesh.triangles {
-            // Crossed strips can turn either face toward the retained camera arc.
-            indices.extend([a, b, c, a, c, b].map(|index| base + index));
-        }
-        let stroke_base = base + u32::try_from(self.mesh.vertices.len())?;
-        for (i, stroke) in self.mesh.strokes.iter().enumerate() {
-            for vertex in back_hair::world_stroke(stroke, self.view_back, self.units_per_pixel) {
-                append(vertex);
-            }
-            let quad_base = stroke_base + u32::try_from(i)? * QUAD_VERTEX_COUNT;
-            indices.extend(back_hair::QUAD_INDICES.map(|index| quad_base + index));
-        }
+        back_hair::world_strokes(
+            &self.lines.strokes,
+            self.view_back,
+            self.units_per_pixel,
+            base,
+            |position, color| {
+                visit(position);
+                let [width, height] = self.palette_extent;
+                let uv = back_hair::palette_uv(color, width, height, 0, self.palette_row);
+                for value in position
+                    .to_array()
+                    .into_iter()
+                    .chain(self.view_back.to_array())
+                    .chain(uv)
+                {
+                    vertices.extend_from_slice(&value.to_le_bytes());
+                }
+            },
+            |quad| indices.extend(quad),
+        );
         Ok(())
     }
 }
@@ -494,16 +478,17 @@ fn advance_hair<'a>(
     body: &mut BodyBack,
     body_indices: &[u32],
     wind: Vec3,
-) -> Result<&'a [[f32; 3]]> {
+) -> Result<(&'a [[f32; 3]], Quat)> {
     let head = animation
         .head_from_bind()
         .context("missing hair root joint")?;
+    let body_yaw = animation.body_yaw().context("missing hair body joint")?;
     let positions = animation.skin().positions;
-    back_hair::step_frame(hair, head, wind, || {
-        body.update(positions, body_indices);
+    back_hair::step_frame(hair, head, body_yaw, wind, || {
+        body.update(positions, body_indices, body_yaw);
         body
     });
-    Ok(positions)
+    Ok((positions, body_yaw))
 }
 
 impl AvatarRenderer {
@@ -558,13 +543,14 @@ impl AvatarRenderer {
         let head = initial
             .head_from_bind()
             .context("missing hair root joint")?;
-        let mut hair = BackHair::new(head)?;
+        let body_yaw = initial.body_yaw().context("missing hair body joint")?;
+        let mut hair = BackHair::new_with_body(head, body_yaw)?;
         let strand_count = hair.guide_count();
         ensure!(strand_count > 0, "missing long back hair guides");
         let mut body = BodyBack::default();
-        body.update(initial.skin().positions, body_indices);
+        body.update(initial.skin().positions, body_indices, body_yaw);
         // Settle before the held opening pose, then warm the complete motion loop.
-        back_hair::settle(&mut hair, head, &body);
+        back_hair::settle(&mut hair, head, body_yaw, &body);
         let preroll = if greeting_duration.is_some() { 1 } else { 2 };
         let mut hair_frames = Vec::with_capacity(frame_count * strand_count);
         let mut loop_pose = Vec::with_capacity(strand_count);
@@ -572,7 +558,7 @@ impl AvatarRenderer {
         for cycle in 0..=preroll {
             for frame in 0..frame_count {
                 let sample = timeline.sample(frame);
-                let positions = advance_hair(
+                let (positions, body_yaw) = advance_hair(
                     sequence.apply(sample),
                     &mut hair,
                     &mut body,
@@ -582,7 +568,7 @@ impl AvatarRenderer {
                 if cycle == preroll {
                     if frame + 1 == frame_count {
                         // The idle bake uses the final animated body's contact surface.
-                        body.update(positions, body_indices);
+                        body.update(positions, body_indices, body_yaw);
                     }
                     if frame < pose_count {
                         let [[left_heel, left_toe], [right_heel, right_toe]] =
@@ -613,8 +599,9 @@ impl AvatarRenderer {
         let hair_row = iris_row + eye_sprite::SIZE;
         let texture_rows = iris_row + eye_sprite::SIZE.max(hairband::HEIGHT);
         let mut palette = contacts.bake_rows(&[512, 1024, 2048], 4096, texture_rows)?;
-        let mut hair_texture = vec![0; back_hair::PALETTE_WIDTH * back_hair::PALETTE_HEIGHT * 4];
-        back_hair::Palette::new().write(&mut hair_texture, back_hair::PALETTE_WIDTH, 0, 0);
+        for (column, color) in back_hair::LINE_COLORS.into_iter().enumerate() {
+            palette.set(column, hair_row, color);
+        }
         let sky = SkyLight::new(back, Levels::default());
         let satin_lighting = skin_study::Lighting::with_key(sky.key_direction(), back);
         if satin_start < nail_start {
@@ -637,12 +624,6 @@ impl AvatarRenderer {
         for (column, row, width, pixels) in [
             (0, eye_row, eye_detail::WIDTH, eye.rgba()),
             (0, iris_row, eye_sprite::SIZE, iris.rgba()),
-            (
-                0,
-                hair_row,
-                back_hair::PALETTE_WIDTH,
-                hair_texture.as_slice(),
-            ),
             (
                 HAIRBAND_COLUMN,
                 iris_row,
@@ -700,8 +681,7 @@ impl AvatarRenderer {
             .collect();
         let [hair_vertex_count, hair_index_count] = RetainedHair::capacity(strand_count);
         let mut retained_hair = RetainedHair {
-            mesh: BackHairMesh::default(),
-            curves: Vec::with_capacity(strand_count.div_ceil(RETAINED_HAIR_STRIDE)),
+            lines: BackHairLines::default(),
             view_back: back,
             units_per_pixel: mesh.pixels_per_unit.recip(),
             palette_extent,
@@ -851,6 +831,7 @@ impl AvatarRenderer {
                         let start = frame * strand_count;
                         retained_hair.append(
                             &hair_frames[start..start + strand_count],
+                            frame as f32 / HZ as f32,
                             &mut vertices,
                             hair_indices,
                             |position| bounds.include(position),
@@ -997,6 +978,7 @@ impl AvatarRenderer {
                         .nod
                         .head_from_bind()
                         .context("missing idle hair root joint")?,
+                    body_yaw: sequence.nod.body_yaw().context("missing idle hips joint")?,
                     body: &body,
                 },
                 |position| bounds.include(position),

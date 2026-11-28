@@ -63,7 +63,7 @@ pub(crate) struct Scene {
     water: Option<WaterPass>,
     camera_scale: Option<f32>,
     camera_center: Option<Vec3>,
-    base_key: Option<([f32; 5], bool, bool)>,
+    base_key: Option<([f32; 6], bool, bool)>,
     base_pixels: Vec<u8>,
     base_depth: Vec<f32>,
     depth: Vec<f32>,
@@ -232,6 +232,7 @@ impl Scene {
                 controls.roll,
                 controls.tilt,
                 controls.view_orbit,
+                controls.body_yaw,
                 camera.scale,
             ],
             layers.avatar,
@@ -424,8 +425,8 @@ fn world_to_avatar(controls: Controls) -> Quat {
     } else {
         Quat::from_rotation_z(-controls.roll)
     };
-    // Inverse of the avatar tilting first, then spinning in the screen plane.
-    Quat::from_axis_angle(right, -controls.tilt) * spin
+    // Reverse the order of avatar tilt, screen-plane roll, and world yaw.
+    Quat::from_axis_angle(right, -controls.tilt) * spin * Quat::from_rotation_y(-controls.body_yaw)
 }
 
 fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> Result<Part> {
@@ -704,6 +705,26 @@ mod tests {
                 .abs()
                 < 1e-6
         );
+    }
+
+    #[test]
+    fn body_yaw_rotates_the_simulated_pose_about_world_up() {
+        let controls = Controls {
+            yaw: 0.31,
+            roll: 1.2,
+            tilt: 0.6,
+            ..Controls::default()
+        };
+        let body_yaw = core::f32::consts::FRAC_PI_2;
+        let turning = Controls {
+            body_yaw,
+            ..controls
+        };
+        let rest_forward = world_to_avatar(controls).conjugate() * Vec3::Z;
+        let turn_forward = world_to_avatar(turning).conjugate() * Vec3::Z;
+        assert!(turn_forward.abs_diff_eq(Quat::from_rotation_y(body_yaw) * rest_forward, 1e-6));
+        assert_eq!(turning.yaw, controls.yaw);
+        assert_eq!(turning.view_orbit, controls.view_orbit);
     }
 
     #[cfg(target_os = "linux")]

@@ -1,16 +1,58 @@
-use glam::{UVec2, Vec2, Vec3};
+use glam::{Mat4, Quat, UVec2, Vec2, Vec3};
 
 const BINS_PER_AXIS: usize = 40;
 
-/// Rear surface of the skinned body, sampled along +Z in the avatar's world space.
+/// Rear surface of the skinned body in the avatar's current heading.
 /// The grid only rejects distant triangles. Depth comes from the actual surface.
 #[derive(Default)]
 pub(super) struct BodyBack {
+    frame: BodyHeading,
     minimum: Vec2,
     maximum: Vec2,
     bin_scale: Vec2,
     triangles: Vec<ProjectedTriangle>,
     bins: Vec<Vec<usize>>,
+}
+
+#[derive(Clone, Copy)]
+struct BodyHeading {
+    rear: Vec3,
+    right: Vec3,
+}
+
+impl Default for BodyHeading {
+    fn default() -> Self {
+        Self {
+            rear: Vec3::Z,
+            right: Vec3::X,
+        }
+    }
+}
+
+pub(super) fn body_yaw(body_from_bind: Mat4) -> Quat {
+    let horizontal = |axis: Vec3| Vec3::new(axis.x, 0.0, axis.z);
+    let rear = horizontal(body_from_bind.z_axis.truncate())
+        .try_normalize()
+        .or_else(|| {
+            horizontal(body_from_bind.x_axis.truncate())
+                .try_normalize()
+                .map(|right| right.cross(Vec3::Y))
+        })
+        .unwrap_or(Vec3::Z);
+    Quat::from_rotation_y(rear.x.atan2(rear.z))
+}
+
+impl BodyHeading {
+    fn new(yaw: Quat) -> Self {
+        Self {
+            rear: yaw * Vec3::Z,
+            right: yaw * Vec3::X,
+        }
+    }
+
+    fn to_body(self, point: Vec3) -> Vec3 {
+        Vec3::new(point.dot(self.right), point.y, point.dot(self.rear))
+    }
 }
 
 struct ProjectedTriangle {
@@ -23,12 +65,16 @@ struct ProjectedTriangle {
 }
 
 impl BodyBack {
-    pub(super) fn update(&mut self, positions: &[[f32; 3]], body_indices: &[u32]) {
+    pub(super) fn update(&mut self, positions: &[[f32; 3]], body_indices: &[u32], body_yaw: Quat) {
+        self.frame = BodyHeading::new(body_yaw);
         self.triangles.clear();
         self.minimum = Vec2::splat(f32::INFINITY);
         self.maximum = Vec2::splat(f32::NEG_INFINITY);
         for triangle in body_indices.as_chunks::<3>().0 {
-            let points = triangle.map(|index| Vec3::from_array(positions[index as usize]));
+            let points = triangle.map(|index| {
+                self.frame
+                    .to_body(Vec3::from_array(positions[index as usize]))
+            });
             if let Some(triangle) = ProjectedTriangle::new(points) {
                 self.minimum = self.minimum.min(triangle.minimum);
                 self.maximum = self.maximum.max(triangle.maximum);
@@ -57,7 +103,13 @@ impl BodyBack {
         }
     }
 
-    pub(super) fn depth_at(&self, x: f32, y: f32) -> f32 {
+    pub(super) fn project(&self, point: Vec3, clearance: f32) -> Vec3 {
+        let local = self.frame.to_body(point);
+        let depth = self.depth_at(local.x, local.y);
+        point + self.frame.rear * (depth + clearance - local.z).max(0.0)
+    }
+
+    fn depth_at(&self, x: f32, y: f32) -> f32 {
         let point = Vec2::new(x, y);
         if self.triangles.is_empty()
             || point.cmplt(self.minimum).any()
@@ -124,13 +176,34 @@ mod tests {
         ];
         let mut body = BodyBack::default();
         assert_eq!(body.depth_at(0.25, 0.25), f32::NEG_INFINITY);
-        body.update(&positions, &[0, 1, 2, 3, 4, 5, 3, 6, 4]);
+        body.update(&positions, &[0, 1, 2, 3, 4, 5, 3, 6, 4], Quat::IDENTITY);
         assert_eq!(body.depth_at(0.25, 0.25), 1.5);
         assert_eq!(body.depth_at(1.0, 0.0), 2.0);
         assert_eq!(body.depth_at(0.75, 0.55), f32::NEG_INFINITY);
-        body.update(&positions, &[0, 1, 2]);
+        body.update(&positions, &[0, 1, 2], Quat::IDENTITY);
         assert_eq!(body.depth_at(0.25, 0.25), 0.0);
-        body.update(&[], &[]);
+        body.update(&[], &[], Quat::IDENTITY);
         assert_eq!(body.depth_at(0.25, 0.25), f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn body_contact_stays_on_the_back_through_a_full_turn() {
+        let surface = [Vec3::ZERO, Vec3::X, Vec3::Y, Vec3::ONE - Vec3::Z];
+        let point = Vec3::new(0.25, 0.25, -0.04);
+        let clear = Vec3::new(0.25, 0.25, 0.009);
+        let mut body = BodyBack::default();
+        for degrees in (0..=360).step_by(5) {
+            let pose = Mat4::from_translation(Vec3::new(0.2, 0.5, -0.4))
+                * Mat4::from_rotation_y((degrees as f32).to_radians());
+            let positions = surface.map(|vertex| pose.transform_point3(vertex).to_array());
+            body.update(&positions, &[0, 1, 2, 3, 2, 1], body_yaw(pose));
+            let projected = body.project(pose.transform_point3(point), 0.009);
+            let expected = pose.transform_point3(clear);
+            assert!(
+                projected.abs_diff_eq(expected, 1.0e-6),
+                "{degrees}°: {projected} != {expected}"
+            );
+            assert!(body.project(expected, 0.009).abs_diff_eq(expected, 1.0e-6));
+        }
     }
 }

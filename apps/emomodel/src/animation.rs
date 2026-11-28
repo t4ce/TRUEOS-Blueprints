@@ -23,6 +23,7 @@ pub(super) struct Animation {
     local: Vec<LocalPose>,
     world: Vec<Mat4>,
     head_bind: Option<(usize, Mat4)>,
+    body_bind: Option<(usize, Mat4)>,
     channels: Vec<Channel>,
     sections: Vec<Section>,
     positions: Vec<[f32; 3]>,
@@ -446,17 +447,19 @@ impl Animation {
             sections.push(Section { vertices, joints });
         }
 
-        let head_bind = asset
-            .nodes()
-            .find(|node| node.name() == Some("J_Bip_C_Head"))
-            .and_then(|head| {
-                let head = head.index();
-                sections
-                    .iter()
-                    .flat_map(|part| &part.joints)
-                    .find(|joint| joint.node == head)
-                    .map(|joint| (head, joint.inverse_bind))
-            });
+        let joint_bind = |name| {
+            let index = asset
+                .nodes()
+                .find(|node| node.name() == Some(name))?
+                .index();
+            sections
+                .iter()
+                .flat_map(|part| &part.joints)
+                .find(|joint| joint.node == index)
+                .map(|joint| (index, joint.inverse_bind))
+        };
+        let head_bind = joint_bind("J_Bip_C_Head");
+        let body_bind = joint_bind("J_Bip_C_Hips");
         let base_pose: Vec<_> = nodes.iter().map(|node| node.rest).collect();
         let world = vec![Mat4::IDENTITY; nodes.len()];
         let vertex_count = sections.iter().map(|part| part.vertices.len()).sum();
@@ -467,6 +470,7 @@ impl Animation {
             base_pose,
             world,
             head_bind,
+            body_bind,
             channels: Vec::new(),
             sections,
             positions: vec![[0.0; 3]; vertex_count],
@@ -617,6 +621,11 @@ impl Animation {
 
     pub(super) fn head_from_bind(&self) -> Option<Mat4> {
         self.head_bind.map(|(head, bind)| self.world[head] * bind)
+    }
+
+    pub(super) fn body_yaw(&self) -> Option<Quat> {
+        let (hips, bind) = self.body_bind?;
+        Some(crate::hair_body::body_yaw(self.world[hips] * bind))
     }
 
     pub(super) fn joint_position(&self, node: usize) -> Vec3 {
@@ -1163,6 +1172,7 @@ mod tests {
             local: vec![start, hinged],
             world: vec![Mat4::IDENTITY; 2],
             head_bind: None,
+            body_bind: None,
             channels: vec![
                 Channel {
                     node: 0,

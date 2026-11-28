@@ -626,6 +626,10 @@ impl Butterfly {
             .animation
             .head_from_bind()
             .context("missing butterfly pose head")?;
+        let body_yaw = self
+            .animation
+            .body_yaw()
+            .context("missing butterfly pose hips")?;
         let pose = self.animation.skin();
         self.positions.clear();
         self.positions.extend(
@@ -637,6 +641,7 @@ impl Butterfly {
             positions: &self.positions,
             normals: pose.normals,
             head_from_bind: Mat4::from_translation(self.offset) * head,
+            body_yaw,
             joint_world: pose.joint_world,
             world_offset: self.offset,
         })

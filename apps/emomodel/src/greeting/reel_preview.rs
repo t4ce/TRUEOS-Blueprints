@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
-use procedural_hair::{BackHair, BackHairMesh, HairCurve};
+use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve};
 use trueos::{
     clock,
     vgpu::{Device, RetainedCamera, Ui4Surface},
@@ -74,9 +74,6 @@ const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
 const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1;
 const FACE_TINT_ORIGIN: [usize; 2] = [SATIN_COLUMN, HAIR_PALETTE_ROW + 2];
-// 13 solved links, a scalp join, and up to six final strokes per guide.
-const HAIR_VERTICES_PER_GUIDE: usize = 52 + 6 * 4;
-const HAIR_INDICES_PER_GUIDE: usize = 48 * 3 + 6 * back_hair::QUAD_INDICES.len();
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
 const DRESS_ROUGHNESS: f32 = 0.55;
@@ -326,11 +323,13 @@ impl Motion {
             Self::Nod(nod) => {
                 nod.apply(frame as f32 / super::HZ as f32);
                 let head_from_bind = nod.head_from_bind().context("missing Nod head joint")?;
+                let body_yaw = nod.body_yaw().context("missing Nod hips joint")?;
                 let pose = nod.skin();
                 Ok(PlacedPose {
                     positions: pose.positions,
                     normals: pose.normals,
                     head_from_bind,
+                    body_yaw,
                     joint_world: pose.joint_world,
                     world_offset: Vec3::ZERO,
                 })
@@ -432,8 +431,7 @@ pub(super) struct Preview<'a> {
     hair_enabled: bool,
     hair: LiveHair,
     drape: Vec<HairCurve>,
-    hair_mesh: BackHairMesh,
-    hair_palette: back_hair::Palette,
+    hair_lines: BackHairLines,
     previous_pose: Option<usize>,
     feet: FootProbe,
     hands: HandProbe,
@@ -544,15 +542,16 @@ impl<'a> Preview<'a> {
         body.update(
             &initial.positions[mesh.material_vertices[1].clone()],
             &body_indices,
+            initial.body_yaw,
         );
-        let mut hair = BackHair::new(initial.head_from_bind)?;
+        let mut hair = BackHair::new_with_body(initial.head_from_bind, initial.body_yaw)?;
         let strand_count = hair.guide_count();
-        back_hair::settle(&mut hair, initial.head_from_bind, &body);
+        back_hair::settle(&mut hair, initial.head_from_bind, initial.body_yaw, &body);
         let hair = LiveHair::new(hair, body, body_indices);
         let trim_vertices = mesh.material_triangles[1].len() * 3;
         let vertex_count = geometry_vertices as usize
             + nail_outlines.len() * NAIL_OUTLINE_VERTICES
-            + strand_count * HAIR_VERTICES_PER_GUIDE
+            + strand_count * back_hair::VERTICES_PER_GUIDE
             + trim_vertices
             + dress.vertex_count()
             + dress.heart().vertex_count()
@@ -562,7 +561,7 @@ impl<'a> Preview<'a> {
             + LIVE_VERTICES;
         let transient_indices = floor::CONTACTS * 6
             + nail_triangles.len() * 3
-            + strand_count * HAIR_INDICES_PER_GUIDE
+            + strand_count * back_hair::INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
             + LIVE_VERTICES
@@ -664,8 +663,7 @@ impl<'a> Preview<'a> {
             hair_enabled: true,
             hair,
             drape: Vec::with_capacity(strand_count),
-            hair_mesh: BackHairMesh::default(),
-            hair_palette: back_hair::Palette::new(),
+            hair_lines: BackHairLines::default(),
             previous_pose: None,
             feet,
             hands,
@@ -1070,6 +1068,10 @@ impl<'a> Preview<'a> {
                 .blend_rig
                 .head_from_bind()
                 .context("missing transition head joint")?;
+            let body_yaw = self
+                .blend_rig
+                .body_yaw()
+                .context("missing transition hips joint")?;
             let skin = self.blend_rig.skin();
             let lowest = self
                 .source_vertices
@@ -1090,6 +1092,7 @@ impl<'a> Preview<'a> {
                 positions,
                 normals: skin.normals,
                 head_from_bind: Mat4::from_translation(world_offset) * head,
+                body_yaw,
                 joint_world: skin.joint_world,
                 world_offset,
             }
@@ -1116,6 +1119,7 @@ impl<'a> Preview<'a> {
                 elapsed_ns,
                 &pose.positions[self.mesh.material_vertices[1].clone()],
                 pose.head_from_bind,
+                pose.body_yaw,
                 loop_blend,
                 &mut self.drape,
             )?;
@@ -1160,25 +1164,20 @@ impl<'a> Preview<'a> {
             self.hands.sample(pose.positions),
         );
         let finish_rows = self.top_finish.rows;
-        let palette = self.contacts.bake_rows(
+        let mut palette = self.contacts.bake_rows(
             &ATLAS_WIDTHS,
             ATLAS_HEIGHT + finish_rows,
             CONTACT_ROW + finish_rows,
         )?;
+        for (column, color) in back_hair::LINE_COLORS.into_iter().enumerate() {
+            palette.set(HAIR_PALETTE_COLUMN + column, HAIR_PALETTE_ROW, color);
+        }
         let [width, height] = palette.extent();
         // Keep the atlas copy the same for both trim lighting modes.
         let retained_trim = self
             .trim_texture_width
             .map(|width| (width, CONTACT_ROW..CONTACT_ROW + finish_rows));
         palette.write_rgba(&mut self.texture, retained_trim);
-        if self.hair_enabled {
-            self.hair_palette.write(
-                &mut self.texture,
-                width as usize,
-                HAIR_PALETTE_COLUMN,
-                HAIR_PALETTE_ROW,
-            );
-        }
         let stride = width as usize * 4;
         if self.satin_start < self.source_vertices.len() {
             let texels = self.satin_ramp.as_flattened();
@@ -1462,43 +1461,30 @@ impl<'a> Preview<'a> {
         }
         if self.hair_enabled {
             let hair_started = clock::monotonic_nanos();
-            let world_per_pixel = Mat4::from_cols_array(&camera.inverse_view_projection)
-                .transform_vector3(Vec3::Y * (2.0 / viewport.1.max(1) as f32))
-                .length();
-            self.hair_mesh.rebuild(&self.drape, world_per_pixel);
-            let hair_uv = |uv| {
-                back_hair::palette_uv(
-                    uv,
-                    width as usize,
-                    height as usize,
-                    HAIR_PALETTE_COLUMN,
-                    HAIR_PALETTE_ROW,
-                )
-            };
-            for vertex in &self.hair_mesh.vertices {
-                let position = view_projection.transform_point3(vertex.position);
-                append_clip_vertex(output, position, hair_uv(vertex.uv));
-            }
-            self.indices.extend(
-                self.hair_mesh
-                    .triangles
-                    .iter()
-                    .flatten()
-                    .flat_map(|&index| (next_vertex + index).to_le_bytes()),
+            let seconds = elapsed_ns as f64 / SECOND_NS as f64;
+            let phase =
+                ((seconds * f64::from(FOLLOWER_DRIFT_HZ)).fract() as f32) * std::f32::consts::TAU;
+            self.hair_lines.rebuild(&self.drape, phase, 1);
+            next_vertex = back_hair::clip_strokes(
+                &self.hair_lines.strokes,
+                view_projection,
+                viewport,
+                next_vertex,
+                |position, color| {
+                    let uv = back_hair::palette_uv(
+                        color,
+                        width as usize,
+                        height as usize,
+                        HAIR_PALETTE_COLUMN,
+                        HAIR_PALETTE_ROW,
+                    );
+                    append_clip_vertex(output, position, uv);
+                },
+                |quad| {
+                    self.indices
+                        .extend(quad.into_iter().flat_map(u32::to_le_bytes))
+                },
             );
-            next_vertex = (output.len() / VERTEX_BYTES) as u32;
-            for stroke in &self.hair_mesh.strokes {
-                for vertex in back_hair::clip_stroke(stroke, view_projection, viewport) {
-                    append_clip_vertex(output, vertex.position, hair_uv(vertex.uv));
-                }
-                self.indices.extend(
-                    back_hair::QUAD_INDICES
-                        .map(|index| next_vertex + index)
-                        .into_iter()
-                        .flat_map(u32::to_le_bytes),
-                );
-                next_vertex += 4;
-            }
             phases.hair_ns += clock::monotonic_nanos() - hair_started;
         }
         let mut append = |position: Vec3, uv: [f32; 2]| {

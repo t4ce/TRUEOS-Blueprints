@@ -8,7 +8,10 @@ use glam::{IVec3, Mat4, Quat, Vec3};
 use crate::{
     hair_rod::{HeadbandFixation, Rod, RodEffects},
     hair_spring::Spring,
-    obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER, downward_head_exit, rotate_about_head},
+    obstacle::{
+        HAIR_CLEARANCE as CLEARANCE, HEAD, HEAD_CENTER, downward_head_exit, preview_hair_contact,
+        rotate_about_head,
+    },
 };
 
 pub(crate) const POINTS: usize = 13;
@@ -31,6 +34,11 @@ const ROD_SETTLE_DAMPING: f32 = 1.0; // Medium
 const TIP_WEIGHT: f32 = 0.5;
 const MAX_WIND_ACCELERATION: f32 = 37.5;
 const WIND_RESPONSE_SECONDS: f32 = 0.35;
+const TURN_WIND_DEADBAND: f32 = 0.18;
+const TURN_WIND_GAIN: f32 = 1.65;
+const MAX_TURN_WIND: f32 = 4.2;
+const TURN_WIND_RESPONSE_SECONDS: f32 = 0.15;
+const TURN_WIND_LIFT: f32 = 0.22;
 const GUST_HZ: f32 = 0.18;
 const GUST_WAVELENGTH: f32 = 1.35;
 const GUST_GAIN: f32 = 0.70;
@@ -50,7 +58,6 @@ const UPRIGHT_FIXATION_PERCENT: f32 = 50.0;
 // Within 15° of vertical, hold the endpoint so a screen-plane half turn
 // reaches the inverted setting even with the camera's slight elevation.
 const FIXATION_VERTICAL_ALIGNMENT: f32 = 0.965_925_8;
-const CLEARANCE: f32 = 0.009;
 const SPREAD_STATIONS: usize = 4;
 const SPREAD_PEAK_PROGRESS: f32 = 0.90;
 const SPREAD_RADIUS: f32 = 0.11;
@@ -117,6 +124,7 @@ pub(crate) fn fixation_percent_for(spawn_direction: Vec3) -> f32 {
 pub(crate) struct GuidePose {
     rotation: Quat,
     offset: Vec3,
+    body_rotation: Quat,
 }
 
 impl GuidePose {
@@ -126,13 +134,21 @@ impl GuidePose {
         Self {
             rotation: avatar_to_world.conjugate(),
             offset: head_from_bind.transform_point3(HEAD_CENTER) - HEAD_CENTER,
+            body_rotation: avatar_to_world,
         }
+    }
+
+    #[allow(dead_code)] // Used by the animated-avatar library.
+    pub(crate) fn with_body_rotation(mut self, body_rotation: Quat) -> Self {
+        self.body_rotation = body_rotation;
+        self
     }
 
     fn preview(rotation: Quat) -> Self {
         Self {
             rotation,
             offset: Vec3::ZERO,
+            body_rotation: rotation.conjugate(),
         }
     }
 
@@ -140,6 +156,7 @@ impl GuidePose {
         Self {
             rotation: self.rotation.slerp(next.rotation, blend),
             offset: self.offset.lerp(next.offset, blend),
+            body_rotation: self.body_rotation.slerp(next.body_rotation, blend),
         }
     }
 
@@ -180,6 +197,7 @@ pub(crate) struct RopeGuides {
     step_seconds: f32,
     preview: PreviewSamples,
     wind_baseline: Vec3,
+    turn_wind: f32,
     gust_phase: f32,
     density: [HashMap<IVec3, DensityCell>; SPREAD_STATIONS],
 }
@@ -410,6 +428,7 @@ impl RopeGuides {
                 previous: Vec::new(),
             },
             wind_baseline: Vec3::ZERO,
+            turn_wind: 0.0,
             gust_phase: 0.0,
             density: Default::default(),
         }
@@ -461,6 +480,7 @@ impl RopeGuides {
         })
     }
 
+    #[allow(dead_code)] // Used by the animated-avatar library.
     pub(crate) fn advance_head_frame<Project>(
         &mut self,
         pose: GuidePose,
@@ -474,6 +494,7 @@ impl RopeGuides {
         }
     }
 
+    #[allow(dead_code)] // Used by the animated-avatar library.
     pub(crate) fn preview_pose(&self) -> GuidePose {
         self.preview.last_pose
     }
@@ -507,7 +528,12 @@ impl RopeGuides {
     ) {
         let rod_motion = self.motion == HairMotion::Rod;
         if rod_motion {
-            self.update_wind(wind, FRAME_SECONDS * frames);
+            let elapsed = FRAME_SECONDS * frames;
+            self.update_wind(wind, elapsed);
+            let strength =
+                turn_wind_target(self.pose.body_rotation, next_pose.body_rotation, elapsed);
+            let response = 1.0 - (-elapsed / TURN_WIND_RESPONSE_SECONDS).exp();
+            self.turn_wind += (strength - self.turn_wind) * response;
         }
         let spread = rod_motion && spread_width_percent != 0;
         if spread {
@@ -521,6 +547,8 @@ impl RopeGuides {
                 .interpolate(next_pose, step as f32 / SUBSTEPS as f32);
             let spawn_direction = pose.direction_to_world(Vec3::NEG_Y);
             let fixation = HeadbandFixation::new(fixation_percent_for(spawn_direction) / 100.0);
+            let turn_wind = self.turn_wind
+                * (pose.body_rotation * Vec3::Z + TURN_WIND_LIFT * Vec3::Y);
             for strand in &mut self.strands {
                 let anchor = pose.point_to_world(strand.launch);
                 let effects = RodEffects {
@@ -529,7 +557,7 @@ impl RopeGuides {
                     spawn_direction,
                     settle_damping: ROD_SETTLE_DAMPING,
                     wiggle_damping,
-                    wind_acceleration: self.wind_baseline * strand.gust_gain,
+                    wind_acceleration: self.wind_baseline * strand.gust_gain + turn_wind,
                     spread_acceleration: if spread {
                         strand.spread_acceleration
                     } else {
@@ -652,6 +680,15 @@ impl RopeGuides {
     }
 }
 
+fn turn_wind_target(previous: Quat, next: Quat, elapsed: f32) -> f32 {
+    let delta = next * previous.conjugate();
+    let sine = Vec3::new(delta.x, delta.y, delta.z).length();
+    // The absolute half-angle cosine makes q and -q the same orientation
+    // and measures the shorter turn across the animation's wrap.
+    let speed = 2.0 * sine.atan2(delta.w.abs()) / elapsed;
+    ((speed - TURN_WIND_DEADBAND) * TURN_WIND_GAIN).clamp(0.0, MAX_TURN_WIND)
+}
+
 fn gust_gain(phase: f32, point: Vec3, heading: Vec3) -> f32 {
     let local_phase = phase - point.dot(heading) * (TAU / GUST_WAVELENGTH);
     let pulse = 0.5 + 0.5 * local_phase.sin();
@@ -749,11 +786,7 @@ pub(crate) fn rod_rest_units(index: usize, segments: usize) -> f32 {
 }
 
 fn contact(point: Vec3, world_to_avatar: Quat, avatar_to_world: Quat) -> Vec3 {
-    let mut local = rotate_about_head(point, world_to_avatar);
-    local = HEAD.push_out(local, CLEARANCE);
-    for shape in BODY_OBSTACLES {
-        local = shape.push_out(local, CLEARANCE);
-    }
+    let local = preview_hair_contact(rotate_about_head(point, world_to_avatar));
     rotate_about_head(local, avatar_to_world)
 }
 
@@ -870,6 +903,47 @@ mod tests {
         ] {
             assert!((gust_gain(phase, point, Vec3::X) - expected).abs() < 1e-6);
         }
+    }
+
+    #[test]
+    fn turn_wind_uses_the_shortest_rotation_at_either_spin_direction() {
+        let start = Quat::from_rotation_y(179.0_f32.to_radians());
+        let end = Quat::from_rotation_y(-179.0_f32.to_radians());
+        let elapsed = 0.1;
+        let expected = (2.0_f32.to_radians() / elapsed - TURN_WIND_DEADBAND) * TURN_WIND_GAIN;
+        for (before, after) in [(start, end), (end, start), (start, -end)] {
+            assert!((turn_wind_target(before, after, elapsed) - expected).abs() < 1e-5);
+        }
+        assert_eq!(turn_wind_target(start, start, elapsed), 0.0);
+        assert_eq!(
+            turn_wind_target(Quat::IDENTITY, Quat::from_rotation_z(1.0), elapsed),
+            MAX_TURN_WIND
+        );
+    }
+
+    #[test]
+    fn body_turn_lifts_hair_behind_the_avatar_without_fanning_it_sideways() {
+        let root = Vec3::new(0.075, 1.47, 0.142);
+        let still = GuidePose::from_head(Mat4::IDENTITY);
+        let mut turning = RopeGuides::for_head(&[root], 1, 0.74, still);
+        let mut resting = turning.clone();
+        let mut pose = still;
+        for sample in 1..=16 {
+            pose = still.with_body_rotation(Quat::from_rotation_z(0.1 * sample as f32));
+            turning.advance_head(pose, Vec3::ZERO, PREVIEW_PHYSICS_FRAMES, |point| point);
+            resting.advance_head(still, Vec3::ZERO, PREVIEW_PHYSICS_FRAMES, |point| point);
+        }
+        let moved = turning.strands[0].chain.points();
+        let idle = resting.strands[0].chain.points();
+        assert_eq!(moved[0], idle[0]);
+        assert!(moved.iter().all(|point| point.is_finite()));
+        assert!((moved.last().unwrap().x - idle.last().unwrap().x).abs() < 1e-5);
+        assert!(moved.last().unwrap().z > idle.last().unwrap().z + 0.01);
+        assert!(moved.last().unwrap().y > idle.last().unwrap().y);
+        for _ in 0..8 {
+            turning.advance_head(pose, Vec3::ZERO, PREVIEW_PHYSICS_FRAMES, |point| point);
+        }
+        assert!(turning.turn_wind < 0.01);
     }
 
     #[test]

@@ -27,12 +27,12 @@ embeds the mesh and texture atlases. The solver and raster shaders are local
 and the demo makes no network requests.
 
 The rod preview opens on a close-up of the hair, with room for the scalp
-and tips. Move the mouse left or right to spin the avatar
-in the plane of the screen. Move down to tilt her toward the camera or up to
-tilt her back to horizontal. Hold `A` or `D` to orbit the view around the
-avatar's own vertical axis while keeping her simulated pose. Scroll down to
-pull back and up to return to the starting close-up. Use the window close
-button to exit.
+and tips. Hold `J` or `K` to spin the avatar around the vertical axis.
+The spin ramps up to 112.5° per second.
+Hold `A` or `D` to orbit the camera. Move the mouse left or right to roll
+the avatar in the screen plane. Move down to tilt her toward the camera or
+up to tilt her back to horizontal. Scroll down to pull back and up to return
+to the starting close-up. Use the window close button to exit.
 The bending rod is the default. Shorter guides use the existing length-based
 resolution of eight links per 0.68 m, with a minimum of four. Above 87.5% of the
 longest authored guide's rest length, resolution ramps up to twelve links.
@@ -49,9 +49,12 @@ Rod motion runs at 90% of the original speed.
   through the tip, and falls off logarithmically toward the root.
 - `1` cycles baseline wind strength from 0% to 100% in 10-point steps.
   A gust travels across the guides in world space about every 5.6 seconds,
-  peaking at 70% above the baseline before settling back. At 0%, the air is
-  calm. `2` cycles eight horizontal world directions, 45° apart. Hold
+  peaking at 70% above the baseline before settling back. `2` cycles eight
+  horizontal world directions, 45° apart. Hold
   `Shift` to step backward. Wind starts at 0% with its heading toward +X/+Z.
+- Spinning or rolling the avatar adds a rearward gust with a slight upward
+  lift. Its strength follows the avatar's turn speed and fades as it comes
+  to rest.
 - Physics runs at a fixed 10 Hz. Hairlines interpolate between solved guide
   poses at the 45 FPS render target with about 100 ms of display delay.
 - Top-row `5` cycles wiggle damping from `0/4` (the original tip settling) to

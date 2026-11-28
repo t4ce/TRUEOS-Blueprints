@@ -5,6 +5,7 @@ use crate::{
     guide_followers::{FOLLOWERS_PER_GUIDE, for_each_follower_line},
     guide_neighbors::{GuideNeighbors, is_accent_guide},
     hair_rope::{MAX_SEGMENTS, rod_rest_units},
+    obstacle::preview_hair_contact,
     tip_rounding::{RootRounding, StrandPoint, for_each_rounded_span},
 };
 
@@ -52,7 +53,7 @@ impl BackHairLines {
                 let curve = &curves[index];
                 &curve.points[..usize::from(curve.point_count)]
             },
-            |index, point| curves[index].pose.point_to_world(point),
+            |index, point| curves[index].pose.point_to_world(point.position),
             phase,
             stride,
         );
@@ -66,14 +67,28 @@ impl BackHairLines {
         points_at: impl Fn(usize) -> &'a [Vec3],
         phase: f32,
     ) -> [usize; 2] {
-        self.rebuild_from(guide_count, points_at, |_, point| point, phase, 1)
+        self.rebuild_from(
+            guide_count,
+            points_at,
+            |_, point| {
+                if point.progress == 0.0 {
+                    // The authored root and launch join intentionally thread
+                    // through the head. All moving samples stay outside.
+                    point.position
+                } else {
+                    preview_hair_contact(point.position)
+                }
+            },
+            phase,
+            1,
+        )
     }
 
     fn rebuild_from<'a>(
         &mut self,
         guide_count: usize,
         points_at: impl Fn(usize) -> &'a [Vec3],
-        project: impl Fn(usize, Vec3) -> Vec3,
+        project: impl Fn(usize, StrandPoint) -> Vec3,
         phase: f32,
         stride: usize,
     ) -> [usize; 2] {
@@ -118,9 +133,9 @@ impl BackHairLines {
             let mut span =
                 |from: StrandPoint, to: StrandPoint, mid: Option<StrandPoint>, tip_link| {
                     self.strokes.push(HairLine {
-                        start: project(index, from.position),
-                        end: project(index, to.position),
-                        midpoint: mid.map(|point| project(index, point.position)),
+                        start: project(index, from),
+                        end: project(index, to),
+                        midpoint: mid.map(|point| project(index, point)),
                         start_width_px: width(from.progress),
                         end_width_px: width(to.progress),
                         midpoint_width_px: width(
@@ -240,5 +255,110 @@ mod tests {
             assert!((tip_opacity(link) - expected).abs() < 1.0e-6);
         }
         assert_eq!(tip_opacity(5), 1.0);
+    }
+
+    #[test]
+    fn preview_contact_clears_blended_strands_and_preserves_scalp_launch() {
+        use crate::obstacle::BODY_OBSTACLES;
+
+        let root = Vec3::new(0.0, 1.45, 0.09);
+        let launch = Vec3::new(0.0, 1.315, 0.09);
+        let left = Vec3::new(-0.11, 1.115, 0.09);
+        let right = Vec3::new(0.11, 1.115, 0.09);
+        let blended = left.lerp(right, 0.5);
+        let torso = BODY_OBSTACLES[2];
+        assert!(!torso.contains(left) && !torso.contains(right) && torso.contains(blended));
+
+        let guide = [
+            root,
+            launch,
+            Vec3::new(0.0, 1.24, 0.09),
+            blended,
+            Vec3::new(0.0, 0.95, 0.10),
+            Vec3::new(0.0, 0.81, 0.14),
+            Vec3::new(0.0, 0.74, 0.16),
+        ];
+        let neighbor = guide.map(|point| point + 0.01 * Vec3::X);
+        let curves = [guide, neighbor];
+        let mut lines = BackHairLines::default();
+        let counts = lines.rebuild_preview(curves.len(), |index| &curves[index], 0.0);
+
+        assert!(counts[1] > 0);
+        assert_eq!(lines.strokes[0].start, root);
+        assert_eq!(lines.strokes[0].end, launch);
+        for line in lines.strokes {
+            for point in [line.start, line.end].into_iter().chain(line.midpoint) {
+                assert!(!torso.contains(point));
+            }
+        }
+    }
+
+    #[test]
+    fn preview_spin_reduces_contact_crossings() {
+        use crate::{
+            hair_roots::back_hair_roots,
+            hair_rope::{FRAME_SECONDS, HairMotion, RodTuning, RopeGuides},
+            obstacle::BODY_OBSTACLES,
+        };
+        use glam::Quat;
+
+        let (roots, base_count) = back_hair_roots(true).unwrap();
+        let initial = Quat::from_rotation_x(0.12);
+        let mut guides =
+            RopeGuides::with_extra_roots(&roots, base_count, 0.74, initial, HairMotion::Rod);
+        let mut lines = BackHairLines::default();
+        let mut curves = vec![Vec::new(); roots.len()];
+        let crossings = |strokes: &[HairLine], chord_only: bool| {
+            strokes
+                .iter()
+                .map(|line| {
+                    let midpoint = line.midpoint.unwrap_or(line.end);
+                    [(line.start, midpoint), (midpoint, line.end)]
+                        .iter()
+                        .filter(|&&(start, end)| {
+                            start != end
+                                && BODY_OBSTACLES.iter().any(|&shape| {
+                                    (!chord_only
+                                        || (!shape.contains(start) && !shape.contains(end)))
+                                        && shape.intersects(start, end)
+                                })
+                        })
+                        .count()
+                })
+                .sum::<usize>()
+        };
+        let mut before = [0; 2];
+        let mut after = [0; 2];
+        for frame in 0..225 {
+            let roll = 1.30 * (frame as f32) * FRAME_SECONDS;
+            let rotation = Quat::from_rotation_z(-roll) * initial;
+            guides.advance(rotation, RodTuning::default());
+            if frame % 5 == 4 {
+                guides.for_each_preview_curve(|index, points| {
+                    curves[index].clear();
+                    curves[index].extend_from_slice(points);
+                });
+                lines.rebuild_from(
+                    roots.len(),
+                    |index| &curves[index],
+                    |_, p| p.position,
+                    0.0,
+                    1,
+                );
+                before[0] += crossings(&lines.strokes, false);
+                before[1] += crossings(&lines.strokes, true);
+                lines.rebuild_preview(roots.len(), |index| &curves[index], 0.0);
+                after[0] += crossings(&lines.strokes, false);
+                after[1] += crossings(&lines.strokes, true);
+            }
+        }
+        assert_eq!(
+            after[0], after[1],
+            "remaining contact is between clear samples"
+        );
+        assert!(
+            after[0] * 2 < before[0],
+            "body crossings should drop by at least half"
+        );
     }
 }

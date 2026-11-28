@@ -184,6 +184,7 @@ pub(super) struct PlacedPose<'a> {
     pub(super) positions: &'a [[f32; 3]],
     pub(super) normals: &'a [[f32; 3]],
     pub(super) head_from_bind: Mat4,
+    pub(super) body_yaw: Quat,
     pub(super) joint_world: &'a [Mat4],
     pub(super) world_offset: Vec3,
 }
@@ -409,6 +410,7 @@ impl Reel {
             }
         };
         let head = clip.head_from_bind().context("missing reel head joint")?;
+        let body_yaw = clip.body_yaw().context("missing reel hips joint")?;
         let pose = clip.skin();
         if let Some(anchor) = anchor {
             let point = ground_points(&self.probe, pose.positions)[anchor.point];
@@ -428,6 +430,7 @@ impl Reel {
             positions: &self.world_positions,
             normals: pose.normals,
             head_from_bind: Mat4::from_translation(offset) * head,
+            body_yaw,
             joint_world: pose.joint_world,
             world_offset: offset,
         })

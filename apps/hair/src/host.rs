@@ -14,39 +14,71 @@ use crate::{
 
 const TARGET_HZ: u64 = 45;
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / TARGET_HZ);
-const HELP: &str = "Hold A/D to orbit · Mouse wheel zooms · Mouse left/right spins · down tilts forward · up tilts back";
+const HELP: &str = "Hold A/D to orbit · Mouse wheel zooms · Mouse left/right rolls · down tilts forward · up tilts back";
+const SPIN_KEYS: &str = "Hold J/K to spin the avatar · ramps from 45°/s to 112.5°/s";
 const ROD_KEYS: &str =
     "1 wind strength · 2 wind direction · 5 wiggle damping · Shift reverses number steps";
 const WATER_KEYS: &str = "I/K volume  J/L flow speed  U/O viscosity";
 const RADIANS_PER_PIXEL: f32 = 0.008;
-const ORBIT_RADIANS_PER_SECOND: f32 = std::f32::consts::FRAC_PI_4;
+const TURN_RADIANS_PER_SECOND: f32 = std::f32::consts::FRAC_PI_4;
+const MAX_SPIN_RADIANS_PER_SECOND: f32 = 2.5 * TURN_RADIANS_PER_SECOND;
+const SPIN_RAMP_SECONDS: f32 = 0.30;
 const ZOOM_PER_NOTCH: f32 = 1.15;
 const FARTHEST_ZOOM: f32 = 1.0 / 3.0;
 const WIND_STRENGTH_MAX: u8 = 100;
 const WIND_STRENGTH_STEP: u8 = 10;
 
 #[derive(Default)]
-struct OrbitKeys {
-    left: bool,
-    right: bool,
+struct TurnKeys {
+    orbit: [bool; 2],
+    spin: [bool; 2],
+    spin_ramp_elapsed: f32,
 }
 
-impl OrbitKeys {
-    fn set(&mut self, scancode: i32, pressed: bool) {
-        match scancode {
-            KEY_A => self.left = pressed,
-            KEY_D => self.right = pressed,
-            _ => (),
+impl TurnKeys {
+    fn set(&mut self, scancode: i32, pressed: bool, repeat: bool, water: bool) -> bool {
+        let held = match scancode {
+            KEY_A => &mut self.orbit[0],
+            KEY_D => &mut self.orbit[1],
+            KEY_J if !water => &mut self.spin[0],
+            KEY_K if !water => &mut self.spin[1],
+            _ => return false,
+        };
+        if !repeat && *held != pressed {
+            *held = pressed;
+            if matches!(scancode, KEY_J | KEY_K) {
+                self.spin_ramp_elapsed = 0.0;
+            }
         }
+        true
     }
 
-    fn advance(&self, angle: &mut f32, elapsed: Duration) {
-        let direction = i8::from(self.right) - i8::from(self.left);
-        if direction != 0 {
-            let elapsed = elapsed.as_secs_f32().min(0.1);
-            *angle = (*angle + f32::from(direction) * elapsed * ORBIT_RADIANS_PER_SECOND)
+    fn advance(&mut self, controls: &mut Controls, elapsed: Duration) {
+        let elapsed = elapsed.as_secs_f32().min(0.1);
+        let [left, right] = self.orbit;
+        let orbit = i8::from(right) - i8::from(left);
+        if orbit != 0 {
+            controls.view_orbit = (controls.view_orbit
+                + f32::from(orbit) * elapsed * TURN_RADIANS_PER_SECOND)
                 .rem_euclid(std::f32::consts::TAU);
         }
+
+        let [left, right] = self.spin;
+        let spin = i8::from(right) - i8::from(left);
+        if spin == 0 {
+            return;
+        }
+
+        // Integrate the linear ramp separately from any time at full speed.
+        let ramp_start = self.spin_ramp_elapsed;
+        let ramp_time = elapsed.min(SPIN_RAMP_SECONDS - ramp_start);
+        self.spin_ramp_elapsed = (ramp_start + ramp_time).min(SPIN_RAMP_SECONDS);
+        let ramp_progress = (ramp_start + self.spin_ramp_elapsed) / (2.0 * SPIN_RAMP_SECONDS);
+        let ramp_rate = TURN_RADIANS_PER_SECOND
+            + ramp_progress * (MAX_SPIN_RADIANS_PER_SECOND - TURN_RADIANS_PER_SECOND);
+        let angle = ramp_time * ramp_rate + (elapsed - ramp_time) * MAX_SPIN_RADIANS_PER_SECOND;
+        controls.body_yaw =
+            (controls.body_yaw + f32::from(spin) * angle).rem_euclid(std::f32::consts::TAU);
     }
 }
 
@@ -72,11 +104,14 @@ pub(crate) fn run(
     eprintln!("Hair · {HELP}");
     if controls.water {
         eprintln!("Hair · {WATER_KEYS}");
-    } else if rod_controls_active(&controls) {
-        eprintln!("Hair · {ROD_KEYS}");
+    } else {
+        eprintln!("Hair · {SPIN_KEYS}");
+        if rod_controls_active(&controls) {
+            eprintln!("Hair · {ROD_KEYS}");
+        }
     }
     let mut fps = None;
-    let mut orbit = OrbitKeys::default();
+    let mut turns = TurnKeys::default();
     video.set_title(&window_title(&controls, fps));
     let mut pixels = vec![0; size];
     let mut shown = 0;
@@ -86,10 +121,10 @@ pub(crate) fn run(
     while frames.is_none_or(|limit| shown < limit) {
         let now = Instant::now();
         let previous_tuning = controls.rod_tuning;
-        if !video.poll(&mut controls, &mut orbit) {
+        if !video.poll(&mut controls, &mut turns) {
             break;
         }
-        orbit.advance(&mut controls.view_orbit, now.duration_since(previous_frame));
+        turns.advance(&mut controls, now.duration_since(previous_frame));
         previous_frame = now;
 
         draw(controls, &mut pixels)?;
@@ -123,16 +158,16 @@ fn window_title(controls: &Controls, fps: Option<f32>) -> String {
         )
     } else if rod_controls_active(controls) {
         format!(
-            "Hair guides{fps} · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · A/D orbit · Wind {}% toward {} (1/2)",
+            "Hair guides{fps} · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · Wind {}% toward {} (1/2)",
             controls.rod_tuning.damping_level,
             WIGGLE_DAMPING_LEVELS.len() - 1,
             controls.rod_tuning.wind_strength_percent,
             controls.rod_tuning.wind_heading_label(),
         )
     } else if let Some(motion) = controls.hair_motion {
-        format!("Hair · {}{fps} · {HELP}", motion.label())
+        format!("Hair · {}{fps} · {SPIN_KEYS} · {HELP}", motion.label())
     } else {
-        format!("Hair{fps} · {HELP}")
+        format!("Hair{fps} · {SPIN_KEYS} · {HELP}")
     }
 }
 
@@ -418,14 +453,14 @@ impl Video {
         (!driver.is_null()).then(|| unsafe { CStr::from_ptr(driver) }.to_bytes())
     }
 
-    fn poll(&self, controls: &mut Controls, orbit: &mut OrbitKeys) -> bool {
+    fn poll(&self, controls: &mut Controls, turns: &mut TurnKeys) -> bool {
         let mut event = Event { storage: [0; 7] };
         while unsafe { (self.sdl.poll_event)(&mut event) } == 1 {
             match unsafe { event.kind } {
                 QUIT => return false,
                 WINDOW_EVENT => match unsafe { event.window.event } {
                     WINDOW_CLOSE => return false,
-                    WINDOW_FOCUS_LOST => *orbit = OrbitKeys::default(),
+                    WINDOW_FOCUS_LOST => *turns = TurnKeys::default(),
                     _ => (),
                 },
                 MOUSE_MOTION => {
@@ -443,26 +478,34 @@ impl Video {
                         .then(|| unsafe { event.precise_wheel.precise_y });
                     controls.zoom = wheel_zoom(controls.zoom, unsafe { event.wheel }, precise_y);
                 }
-                kind @ (KEY_DOWN | KEY_UP)
-                    if matches!(unsafe { event.key.scancode }, KEY_A | KEY_D) =>
-                {
+                kind @ (KEY_DOWN | KEY_UP) => {
                     let key = unsafe { event.key };
-                    if key.repeat == 0 {
-                        orbit.set(key.scancode, kind == KEY_DOWN);
+                    let pressed = kind == KEY_DOWN;
+                    if turns.set(key.scancode, pressed, key.repeat != 0, controls.water) || !pressed
+                    {
+                        continue;
                     }
-                }
-                KEY_DOWN if controls.water => match unsafe { event.key.scancode } {
-                    KEY_I => controls.water_volume = (controls.water_volume + 0.1).min(2.5),
-                    KEY_K => controls.water_volume = (controls.water_volume - 0.1).max(0.15),
-                    KEY_J => controls.flow.speed = (controls.flow.speed - 0.1).max(0.4),
-                    KEY_L => controls.flow.speed = (controls.flow.speed + 0.1).min(1.5),
-                    KEY_U => controls.flow.viscosity = (controls.flow.viscosity - 0.006).max(0.022),
-                    KEY_O => controls.flow.viscosity = (controls.flow.viscosity + 0.006).min(0.12),
-                    _ => (),
-                },
-                KEY_DOWN => {
-                    let key = unsafe { event.key };
-                    rod_key(controls, key.scancode, key.repeat != 0, key.modifiers);
+                    if controls.water {
+                        match key.scancode {
+                            KEY_I => controls.water_volume = (controls.water_volume + 0.1).min(2.5),
+                            KEY_K => {
+                                controls.water_volume = (controls.water_volume - 0.1).max(0.15)
+                            }
+                            KEY_J => controls.flow.speed = (controls.flow.speed - 0.1).max(0.4),
+                            KEY_L => controls.flow.speed = (controls.flow.speed + 0.1).min(1.5),
+                            KEY_U => {
+                                controls.flow.viscosity =
+                                    (controls.flow.viscosity - 0.006).max(0.022)
+                            }
+                            KEY_O => {
+                                controls.flow.viscosity =
+                                    (controls.flow.viscosity + 0.006).min(0.12)
+                            }
+                            _ => (),
+                        }
+                    } else {
+                        rod_key(controls, key.scancode, key.repeat != 0, key.modifiers);
+                    }
                 }
                 _ => (),
             }
@@ -504,35 +547,77 @@ mod tests {
 
     #[test]
     fn held_orbit_keys_turn_at_elapsed_rate_and_cancel_each_other() {
-        let mut orbit = OrbitKeys::default();
-        let mut angle = 0.0;
+        let mut turns = TurnKeys::default();
+        let mut controls = Controls::default();
         let frame = Duration::from_millis(25);
-        orbit.advance(&mut angle, frame);
-        assert_eq!(angle, 0.0);
+        turns.advance(&mut controls, frame);
+        assert_eq!(controls.view_orbit, 0.0);
 
-        orbit.set(KEY_D, true);
+        turns.set(KEY_D, true, false, false);
         for _ in 0..80 {
-            orbit.advance(&mut angle, frame);
+            turns.advance(&mut controls, frame);
         }
-        assert!((angle - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert!((controls.view_orbit - std::f32::consts::FRAC_PI_2).abs() < 1e-5);
+        assert_eq!(controls.body_yaw, 0.0);
 
-        orbit.set(KEY_A, true);
-        let side = angle;
-        orbit.advance(&mut angle, frame);
-        assert_eq!(angle, side);
+        turns.set(KEY_A, true, false, false);
+        let side = controls.view_orbit;
+        turns.advance(&mut controls, frame);
+        assert_eq!(controls.view_orbit, side);
 
-        orbit.set(KEY_D, false);
-        orbit.advance(&mut angle, frame);
-        assert!((angle - (side - 0.025 * ORBIT_RADIANS_PER_SECOND)).abs() < 1e-6);
-        orbit.set(KEY_A, false);
-        let stopped = angle;
-        orbit.advance(&mut angle, frame);
-        assert_eq!(angle, stopped);
+        turns.set(KEY_D, false, false, false);
+        turns.advance(&mut controls, frame);
+        assert!((controls.view_orbit - (side - 0.025 * TURN_RADIANS_PER_SECOND)).abs() < 1e-6);
+        turns.set(KEY_A, false, false, false);
+        let stopped = controls.view_orbit;
+        turns.advance(&mut controls, frame);
+        assert_eq!(controls.view_orbit, stopped);
 
-        angle = 0.0;
-        orbit.set(KEY_A, true);
-        orbit.advance(&mut angle, frame);
-        assert!((angle - (std::f32::consts::TAU - 0.025 * ORBIT_RADIANS_PER_SECOND)).abs() < 1e-6);
+        controls.view_orbit = 0.0;
+        turns.set(KEY_A, true, false, false);
+        turns.advance(&mut controls, frame);
+        assert!(
+            (controls.view_orbit - (std::f32::consts::TAU - 0.025 * TURN_RADIANS_PER_SECOND)).abs()
+                < 1e-6
+        );
+    }
+
+    #[test]
+    fn held_spin_keys_turn_the_body_and_leave_water_bindings_available() {
+        let frame = Duration::from_millis(25);
+        let mut turns = TurnKeys::default();
+        let mut controls = Controls::default();
+        assert!(!turns.set(KEY_J, true, false, true));
+        assert!(!turns.set(KEY_K, true, false, true));
+        assert!(turns.set(KEY_K, true, true, false));
+        turns.advance(&mut controls, frame);
+        assert_eq!(controls.body_yaw, 0.0);
+
+        assert!(turns.set(KEY_K, true, false, false));
+        turns.advance(&mut controls, frame);
+        let first_step = controls.body_yaw;
+        assert!(first_step > TURN_RADIANS_PER_SECOND * frame.as_secs_f32());
+        assert!(first_step < MAX_SPIN_RADIANS_PER_SECOND * frame.as_secs_f32());
+        for _ in 1..40 {
+            turns.advance(&mut controls, frame);
+        }
+        let expected = MAX_SPIN_RADIANS_PER_SECOND
+            - SPIN_RAMP_SECONDS * (MAX_SPIN_RADIANS_PER_SECOND - TURN_RADIANS_PER_SECOND) * 0.5;
+        assert!((controls.body_yaw - expected).abs() < 1e-5);
+        assert_eq!(controls.view_orbit, 0.0);
+
+        assert!(turns.set(KEY_J, true, false, false));
+        let turned = controls.body_yaw;
+        turns.advance(&mut controls, frame);
+        assert_eq!(controls.body_yaw, turned);
+
+        assert!(turns.set(KEY_K, false, false, false));
+        turns.advance(&mut controls, frame);
+        assert!((controls.body_yaw - (turned - first_step)).abs() < 1e-6);
+        assert!(turns.set(KEY_J, false, false, false));
+        let released = controls.body_yaw;
+        turns.advance(&mut controls, frame);
+        assert_eq!(controls.body_yaw, released);
     }
 
     #[test]
@@ -608,13 +693,13 @@ mod tests {
         };
         assert_eq!(
             window_title(&controls, None),
-            "Hair guides · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · A/D orbit · Wind 0% toward +X/+Z (1/2)"
+            "Hair guides · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
         rod_key(&mut controls, KEY_5, false, 0);
         assert_eq!(
             window_title(&controls, Some(45.0)),
-            "Hair guides · 45.0 FPS · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · A/D orbit · Wind 10% toward +X/+Z (1/2)"
+            "Hair guides · 45.0 FPS · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · Wind 10% toward +X/+Z (1/2)"
         );
     }
 

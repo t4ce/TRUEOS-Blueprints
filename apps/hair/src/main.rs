@@ -64,6 +64,7 @@ pub(crate) struct Controls {
     pub(crate) layers: Layers,
     pub(crate) yaw: f32,
     pub(crate) view_orbit: f32,
+    pub(crate) body_yaw: f32,
     #[cfg(target_os = "linux")]
     pub(crate) zoom: f32,
     pub(crate) roll: f32,
@@ -100,6 +101,7 @@ impl Default for Controls {
                 0.0
             },
             view_orbit: 0.0,
+            body_yaw: 0.0,
             #[cfg(target_os = "linux")]
             zoom: 1.0,
             roll: 0.0,
@@ -199,7 +201,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles wiggle damping. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis. Hold A or D to orbit the camera. Move the mouse left or right to roll the avatar and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles wiggle damping. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");

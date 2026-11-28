@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Quat, Vec3};
 use procedural_hair::BackHair;
 use trueos::vgpu::{self, Device, RetainedDrawRange, RetainedMesh, RetainedMeshDescriptor};
 
@@ -21,6 +21,7 @@ pub(super) struct IdleHair<'a> {
     pub(super) hair: &'a mut BackHair,
     pub(super) retained: &'a mut RetainedHair,
     pub(super) head: Mat4,
+    pub(super) body_yaw: Quat,
     pub(super) body: &'a BodyBack,
 }
 
@@ -44,6 +45,7 @@ impl Idle {
             hair,
             retained,
             head,
+            body_yaw,
             body,
         } = state;
         let guide_count = hair.guide_count();
@@ -86,7 +88,7 @@ impl Idle {
             for frame in start..end {
                 // The visible handoff from the gesture keeps its exact last hair pose.
                 if frame != 0 {
-                    back_hair::step_frame(hair, head, acceleration(frame), || body);
+                    back_hair::step_frame(hair, head, body_yaw, acceleration(frame), || body);
                 }
                 let first_index = u32::try_from(indices.len() / size_of::<u32>())?;
                 curves.clear();
