@@ -9,14 +9,16 @@ use libloading::Library;
 
 use crate::{
     Controls, TILT_LIMIT,
-    hair_rope::{HairMotion, WIGGLE_DAMPING_LEVELS, WIND_HEADING_COUNT},
+    hair_rope::{
+        HairMotion, MAX_ROOT_LINE_WIDTH, MAX_TAPER_START_PERCENT, WIGGLE_DAMPING_LEVELS,
+        WIND_HEADING_COUNT,
+    },
 };
 
 const TARGET_HZ: u64 = 45;
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / TARGET_HZ);
 const HELP: &str = "Hold A/D to orbit · Mouse wheel zooms · Mouse left/right spins · down tilts forward · up tilts back";
-const ROD_KEYS: &str =
-    "1 wind strength · 2 wind direction · 5 wiggle damping · Shift steps backward";
+const ROD_KEYS: &str = "1 wind strength · 2 wind direction · 5 wiggle damping · 7 root width · 8 taper start · 9 two-tone grouping · 0 tip alpha · Shift steps backward";
 const WATER_KEYS: &str = "I/K volume  J/L flow speed  U/O viscosity";
 const RADIANS_PER_PIXEL: f32 = 0.008;
 const ORBIT_RADIANS_PER_SECOND: f32 = std::f32::consts::FRAC_PI_4;
@@ -24,6 +26,7 @@ const ZOOM_PER_NOTCH: f32 = 1.15;
 const FARTHEST_ZOOM: f32 = 1.0 / 3.0;
 const WIND_STRENGTH_MAX: u8 = 100;
 const WIND_STRENGTH_STEP: u8 = 10;
+const TAPER_START_STEP: u8 = 10;
 
 #[derive(Default)]
 struct OrbitKeys {
@@ -123,7 +126,19 @@ fn window_title(controls: &Controls, fps: Option<f32>) -> String {
         )
     } else if rod_controls_active(controls) {
         format!(
-            "Hair guides{fps} · Wiggle damping {}/{} (5) · A/D orbit · Wind {}% toward {} (1/2)",
+            "Hair guides{fps} · Root {}px (7) · Taper start {}% (8) · Two-tone {} (9) · Tip alpha {} (0) · Wiggle damping {}/{} (5) · A/D orbit · Wind {}% toward {} (1/2)",
+            controls.rod_tuning.root_line_width,
+            controls.rod_tuning.taper_start_percent,
+            if controls.rod_tuning.two_tone {
+                "on"
+            } else {
+                "off"
+            },
+            if controls.rod_tuning.tip_alpha {
+                "on"
+            } else {
+                "off"
+            },
             controls.rod_tuning.damping_level,
             WIGGLE_DAMPING_LEVELS.len() - 1,
             controls.rod_tuning.wind_strength_percent,
@@ -170,6 +185,18 @@ fn rod_key(controls: &mut Controls, scancode: i32, repeat: bool, modifiers: u16)
             let level = &mut controls.rod_tuning.damping_level;
             *level = cycle_index(*level, WIGGLE_DAMPING_LEVELS.len() as u8, backward);
         }
+        KEY_7 => {
+            let width = &mut controls.rod_tuning.root_line_width;
+            *width = cycle_index(*width - 1, MAX_ROOT_LINE_WIDTH, backward) + 1;
+        }
+        KEY_8 => {
+            let taper_start = &mut controls.rod_tuning.taper_start_percent;
+            let level_count = MAX_TAPER_START_PERCENT / TAPER_START_STEP + 1;
+            *taper_start = cycle_index(*taper_start / TAPER_START_STEP, level_count, backward)
+                * TAPER_START_STEP;
+        }
+        KEY_9 => controls.rod_tuning.two_tone = !controls.rod_tuning.two_tone,
+        KEY_0 => controls.rod_tuning.tip_alpha = !controls.rod_tuning.tip_alpha,
         _ => (),
     }
 }
@@ -211,6 +238,10 @@ const KEY_D: i32 = 7;
 const KEY_1: i32 = 30;
 const KEY_2: i32 = 31;
 const KEY_5: i32 = 34;
+const KEY_7: i32 = 36;
+const KEY_8: i32 = 37;
+const KEY_9: i32 = 38;
+const KEY_0: i32 = 39;
 const KEY_I: i32 = 12;
 const KEY_J: i32 = 13;
 const KEY_K: i32 = 14;
@@ -600,7 +631,7 @@ mod tests {
     }
 
     #[test]
-    fn guide_title_reports_wiggle_damping_wind_and_orbit() {
+    fn guide_title_reports_line_tuning_wiggle_damping_wind_and_orbit() {
         let mut controls = Controls {
             hair_motion: Some(HairMotion::Rod),
             water: false,
@@ -608,14 +639,59 @@ mod tests {
         };
         assert_eq!(
             window_title(&controls, None),
-            "Hair guides · Wiggle damping 0/4 (5) · A/D orbit · Wind 0% toward +X/+Z (1/2)"
+            "Hair guides · Root 1px (7) · Taper start 0% (8) · Two-tone on (9) · Tip alpha on (0) · Wiggle damping 0/4 (5) · A/D orbit · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
         rod_key(&mut controls, KEY_5, false, 0);
+        rod_key(&mut controls, KEY_7, false, 0);
         assert_eq!(
             window_title(&controls, Some(45.0)),
-            "Hair guides · 45.0 FPS · Wiggle damping 1/4 (5) · A/D orbit · Wind 10% toward +X/+Z (1/2)"
+            "Hair guides · 45.0 FPS · Root 2px (7) · Taper start 0% (8) · Two-tone on (9) · Tip alpha on (0) · Wiggle damping 1/4 (5) · A/D orbit · Wind 10% toward +X/+Z (1/2)"
         );
+    }
+
+    #[test]
+    fn top_row_eight_cycles_taper_start_without_key_repeats() {
+        let mut controls = Controls {
+            hair_motion: Some(HairMotion::Rod),
+            water: false,
+            ..Controls::default()
+        };
+        assert_eq!(controls.rod_tuning.taper_start_percent, 0);
+        for percent in [10, 20, 30, 40, 50, 60, 0] {
+            rod_key(&mut controls, KEY_8, false, 0);
+            rod_key(&mut controls, KEY_8, true, 0);
+            assert_eq!(controls.rod_tuning.taper_start_percent, percent);
+        }
+        rod_key(&mut controls, KEY_8, false, MOD_SHIFT);
+        assert_eq!(
+            controls.rod_tuning.taper_start_percent,
+            MAX_TAPER_START_PERCENT
+        );
+        rod_key(&mut controls, KEY_8, false, MOD_SHIFT);
+        assert_eq!(controls.rod_tuning.taper_start_percent, 50);
+        assert!(window_title(&controls, None).contains("Taper start 50% (8)"));
+    }
+
+    #[test]
+    fn top_row_nine_and_zero_toggle_two_tone_and_tip_alpha_independently() {
+        let mut controls = Controls {
+            hair_motion: Some(HairMotion::Rod),
+            water: false,
+            ..Controls::default()
+        };
+        assert!(controls.rod_tuning.two_tone && controls.rod_tuning.tip_alpha);
+        rod_key(&mut controls, KEY_9, false, 0);
+        rod_key(&mut controls, KEY_9, true, 0);
+        assert!(!controls.rod_tuning.two_tone && controls.rod_tuning.tip_alpha);
+        assert!(window_title(&controls, None).contains("Two-tone off (9) · Tip alpha on (0)"));
+
+        rod_key(&mut controls, KEY_0, false, 0);
+        rod_key(&mut controls, KEY_0, true, 0);
+        assert!(!controls.rod_tuning.two_tone && !controls.rod_tuning.tip_alpha);
+        rod_key(&mut controls, KEY_9, false, 0);
+        assert!(controls.rod_tuning.two_tone && !controls.rod_tuning.tip_alpha);
+        assert!(window_title(&controls, None).contains("Two-tone on (9) · Tip alpha off (0)"));
     }
 
     #[test]
@@ -636,6 +712,23 @@ mod tests {
     }
 
     #[test]
+    fn top_row_seven_cycles_root_width_without_key_repeats() {
+        let mut controls = Controls {
+            hair_motion: Some(HairMotion::Rod),
+            water: false,
+            ..Controls::default()
+        };
+        assert_eq!(controls.rod_tuning.root_line_width, 1);
+        for width in [2, 3, 4, 1] {
+            rod_key(&mut controls, KEY_7, false, 0);
+            rod_key(&mut controls, KEY_7, true, 0);
+            assert_eq!(controls.rod_tuning.root_line_width, width);
+        }
+        rod_key(&mut controls, KEY_7, false, MOD_SHIFT);
+        assert_eq!(controls.rod_tuning.root_line_width, 4);
+    }
+
+    #[test]
     fn rod_tuning_ignores_other_keys_and_modes() {
         let mut controls = Controls {
             hair_motion: Some(HairMotion::Rod),
@@ -643,7 +736,11 @@ mod tests {
             ..Controls::default()
         };
         let initial_tuning = controls.rod_tuning;
+        const TOP_ROW_SIX: i32 = 35;
         const KEYPAD_FIVE: i32 = 93;
+        const KEYPAD_SIX: i32 = 94;
+        const KEYPAD_SEVEN: i32 = 95;
+        const KEYPAD_EIGHT: i32 = 96;
         for scancode in [
             KEY_A,
             KEY_D,
@@ -651,11 +748,13 @@ mod tests {
             KEY_J,
             KEY_K,
             KEY_L,
+            TOP_ROW_SIX,
             KEYPAD_FIVE,
+            KEYPAD_SIX,
+            KEYPAD_SEVEN,
+            KEYPAD_EIGHT,
             32,
             33,
-            35,
-            36,
             43,
         ] {
             rod_key(&mut controls, scancode, false, 0);
@@ -663,14 +762,14 @@ mod tests {
         assert!(controls.rod_tuning == initial_tuning);
 
         controls.water = true;
-        for scancode in [KEY_1, KEY_2, KEY_5] {
+        for scancode in [KEY_1, KEY_2, KEY_5, KEY_7, KEY_8, KEY_9, KEY_0] {
             rod_key(&mut controls, scancode, false, 0);
         }
         assert!(controls.rod_tuning == initial_tuning);
         controls.water = false;
         for motion in [Some(HairMotion::Spring), Some(HairMotion::Rope), None] {
             controls.hair_motion = motion;
-            for scancode in [KEY_1, KEY_2, KEY_5] {
+            for scancode in [KEY_1, KEY_2, KEY_5, KEY_7, KEY_8, KEY_9, KEY_0] {
                 rod_key(&mut controls, scancode, false, 0);
             }
             assert!(controls.rod_tuning == initial_tuning);

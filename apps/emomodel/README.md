@@ -290,8 +290,9 @@ white and follow their respective fingertip joints. The right-hand outlines
 are F1 through F5, and the left-hand outlines are F1/12a, F2/12b, F3/12c,
 F4/12d, and F5/12e.
 The live reel selects 6, 12, or 24 fan triangles independently for each nail
-based on its projected span. Static and baked previews use 24 triangles
-per nail.
+based on its projected span. When Space rolls an outfit, the nail color blends
+to the shirt and sock pastel as the outfit grows. Static and baked previews
+use 24 triangles per nail.
 
 The source is [AvatarSample_B by VRoid Project](https://hub.vroid.com/en/characters/7939147878897061040/models/2292219474373673889).
 The extracted asset is distributed under the [VRoid sample terms](https://vroid.pixiv.help/hc/en-us/articles/4402394424089-VRoidPreset-A-Z).

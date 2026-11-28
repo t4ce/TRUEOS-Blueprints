@@ -22,6 +22,8 @@ const PREVIEW_PHYSICS_TICKS: u8 = 9;
 const PREVIEW_PHYSICS_FRAMES: f32 = PREVIEW_PHYSICS_TICKS as f32 / PREVIEW_FRAME_TICKS as f32;
 const PREVIEW_SPREAD_PERCENT: u8 = 130;
 pub(crate) const WIGGLE_DAMPING_LEVELS: [f32; 5] = [0.0, 0.125, 0.25, 0.375, 0.5];
+pub(crate) const MAX_ROOT_LINE_WIDTH: u8 = 4;
+pub(crate) const MAX_TAPER_START_PERCENT: u8 = 60;
 const SUBSTEPS: u32 = 4;
 const ROD_SPEED: f32 = 0.9;
 const ROD_SETTLE_DAMPING: f32 = 1.0; // Medium
@@ -80,6 +82,10 @@ pub(crate) struct RodTuning {
     pub(crate) wind_strength_percent: u8,
     pub(crate) wind_heading: u8,
     pub(crate) damping_level: u8,
+    pub(crate) root_line_width: u8,
+    pub(crate) taper_start_percent: u8,
+    pub(crate) two_tone: bool,
+    pub(crate) tip_alpha: bool,
 }
 
 impl Default for RodTuning {
@@ -88,6 +94,10 @@ impl Default for RodTuning {
             wind_strength_percent: 0,
             wind_heading: 1,
             damping_level: 0,
+            root_line_width: 1,
+            taper_start_percent: 0,
+            two_tone: true,
+            tip_alpha: true,
         }
     }
 }
@@ -608,21 +618,6 @@ impl RopeGuides {
         });
     }
 
-    pub(crate) fn write_preview_tips(&self, tips: &mut [Vec3]) {
-        debug_assert_eq!(tips.len(), self.strands.len());
-        let blend = self.preview.blend();
-        for (index, (strand, tip)) in self.strands.iter().zip(tips).enumerate() {
-            let points = strand.chain.points();
-            let last = points.len() - 1;
-            let solved = self.pose.point_to_bind(points[last]);
-            *tip = self
-                .preview
-                .previous
-                .get(index)
-                .map_or(solved, |previous| previous[last].lerp(solved, blend));
-        }
-    }
-
     pub(crate) fn for_each_line(&self, mut emit: impl FnMut(Vec3, Vec3, f32)) -> usize {
         let mut line_count = 0;
         self.for_each_preview_curve(|index, points| {
@@ -660,7 +655,7 @@ fn sample_along(points: &[Vec3], progress: f32) -> Vec3 {
     sample_at_link(points, progress * (points.len() - 1) as f32)
 }
 
-fn sample_split_rod(points: &[Vec3], progress: f32) -> Vec3 {
+pub(crate) fn sample_split_rod(points: &[Vec3], progress: f32) -> Vec3 {
     let segments = points.len() - 1;
     let rest_position = progress * (segments - 1) as f32;
     let tip_start = (segments - 2) as f32;
@@ -908,14 +903,13 @@ mod tests {
             ..RodTuning::default()
         };
         let tip = |guides: &RopeGuides| {
-            let mut tips = [Vec3::ZERO];
-            guides.write_preview_tips(&mut tips);
+            let mut tip = Vec3::ZERO;
             guides.for_each_preview_curve(|_, points| {
                 assert_eq!(points[0], root);
                 assert!(points.iter().all(|point| point.is_finite()));
-                assert_eq!(tips[0], *points.last().unwrap());
+                tip = *points.last().unwrap();
             });
-            tips[0]
+            tip
         };
         let mut last_tip = tip(&guides);
         let mut solved = Vec::new();

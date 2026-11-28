@@ -215,6 +215,7 @@ impl TopStyle {
 pub(super) struct OutfitAppearance {
     pub style: TopStyle,
     pub colors: [[u8; 3]; Surface::ALL.len()],
+    pub nail_color: [u8; 3],
     pub opacity: f32,
 }
 
@@ -223,6 +224,10 @@ impl OutfitAppearance {
         Self {
             style,
             colors: Surface::ALL.map(|surface| style.albedo(surface)),
+            nail_color: style
+                .color
+                .or(style.sock_color)
+                .map_or([255; 3], Pastel::rgb),
             opacity: 1.0,
         }
     }

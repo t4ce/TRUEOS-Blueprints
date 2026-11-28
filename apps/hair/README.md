@@ -2,9 +2,10 @@
 
 Standalone Blueprint for studying procedural back hair and airflow around
 AvatarSample_B. The bending-rod preview draws the simulated guides and their
-followers as one-pixel lines in EmoModel's back-hair root color. The cape-like
-source mesh supplies the resting length and appears with its original texture
-in the airflow study. The white, half-opacity sphere shows the head obstacle.
+followers as lines using a palette based on EmoModel's back-hair root color.
+The cape-like source mesh supplies the resting length and appears with its
+original texture in the airflow study. The white, half-opacity sphere shows
+the head obstacle.
 The translucent blue ellipsoids show five torso and neck obstacles and three
 per arm, including the hands. The proxies are fitted to the static T-pose
 and the outer clothing.
@@ -57,11 +58,23 @@ Rod motion runs at 90% of the original speed.
   `4/4` (50% more angular damping for small residual motion near the tips).
   The title shows the selected level. Hold `Shift` to cycle backward. Extra
   damping fades out during larger motions, fast head movement, or strong wind.
-- The rod preview simulates 225 guides and draws four follower lines per
-  guide. The 900 followers attach at staggered points along the three links
-  controlled by the headband. Stable angle variations give each strand its
-  own curve and tip sway. Some followers bend gently toward nearby solved
-  guide tips, with the influence fading as the guides move apart.
+- Top-row `7` cycles root width from 1 to 4 pixels. Top-row `8` cycles the
+  taper start from 0% to 60% of the guide in 10-point steps, then wraps to 0%.
+  The selected root width holds until that point, then tapers linearly. The
+  final two links are one pixel wide. Hold `Shift` to cycle backward.
+- Top-row `9` toggles two-tone hair and its grouping. Every other guide and
+  its followers use `#382B51`, 33% lighter than the base `#2A203D`. In this
+  mode, same-color guides rank as half as far away when selecting neighbors
+  by scalp position. Follower blend weights increase by 25% up to a cap below
+  the midpoint between guides. Top-row `0` independently toggles 66% opacity
+  on the second-to-last link and 50% on the last. Both toggles start on.
+- The rod preview simulates 225 guides and draws two follower lines per
+  guide. Each of the 450 followers interpolates between its guide and a nearby
+  guide chosen by its scalp position. The followers start at fixed, staggered
+  points near the headband and end at different positions along the final
+  link, with a small independent sway at the tips.
+- The line renderer adds up to three interpolated points across the final
+  four links of each strand for a slight rounding at the ends.
 
 The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter

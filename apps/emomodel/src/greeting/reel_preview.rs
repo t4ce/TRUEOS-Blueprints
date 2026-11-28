@@ -1217,6 +1217,13 @@ impl<'a> Preview<'a> {
             sky,
         );
         phases.accessory_ns = clock::monotonic_nanos() - accessory_started;
+        let [red, green, blue] = self.top_appearance.nail_color;
+        set_swatch(
+            &mut self.texture,
+            stride,
+            floor_material::WHITE_NAIL_SLOT,
+            [red, green, blue, 255],
+        );
         if let Some(color) = ink_color {
             set_swatch(&mut self.texture, stride, SKETCH_OUTLINE_SLOT, color);
         }

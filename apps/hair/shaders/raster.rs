@@ -2,9 +2,26 @@ use glam::{Quat, Vec2, Vec3, Vec4};
 use hair::ROOT_SRGB;
 
 pub(crate) use crate::geometry::{HairVertex as Vertex, Texture};
+use crate::hair_rope::MAX_ROOT_LINE_WIDTH;
 use crate::obstacle::Ellipsoid;
 
 const BACKGROUND: [u8; 4] = [229, 235, 239, 255];
+
+pub(crate) const fn lighter_hair_color(percent: u8) -> [u8; 3] {
+    let scale = 100 + percent as u32;
+    let mut color = ROOT_SRGB;
+    let mut channel = 0;
+    while channel < color.len() {
+        let scaled = (color[channel] as u32 * scale + 50) / 100;
+        color[channel] = if scaled > u8::MAX as u32 {
+            u8::MAX
+        } else {
+            scaled as u8
+        };
+        channel += 1;
+    }
+    color
+}
 
 #[derive(Clone, Copy)]
 pub(crate) struct Camera {
@@ -65,6 +82,10 @@ impl Camera {
             self.offset.y - p.dot(self.up) * self.scale,
             p.dot(self.toward),
         )
+    }
+
+    pub(crate) fn depth(self, world: Vec3) -> f32 {
+        (world - self.center).dot(self.toward)
     }
 }
 
@@ -397,9 +418,118 @@ impl<'a> Surface<'a> {
         self.line::<true>(camera.project(start), camera.project(end), color, 0.86);
     }
 
-    pub(crate) fn hair_line(&mut self, camera: Camera, start: Vec3, end: Vec3) {
-        let color = Vec3::from_array(ROOT_SRGB.map(f32::from)) / 255.0;
+    pub(crate) fn hair_line(&mut self, camera: Camera, start: Vec3, end: Vec3, color: [u8; 3]) {
+        let color = Vec3::from_array(color.map(f32::from)) / 255.0;
         self.line::<true>(camera.project(start), camera.project(end), color, 1.0);
+    }
+
+    pub(crate) fn tip_hair_line(
+        &mut self,
+        camera: Camera,
+        start: Vec3,
+        end: Vec3,
+        midpoint: Option<Vec3>,
+        color: [u8; 3],
+        alpha: f32,
+    ) {
+        if alpha <= 0.0 {
+            return;
+        }
+        let start = camera.project(start);
+        let end = camera.project(end);
+        let midpoint = midpoint.map(|point| camera.project(point));
+        let first_end = midpoint.unwrap_or(end);
+        let color = Vec3::from_array(color.map(f32::from)) / 255.0;
+        if alpha >= 1.0 {
+            self.line::<true>(start, first_end, color, 1.0);
+            if let Some(midpoint) = midpoint {
+                self.line::<true>(midpoint, end, color, 1.0);
+            }
+            return;
+        }
+
+        let join = self.blend_tip_segment(start, first_end, color, alpha, None);
+        if let Some(midpoint) = midpoint {
+            self.blend_tip_segment(midpoint, end, color, alpha, join);
+        }
+    }
+
+    fn blend_tip_segment(
+        &mut self,
+        start: Vec3,
+        end: Vec3,
+        color: Vec3,
+        alpha: f32,
+        skip_pixel: Option<usize>,
+    ) -> Option<usize> {
+        let span = end - start;
+        let along = usize::from(span.y.abs() >= span.x.abs());
+        let across = 1 - along;
+        let size = [self.width, self.height];
+        let stride = [1, self.width];
+        let end_row = end[along].floor();
+        let mut join = None;
+
+        // Read opaque depth without writing it. A split stroke shares the
+        // pixel that its first piece already blended at the join.
+        for (pixel, point, _) in stroke_samples(start, end, along, size[along]) {
+            if point[across] >= 0.0 && point[across] < size[across] as f32 {
+                let index = pixel * stride[along] + point[across] as usize * stride[across];
+                if Some(index) != skip_pixel && point.z > self.depth[index] {
+                    self.blend(index, color, alpha);
+                    if pixel as f32 == end_row {
+                        join = Some(index);
+                    }
+                }
+            }
+        }
+        join
+    }
+
+    pub(crate) fn tapered_hair_line(
+        &mut self,
+        camera: Camera,
+        start: Vec3,
+        end: Vec3,
+        start_width: f32,
+        end_width: f32,
+        root_width: f32,
+        color: [u8; 3],
+    ) {
+        if root_width <= 1.0 || (start_width <= 1.0 && end_width <= 1.0) {
+            self.hair_line(camera, start, end, color);
+            return;
+        }
+
+        let start = camera.project(start);
+        let end = camera.project(end);
+        let span = end - start;
+        let along = usize::from(span.y.abs() >= span.x.abs());
+        let across = 1 - along;
+        let size = [self.width, self.height];
+        let stride = [1, self.width];
+        let max_width = root_width.clamp(1.0, f32::from(MAX_ROOT_LINE_WIDTH));
+        let width_change = end_width - start_width;
+        let [r, g, b] = color;
+        let color = [r, g, b, 255];
+
+        // Sample once per row or column so a stroke never exceeds four pixels
+        // across its dominant axis, even when the centerline crosses a pixel edge.
+        for (pixel, point, progress) in stroke_samples(start, end, along, size[along]) {
+            // Clamp each sample so a taper can begin or end within the link.
+            let width = (start_width + width_change * progress)
+                .clamp(1.0, max_width)
+                .round();
+            let left = (point[across] + 0.5 - 0.5 * width).floor();
+            let row = pixel * stride[along];
+            for side in (left as usize)..((left + width) as usize).min(size[across]) {
+                let index = row + side * stride[across];
+                if point.z > self.depth[index] {
+                    self.pixels[index * 4..index * 4 + 4].copy_from_slice(&color);
+                    self.depth[index] = point.z;
+                }
+            }
+        }
     }
 
     fn line<const WRITE_DEPTH: bool>(&mut self, start: Vec3, end: Vec3, color: Vec3, opacity: f32) {
@@ -501,6 +631,26 @@ impl<'a> Surface<'a> {
     }
 }
 
+fn stroke_samples(
+    start: Vec3,
+    end: Vec3,
+    along: usize,
+    extent: usize,
+) -> impl Iterator<Item = (usize, Vec3, f32)> {
+    let first = start[along].min(end[along]).floor() as usize;
+    let last = (start[along].max(end[along]).floor() + 1.0) as usize;
+    let span = end[along] - start[along];
+    let inverse_span = span.recip();
+    (first..last.min(extent)).map(move |pixel| {
+        let progress = if span == 0.0 {
+            u8::from(end.z > start.z) as f32
+        } else {
+            ((pixel as f32 + 0.5 - start[along]) * inverse_span).clamp(0.0, 1.0)
+        };
+        (pixel, start.lerp(end, progress), progress)
+    })
+}
+
 // Piecewise rainbow in the same order as the FluidX3D streamline visualization.
 fn rainbow(value: f32) -> Vec3 {
     const STOPS: [(f32, Vec3); 7] = [
@@ -526,9 +676,54 @@ mod tests {
     use super::*;
 
     #[test]
-    fn hair_line_uses_the_opaque_root_color_at_one_pixel_with_depth_testing() {
+    fn hair_lines_keep_their_colors_at_one_pixel_with_depth_testing() {
         const WIDTH: usize = 5;
         const HEIGHT: usize = 5;
+        let camera = Camera {
+            right: Vec3::X,
+            up: Vec3::Y,
+            toward: Vec3::Z,
+            light: Vec3::Z,
+            center: Vec3::ZERO,
+            offset: Vec2::ZERO,
+            scale: 1.0,
+        };
+        let start = Vec3::new(2.25, -0.25, 0.5);
+        let end = Vec3::new(2.25, -4.25, 0.5);
+        let behind = 0.25 * Vec3::Z;
+        let lighter = lighter_hair_color(33);
+        assert_eq!(lighter, [56, 43, 81]);
+
+        for shade in [ROOT_SRGB, lighter] {
+            let mut pixels = [0; WIDTH * HEIGHT * 4];
+            let mut depth = [0.0; WIDTH * HEIGHT];
+            let mut surface = Surface::new(WIDTH as u32, HEIGHT as u32, &mut pixels, &mut depth);
+            surface.clear();
+            surface.depth[2 * WIDTH + 2] = 1.0;
+
+            surface.hair_line(camera, start, end, shade);
+            surface.tip_hair_line(camera, start - behind, end - behind, None, [255, 0, 0], 1.0);
+
+            let [r, g, b] = shade;
+            for y in 0..HEIGHT {
+                for x in 0..WIDTH {
+                    let (expected_color, expected_depth) = match (x, y) {
+                        (2, 2) => (BACKGROUND, 1.0),
+                        (2, _) => ([r, g, b, 255], 0.5),
+                        _ => (BACKGROUND, f32::NEG_INFINITY),
+                    };
+                    let index = y * WIDTH + x;
+                    assert_eq!(surface.pixels.as_chunks::<4>().0[index], expected_color);
+                    assert_eq!(surface.depth[index], expected_depth);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn translucent_tips_blend_once_and_respect_opaque_depth() {
+        const WIDTH: usize = 3;
+        const HEIGHT: usize = 3;
         let camera = Camera {
             right: Vec3::X,
             up: Vec3::Y,
@@ -542,30 +737,155 @@ mod tests {
         let mut depth = [0.0; WIDTH * HEIGHT];
         let mut surface = Surface::new(WIDTH as u32, HEIGHT as u32, &mut pixels, &mut depth);
         surface.clear();
-        surface.depth[2 * WIDTH + 2] = 1.0;
+        surface.depth[WIDTH] = 0.25;
+        surface.depth[WIDTH + 1] = 1.0;
 
-        let start = Vec3::new(2.25, -0.25, 0.5);
-        let end = Vec3::new(2.25, -4.25, 0.5);
-        surface.hair_line(camera, start, end);
-        let behind = 0.25 * Vec3::Z;
-        surface.line::<true>(
-            camera.project(start - behind),
-            camera.project(end - behind),
-            Vec3::X,
-            1.0,
+        let start = Vec3::new(0.10, -1.25, 0.5);
+        let end = Vec3::new(0.80, -1.25, 0.5);
+        surface.tip_hair_line(camera, start, end, None, lighter_hair_color(33), 0.5);
+        surface.tip_hair_line(
+            camera,
+            start + Vec3::X,
+            end + Vec3::X,
+            None,
+            ROOT_SRGB,
+            0.66,
+        );
+        surface.tip_hair_line(
+            camera,
+            start + 2.0 * Vec3::X,
+            end + 2.0 * Vec3::X,
+            None,
+            ROOT_SRGB,
+            0.66,
         );
 
-        let [r, g, b] = ROOT_SRGB;
-        for y in 0..HEIGHT {
-            for x in 0..WIDTH {
-                let (expected_color, expected_depth) = match (x, y) {
-                    (2, 2) => (BACKGROUND, 1.0),
-                    (2, _) => ([r, g, b, 255], 0.5),
-                    _ => (BACKGROUND, f32::NEG_INFINITY),
-                };
-                let index = y * WIDTH + x;
-                assert_eq!(surface.pixels.as_chunks::<4>().0[index], expected_color);
-                assert_eq!(surface.depth[index], expected_depth);
+        assert_eq!(camera.depth(start), 0.5);
+        for (index, &pixel) in surface.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let expected_color = match index {
+                WIDTH => [143, 139, 160, 255],
+                index if index == WIDTH + 2 => [106, 101, 122, 255],
+                _ => BACKGROUND,
+            };
+            assert_eq!(pixel, expected_color);
+        }
+        assert_eq!(surface.depth[WIDTH], 0.25);
+        assert_eq!(surface.depth[WIDTH + 1], 1.0);
+        assert_eq!(surface.depth[WIDTH + 2], f32::NEG_INFINITY);
+    }
+
+    #[test]
+    fn translucent_split_tip_blends_the_shared_midpoint_once() {
+        const SIDE: usize = 3;
+        let camera = Camera {
+            right: Vec3::X,
+            up: Vec3::Y,
+            toward: Vec3::Z,
+            light: Vec3::Z,
+            center: Vec3::ZERO,
+            offset: Vec2::ZERO,
+            scale: 1.0,
+        };
+        let mut pixels = [0; SIDE * SIDE * 4];
+        let mut depth = [0.0; SIDE * SIDE];
+        let mut surface = Surface::new(SIDE as u32, SIDE as u32, &mut pixels, &mut depth);
+        surface.clear();
+        let start = Vec3::new(0.5, -1.5, 0.5);
+        let midpoint = Vec3::new(1.5, -1.5, 0.5);
+        let end = Vec3::new(1.55, -2.5, 0.5);
+        surface.tip_hair_line(
+            camera,
+            start,
+            end,
+            Some(midpoint),
+            lighter_hair_color(33),
+            0.5,
+        );
+
+        for (index, &pixel) in surface.pixels.as_chunks::<4>().0.iter().enumerate() {
+            let expected = if [SIDE, SIDE + 1, 2 * SIDE + 1].contains(&index) {
+                [143, 139, 160, 255]
+            } else {
+                BACKGROUND
+            };
+            assert_eq!(pixel, expected);
+        }
+        assert!(
+            surface
+                .depth
+                .iter()
+                .all(|&depth| depth == f32::NEG_INFINITY)
+        );
+    }
+
+    #[test]
+    fn tapered_hair_lines_fill_centered_bands_and_respect_depth() {
+        const SIZE: usize = 9;
+        let camera = Camera {
+            right: Vec3::X,
+            up: Vec3::Y,
+            toward: Vec3::Z,
+            light: Vec3::Z,
+            center: Vec3::ZERO,
+            offset: Vec2::ZERO,
+            scale: 1.0,
+        };
+        for vertical in [false, true] {
+            let index_at = |along, across| {
+                if vertical {
+                    along * SIZE + across
+                } else {
+                    across * SIZE + along
+                }
+            };
+            let mut pixels = [0; SIZE * SIZE * 4];
+            let mut depth = [0.0; SIZE * SIZE];
+            let mut surface = Surface::new(SIZE as u32, SIZE as u32, &mut pixels, &mut depth);
+            surface.clear();
+            surface.depth[index_at(0, 2)] = 1.0;
+            let point_at = |along: f32, z| {
+                if vertical {
+                    Vec3::new(4.25, -along, z)
+                } else {
+                    Vec3::new(along, -4.25, z)
+                }
+            };
+            let shade = lighter_hair_color(33);
+            surface.tapered_hair_line(
+                camera,
+                point_at(0.5, 0.5),
+                point_at(8.5, 0.5),
+                4.0,
+                1.0,
+                4.0,
+                shade,
+            );
+            surface.tapered_hair_line(
+                camera,
+                point_at(0.5, 0.25),
+                point_at(8.5, 0.25),
+                4.0,
+                1.0,
+                4.0,
+                ROOT_SRGB,
+            );
+
+            let [red, green, blue] = shade;
+            let color = [red, green, blue, 255];
+            let expected = [2..6, 2..6, 3..6, 3..6, 3..6, 3..5, 3..5, 4..5, 4..5];
+            for (along, band) in expected.iter().enumerate() {
+                for across in 0..SIZE {
+                    let (color, depth) = if (along, across) == (0, 2) {
+                        (BACKGROUND, 1.0)
+                    } else if band.contains(&across) {
+                        (color, 0.5)
+                    } else {
+                        (BACKGROUND, f32::NEG_INFINITY)
+                    };
+                    let index = index_at(along, across);
+                    assert_eq!(surface.pixels.as_chunks::<4>().0[index], color);
+                    assert_eq!(surface.depth[index], depth);
+                }
             }
         }
     }

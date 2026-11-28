@@ -82,16 +82,17 @@ impl OutfitMotion {
         };
 
         let progress = smooth((elapsed - grow_start) as f32 / (FINISH_NS - grow_start) as f32);
-        let colors = std::array::from_fn(|surface| {
-            let start = middle.colors[surface];
-            let end = self.target.colors[surface];
+        let blend_color = |start: [u8; 3], end: [u8; 3]| {
             std::array::from_fn(|channel| {
                 mix(f32::from(start[channel]), f32::from(end[channel]), progress).round() as u8
             })
-        });
+        };
         OutfitAppearance {
             style: interpolate_fit(middle.style, self.target.style, progress),
-            colors,
+            colors: std::array::from_fn(|surface| {
+                blend_color(middle.colors[surface], self.target.colors[surface])
+            }),
+            nail_color: blend_color(middle.nail_color, self.target.nail_color),
             opacity: mix(middle.opacity, self.target.opacity, progress),
         }
     }
@@ -159,6 +160,7 @@ mod tests {
         let start = motion.sample(20);
         assert!(start.style == minimal(target.style));
         assert_eq!(start.opacity, 0.0);
+        assert_eq!(start.nail_color, [255; 3]);
         assert_eq!(
             start.colors[Surface::Fabric as usize],
             skin.colors[Surface::Skin as usize]
@@ -173,12 +175,15 @@ mod tests {
         let grown = motion.sample(20 + (FADE_NS + FINISH_NS) / 2);
         assert_eq!(grown.style.left_sleeve, 0.4);
         assert_eq!(grown.style.right_sleeve, 0.4);
+        assert_eq!(grown.nail_color, [221, 215, 249]);
         assert_ne!(grown.colors, start.colors);
         assert_ne!(grown.colors, target.colors);
         let end = motion.sample(20 + FINISH_NS);
         assert!(!motion.is_active(20 + FINISH_NS));
         assert!(end.style == target.style);
         assert_eq!(end.colors, target.colors);
+        assert_eq!(end.nail_color, end.colors[Surface::Shirt as usize]);
+        assert_eq!(end.nail_color, end.colors[Surface::Sock as usize]);
         assert_eq!(end.opacity, target.opacity);
     }
 
@@ -194,6 +199,7 @@ mod tests {
         let start = motion.sample(sample_time);
         assert!(start.style == current.style);
         assert_eq!(start.colors, current.colors);
+        assert_eq!(start.nail_color, current.nail_color);
         assert_eq!(start.opacity, current.opacity);
         let middle = motion.sample(sample_time + SHRINK_NS);
         assert!(motion.is_active(sample_time + SHRINK_NS));
@@ -217,5 +223,10 @@ mod tests {
         assert_eq!(shrinking.style.left_sleeve, 0.2);
         assert_eq!(shrinking.style.right_sleeve, 0.2);
         assert_eq!(shrinking.colors, moving.colors);
+        assert_eq!(shrinking.nail_color, moving.nail_color);
+        assert_eq!(
+            motion.sample(moving_time + FINISH_NS).nail_color,
+            Pastel::Mint.rgb()
+        );
     }
 }
