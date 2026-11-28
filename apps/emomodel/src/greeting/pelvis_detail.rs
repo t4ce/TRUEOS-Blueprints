@@ -3,13 +3,17 @@ use glam::{Vec2, Vec3};
 use serde::Deserialize;
 use trueos::vmedia::{self, ImageFormat};
 
-use super::{gpu_error, normal_detail::sample_normal};
+use super::{
+    gpu_error,
+    normal_detail::{sample_normal, sample_normal_rect},
+};
 
 const PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-pelvis-normal.png");
 const CREASE_PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-pelvis-crease-normal.png");
 const CREASE_PLACEMENT: &str = include_str!("../../assets/pelvis-crease-placement.json");
 const SIZE: usize = 24;
-const CREASE_SIZE: usize = 32;
+const CREASE_EXTENT: [usize; 2] = [155, 150];
+const CREASE_REFERENCE_SPAN: Vec2 = Vec2::new(31.0, 30.0);
 const ATLAS_SIZE: f32 = 1024.0;
 const ORIGIN: Vec2 = Vec2::new(244.0, 781.0);
 
@@ -65,10 +69,10 @@ impl PelvisDetail {
             "pelvis crease placement exceeds the body UV atlas"
         );
         Ok(Self {
-            authored: load_normal(PNG, SIZE)
+            authored: load_normal(PNG, [SIZE; 2])
                 .await
                 .context("load authored pelvis relief")?,
-            crease: load_normal(CREASE_PNG, CREASE_SIZE)
+            crease: load_normal(CREASE_PNG, CREASE_EXTENT)
                 .await
                 .context("load pelvis crease")?,
             crease_origin: origin,
@@ -99,22 +103,22 @@ impl PelvisDetail {
         if local.min_element() <= 0.0 || local.max_element() >= 1.0 {
             return Vec2::ZERO;
         }
-        let normal = sample_normal(&self.crease, CREASE_SIZE, local);
+        let normal = sample_normal_rect(&self.crease, CREASE_EXTENT, local);
         // Account for independent U/V scaling and the neutral value of 128.
         let slope = (normal.truncate() - Vec2::splat(1.0 / 255.0)) / normal.z.max(0.25);
-        (slope * Vec2::new(16.0, 26.0) / self.crease_span).clamp_length_max(0.32)
+        (slope * CREASE_REFERENCE_SPAN / self.crease_span).clamp_length_max(0.32)
     }
 }
 
-async fn load_normal(png: &[u8], size: usize) -> Result<Vec<u8>> {
+async fn load_normal(png: &[u8], [width, height]: [usize; 2]) -> Result<Vec<u8>> {
     let image = vmedia::decode(ImageFormat::Png, png)
         .await
         .map_err(gpu_error)?;
     ensure!(
-        image.info.width as usize == size
-            && image.info.height as usize == size
-            && image.info.stride_bytes as usize == size * 4
-            && image.rgba.len() == size * size * 4,
+        image.info.width as usize == width
+            && image.info.height as usize == height
+            && image.info.stride_bytes as usize == width * 4
+            && image.rgba.len() == width * height * 4,
         "unexpected pelvis normal map extent"
     );
     Ok(image.rgba)

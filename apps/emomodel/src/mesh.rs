@@ -15,9 +15,15 @@ const FRAME_FILL: f32 = 0.86;
 #[cfg(any(target_os = "trueos", test))]
 const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-skin.bin");
 #[cfg(any(target_os = "trueos", test))]
-const AUTHORED_BODY_TRIANGLES: usize = 9_924;
+const AUTHORED_BODY_TRIANGLES: usize = 9_936;
 #[cfg(any(target_os = "trueos", test))]
-const WHITE_NAIL_TRIANGLES: usize = 12;
+const WHITE_NAIL_COUNT: usize = 3;
+#[cfg(any(target_os = "trueos", test))]
+const WHITE_NAIL_FAN_TRIANGLES: usize = 24;
+#[cfg(any(target_os = "trueos", test))]
+pub(super) const WHITE_NAIL_TRIANGLES: usize = WHITE_NAIL_COUNT * WHITE_NAIL_FAN_TRIANGLES;
+#[cfg(any(target_os = "trueos", test))]
+pub(super) const NAIL_OUTLINE_VERTICES: usize = WHITE_NAIL_FAN_TRIANGLES + 1;
 #[cfg(any(target_os = "trueos", test))]
 const _: () = assert!(BACK_HAIR_SKIN.len() == AUTHORED_BODY_TRIANGLES.div_ceil(8));
 
@@ -27,6 +33,17 @@ enum CompactMaterial {
     Base,
     Satin,
     WhiteNail,
+}
+
+#[cfg(any(target_os = "trueos", test))]
+pub(super) fn white_nail_rim_step(span_pixels: f32) -> usize {
+    if span_pixels <= 6.0 {
+        4
+    } else if span_pixels <= 18.0 {
+        2
+    } else {
+        1
+    }
 }
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
@@ -69,11 +86,50 @@ impl Mesh {
     #[cfg(any(target_os = "trueos", test))]
     pub(super) fn white_nail_triangles(&self) -> Range<usize> {
         self.authored_body_start.map_or(0..0, |start| {
-            // The separated Fingernail1/12 polygon is triangulated at the end
-            // of the body primitive to keep the canonical skin vertex slots.
+            // The authored nails fill the tail of the body primitive, with
+            // their independent fans in authoring order.
             let end = start + AUTHORED_BODY_TRIANGLES;
             end - WHITE_NAIL_TRIANGLES..end
         })
+    }
+
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn white_nail_outlines(&self) -> Result<Vec<[usize; NAIL_OUTLINE_VERTICES]>> {
+        let triangles = self
+            .indices
+            .as_chunks::<3>()
+            .0
+            .get(self.white_nail_triangles())
+            .context("invalid white nail triangle range")?;
+        let mut outlines = Vec::with_capacity(triangles.len() / WHITE_NAIL_FAN_TRIANGLES);
+        for triangles in triangles.chunks_exact(WHITE_NAIL_FAN_TRIANGLES) {
+            let [center, first, _] = triangles[0].map(|index| index as usize);
+            let mut outline = [0; NAIL_OUTLINE_VERTICES];
+            outline[0] = center;
+            let mut next = first;
+            for (index, &triangle) in triangles.iter().enumerate() {
+                let [fan, rim, following] = triangle.map(|index| index as usize);
+                ensure!(
+                    fan == center && rim == next && !outline[..=index].contains(&rim),
+                    "white nail triangles are not one ordered fan"
+                );
+                outline[index + 1] = rim;
+                next = following;
+            }
+            ensure!(
+                next == first && outline.iter().all(|&index| index < self.vertex_count()),
+                "white nail outline is not a closed fan of source vertices"
+            );
+            ensure!(
+                outlines
+                    .iter()
+                    .flatten()
+                    .all(|index| !outline.contains(index)),
+                "white nail fans share a source vertex"
+            );
+            outlines.push(outline);
+        }
+        Ok(outlines)
     }
 
     #[cfg(target_os = "trueos")]
@@ -361,17 +417,47 @@ mod tests {
 
     #[test]
     fn compact_body_materials_use_only_their_authored_faces_and_split_shared_edges() {
-        let mesh =
+        let mut mesh =
             prepare_materials(crate::HUMANOID_GLB, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
         let (ordinary_sources, ordinary_indices, [ordinary_satin, ordinary_nail]) =
             mesh.compact_vertices(false);
         let (sources, indices, [satin_start, nail_start]) = mesh.compact_vertices(true);
         assert_eq!(sources.len() - ordinary_sources.len(), 32);
         assert_eq!(nail_start - satin_start, 502);
-        assert_eq!(sources.len() - nail_start, 14);
-        assert_eq!(mesh.white_nail_triangles(), 13_352..13_364);
+        assert_eq!(
+            sources.len() - nail_start,
+            WHITE_NAIL_COUNT * NAIL_OUTLINE_VERTICES
+        );
         assert_eq!(ordinary_satin, ordinary_nail);
         let nails = mesh.white_nail_triangles();
+        assert_eq!(nails.len(), WHITE_NAIL_TRIANGLES);
+        assert_eq!(nails.end, 3_440 + AUTHORED_BODY_TRIANGLES);
+        let outlines = mesh.white_nail_outlines().unwrap();
+        assert_eq!(outlines.len(), WHITE_NAIL_COUNT);
+        let outline_sources: Vec<_> = outlines.iter().flatten().copied().collect();
+        assert_eq!(outline_sources, sources[nail_start..]);
+        assert_eq!(outline_sources, ordinary_sources[ordinary_nail..]);
+        assert_eq!(
+            outline_sources
+                .iter()
+                .collect::<std::collections::BTreeSet<_>>()
+                .len(),
+            WHITE_NAIL_COUNT * NAIL_OUTLINE_VERTICES
+        );
+        for (triangles, [center, rim @ ..]) in mesh.indices.as_chunks::<3>().0[nails.clone()]
+            .chunks_exact(WHITE_NAIL_FAN_TRIANGLES)
+            .zip(&outlines)
+        {
+            for (triangle, (&rim, &following)) in triangles
+                .iter()
+                .zip(rim.iter().zip(rim.iter().cycle().skip(1)))
+            {
+                assert_eq!(
+                    *triangle,
+                    [*center, rim, following].map(|index| index as u32)
+                );
+            }
+        }
         for triangle in ordinary_indices.as_chunks::<3>().0[nails.clone()].iter() {
             assert!(
                 triangle
@@ -404,6 +490,20 @@ mod tests {
             }));
         }
         assert_eq!(satin_triangles, 908);
+
+        // A shared boundary index between the two fans must fail validation.
+        let first_fan_end = (nails.start + WHITE_NAIL_FAN_TRIANGLES) * 3;
+        mesh.indices[first_fan_end - 1] = outlines[1][1] as u32;
+        assert!(mesh.white_nail_outlines().is_err());
+    }
+
+    #[test]
+    fn white_nail_rim_uses_nested_steps_at_pixel_coverage_boundaries() {
+        assert_eq!(white_nail_rim_step(0.0), 4);
+        assert_eq!(white_nail_rim_step(6.0), 4);
+        assert_eq!(white_nail_rim_step(6.01), 2);
+        assert_eq!(white_nail_rim_step(18.0), 2);
+        assert_eq!(white_nail_rim_step(18.01), 1);
     }
 
     #[test]

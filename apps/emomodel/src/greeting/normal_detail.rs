@@ -129,16 +129,20 @@ pub(super) fn bake(
 }
 
 pub(super) fn sample_normal(rgba: &[u8], size: usize, uv: Vec2) -> Vec3 {
+    sample_normal_rect(rgba, [size, size], uv)
+}
+
+pub(super) fn sample_normal_rect(rgba: &[u8], [width, height]: [usize; 2], uv: Vec2) -> Vec3 {
     let uv = Vec2::new(uv.x.rem_euclid(1.0), uv.y.rem_euclid(1.0));
-    let pixel = uv * size as f32 - Vec2::splat(0.5);
+    let pixel = uv * Vec2::new(width as f32, height as f32) - Vec2::splat(0.5);
     let lower = pixel.floor();
     let blend = pixel - lower;
     let x = lower.x as i64;
     let y = lower.y as i64;
     let read = |x: i64, y: i64| {
-        let x = x.rem_euclid(size as i64) as usize;
-        let y = y.rem_euclid(size as i64) as usize;
-        let offset = (y * size + x) * 4;
+        let x = x.rem_euclid(width as i64) as usize;
+        let y = y.rem_euclid(height as i64) as usize;
+        let offset = (y * width + x) * 4;
         let rgb = &rgba[offset..offset + 3];
         if rgb == [0, 0, 128] {
             // This atlas uses a sentinel outside its UV islands.

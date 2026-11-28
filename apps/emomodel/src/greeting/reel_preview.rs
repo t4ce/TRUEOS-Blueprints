@@ -38,7 +38,7 @@ use crate::{
     autobs::{Bounds, Framing},
     hair_body::BodyBack,
     light,
-    mesh::Mesh,
+    mesh::{Mesh, NAIL_OUTLINE_VERTICES, white_nail_rim_step},
     top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
 };
 
@@ -413,7 +413,7 @@ pub(super) struct Preview<'a> {
     draw: ReelDraw,
     source_vertices: Vec<usize>,
     satin_start: usize,
-    nail_start: usize,
+    nail_outlines: Vec<[usize; NAIL_OUTLINE_VERTICES]>,
     satin_ramp: [[u8; 4]; back_hair::SATIN_WIDTH],
     skin_uvs: Vec<[f32; 2]>,
     body_tint: BodyTint,
@@ -508,9 +508,15 @@ impl<'a> Preview<'a> {
         .await?;
         let hairband = Hairband::load(glb, mesh).await?;
         let dress = Dress::load().await?;
-        let (source_vertices, mut compact_indices, [satin_start, nail_start]) =
+        let (mut source_vertices, mut compact_indices, [satin_start, nail_start]) =
             mesh.compact_vertices(true);
+        let nail_outlines = mesh.white_nail_outlines()?;
+        let nail_triangles = mesh.white_nail_triangles();
+        source_vertices.truncate(nail_start);
         body_tint.remap_indices(&mut compact_indices, u32::try_from(source_vertices.len())?);
+        // Static and baked views keep the full fans. The live draw inserts
+        // each adaptive fan after the fixed body and wardrobe indices.
+        compact_indices.drain(nail_triangles.start * 3..nail_triangles.end * 3);
         let eye_base = source_vertices.len() + body_tint.vertex_count();
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT as usize;
@@ -540,6 +546,7 @@ impl<'a> Preview<'a> {
         let settled = hair.clone();
         let trim_vertices = mesh.material_triangles[1].len() * 3;
         let vertex_count = geometry_vertices as usize
+            + nail_outlines.len() * NAIL_OUTLINE_VERTICES
             + strand_count * HAIR_VERTICES_PER_GUIDE
             + trim_vertices
             + dress.vertex_count()
@@ -549,6 +556,7 @@ impl<'a> Preview<'a> {
             + SPARK_VERTICES
             + LIVE_VERTICES;
         let transient_indices = floor::CONTACTS * 6
+            + nail_triangles.len() * 3
             + strand_count * HAIR_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
@@ -637,7 +645,7 @@ impl<'a> Preview<'a> {
             draw,
             source_vertices,
             satin_start,
-            nail_start,
+            nail_outlines,
             satin_ramp: back_hair::satin_ramp(),
             skin_uvs: vec![[0.0; 2]; mesh.vertex_count()],
             body_tint,
@@ -1165,7 +1173,7 @@ impl<'a> Preview<'a> {
             );
         }
         let stride = width as usize * 4;
-        if self.satin_start < self.nail_start {
+        if self.satin_start < self.source_vertices.len() {
             let texels = self.satin_ramp.as_flattened();
             let start = HAIR_PALETTE_ROW * stride + SATIN_COLUMN * 4;
             self.texture[start..start + texels.len()].copy_from_slice(texels);
@@ -1327,7 +1335,7 @@ impl<'a> Preview<'a> {
             self.skin_uvs[index] = uv;
             append(Vec3::from_array(pose.positions[index]), uv);
         }
-        for &index in &self.source_vertices[self.satin_start..self.nail_start] {
+        for &index in &self.source_vertices[self.satin_start..] {
             let normal = Vec3::from_array(pose.normals[index]);
             let column = SATIN_COLUMN as f32 + back_hair::satin_column(&lighting, normal);
             append(
@@ -1337,10 +1345,6 @@ impl<'a> Preview<'a> {
                     (HAIR_PALETTE_ROW as f32 + 0.5) / height as f32,
                 ],
             );
-        }
-        let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
-        for &index in &self.source_vertices[self.nail_start..] {
-            append(Vec3::from_array(pose.positions[index]), nail_uv);
         }
         self.body_tint.write_tiles(
             &mut self.texture,
@@ -1401,6 +1405,33 @@ impl<'a> Preview<'a> {
             next_vertex,
             self.geometry_vertices + self.top_finish.vertex_count() as u32
         );
+        let project_nail =
+            |source| view_projection.transform_point3(Vec3::from_array(pose.positions[source]));
+        let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
+        let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
+        for [center, rim @ ..] in &self.nail_outlines {
+            // Pick the detail level from each nail's projected outline.
+            let mut minimum = Vec2::splat(f32::INFINITY);
+            let mut maximum = Vec2::splat(f32::NEG_INFINITY);
+            for &source in rim.iter().step_by(4) {
+                let point = project_nail(source).truncate();
+                minimum = minimum.min(point);
+                maximum = maximum.max(point);
+            }
+            let step = white_nail_rim_step(((maximum - minimum) * half_extent).max_element());
+            append_clip_vertex(output, project_nail(*center), nail_uv);
+            for &source in rim.iter().step_by(step) {
+                append_clip_vertex(output, project_nail(source), nail_uv);
+            }
+            let segments = (rim.len() / step) as u32;
+            let first = next_vertex + 1;
+            self.indices.extend((0..segments).flat_map(|edge| {
+                [next_vertex, first + edge, first + (edge + 1) % segments]
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+            }));
+            next_vertex += 1 + segments;
+        }
         if self.hair_enabled {
             self.drape.clear();
             let drape_blend_start = frame_count.saturating_sub(super::HZ as usize);
