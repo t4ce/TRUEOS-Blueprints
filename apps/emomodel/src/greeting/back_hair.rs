@@ -1,5 +1,5 @@
 use glam::{Mat4, Vec2, Vec3};
-use procedural_hair::{BackHair, HairStroke, HairVertex, ROOT_SRGB};
+use procedural_hair::{BackHair, HairStroke, HairVertex, PHYSICS_HZ, ROOT_SRGB};
 
 use crate::hair_body::BodyBack;
 
@@ -39,11 +39,27 @@ pub(super) fn satin_column(lighting: &Lighting, posed_normal: Vec3) -> f32 {
 }
 
 pub(super) fn step(hair: &mut BackHair, head: Mat4, wind: Vec3, body: &BodyBack) {
-    hair.step(head, wind, |point| body_contact(body, point));
+    hair.step_with_elapsed(head, wind, 1.0 / f32::from(PHYSICS_HZ), |point| {
+        body_contact(body, point)
+    });
 }
 
-pub(super) fn step_with_elapsed(hair: &mut BackHair, head: Mat4, seconds: f32, body: &BodyBack) {
-    hair.step_with_elapsed(head, Vec3::ZERO, seconds, |point| body_contact(body, point));
+pub(super) fn settle(hair: &mut BackHair, head: Mat4, body: &BodyBack) {
+    for _ in 0..2 * PHYSICS_HZ {
+        step(hair, head, Vec3::ZERO, body);
+    }
+}
+
+pub(super) fn step_frame<'a>(
+    hair: &mut BackHair,
+    head: Mat4,
+    wind: Vec3,
+    prepare_body: impl FnOnce() -> &'a BodyBack,
+) {
+    hair.step_frame(head, wind, || {
+        let body = prepare_body();
+        move |point| body_contact(body, point)
+    });
 }
 
 fn body_contact(body: &BodyBack, mut point: Vec3) -> Vec3 {

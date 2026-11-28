@@ -58,21 +58,18 @@ Rod motion runs at 90% of the original speed.
   `4/4` (50% more angular damping for small residual motion near the tips).
   The title shows the selected level. Hold `Shift` to cycle backward. Extra
   damping fades out during larger motions, fast head movement, or strong wind.
-- Top-row `7` cycles root width from 1 to 4 pixels. Top-row `8` cycles the
-  taper start from 0% to 60% of the guide in 10-point steps, then wraps to 0%.
-  The selected root width holds until that point, then tapers linearly. The
-  final two links are one pixel wide. Hold `Shift` to cycle backward.
-- Top-row `9` toggles two-tone hair and its grouping. Every other guide and
-  its followers use `#8E7DAF`, sampled from the lighter strip in the original
-  back-hair atlas, alongside the base `#2A203D`. In this
-  mode, same-color guides rank as half as far away when selecting neighbors
-  by scalp position. Follower blend weights increase by 25% up to a cap below
-  the midpoint between guides. Two-tone mode starts on.
+- Strands start at 3 pixels wide, taper from halfway down, and finish at
+  one pixel.
+- The hair uses two-tone grouping. Every other guide and its followers use
+  `#5C4E6F`, sampled from the visible midtones of the authored side locks,
+  alongside the base `#2A203D`. Same-color guides rank as half as far away
+  when selecting neighbors by scalp position. Follower blend weights
+  increase by 25% up to a cap below the midpoint between guides.
 - The tip fade spans the last five links. Opacity falls gradually toward the
   tips, reaching 66% on the second-to-last link and 50% on the last.
 - The rod preview simulates 225 guides and draws two follower lines per
-  guide. Each of the 450 followers interpolates between its guide and a nearby
-  guide chosen by its scalp position. The followers start at fixed, staggered
+  guide. Each follower interpolates between its guide and a nearby guide
+  chosen by its scalp position. The followers start at fixed, staggered
   points near the headband and end at different positions along the final
   link, with a small independent sway at the tips.
 - The line renderer uses up to three extra points to round each guide's

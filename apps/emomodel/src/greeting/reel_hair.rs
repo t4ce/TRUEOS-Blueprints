@@ -1,15 +1,14 @@
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Context, Result};
-use glam::Mat4;
-use procedural_hair::{BackHair, HairCurve};
+use glam::{Mat4, Vec3};
+use procedural_hair::{BackHair, HairCurve, PHYSICS_HZ};
 use trueos::worker::{self, CorePreference, JoinHandle, Placement};
 
 use super::{SECOND_NS, back_hair, report};
 use crate::hair_body::BodyBack;
 
-const PHYSICS_HZ: u64 = 10;
-const SAMPLE_NS: u64 = SECOND_NS / PHYSICS_HZ;
+const SAMPLE_NS: u64 = SECOND_NS / PHYSICS_HZ as u64;
 
 #[derive(Clone, Copy)]
 pub(super) enum Reset {
@@ -39,7 +38,7 @@ impl Solver {
             None => (),
         }
         self.body.update(positions, &self.indices);
-        back_hair::step_with_elapsed(&mut self.hair, head, 1.0 / PHYSICS_HZ as f32, &self.body);
+        back_hair::step(&mut self.hair, head, Vec3::ZERO, &self.body);
         let mut curves = Vec::with_capacity(self.hair.guide_count());
         self.hair
             .append_loop_pose(&self.opening_drape, loop_blend, &mut curves);

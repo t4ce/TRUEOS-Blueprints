@@ -499,8 +499,10 @@ fn advance_hair<'a>(
         .head_from_bind()
         .context("missing hair root joint")?;
     let positions = animation.skin().positions;
-    body.update(positions, body_indices);
-    back_hair::step(hair, head, wind, body);
+    back_hair::step_frame(hair, head, wind, || {
+        body.update(positions, body_indices);
+        body
+    });
     Ok(positions)
 }
 
@@ -562,9 +564,7 @@ impl AvatarRenderer {
         let mut body = BodyBack::default();
         body.update(initial.skin().positions, body_indices);
         // Settle before the held opening pose, then warm the complete motion loop.
-        for _ in 0..2 * HZ {
-            back_hair::step(&mut hair, head, Vec3::ZERO, &body);
-        }
+        back_hair::settle(&mut hair, head, &body);
         let preroll = if greeting_duration.is_some() { 1 } else { 2 };
         let mut hair_frames = Vec::with_capacity(frame_count * strand_count);
         let mut loop_pose = Vec::with_capacity(strand_count);
@@ -580,6 +580,10 @@ impl AvatarRenderer {
                     wind_at(sample),
                 )?;
                 if cycle == preroll {
+                    if frame + 1 == frame_count {
+                        // The idle bake uses the final animated body's contact surface.
+                        body.update(positions, body_indices);
+                    }
                     if frame < pose_count {
                         let [[left_heel, left_toe], [right_heel, right_toe]] =
                             foot_probe.sample(positions).map(|foot| foot.points());
@@ -592,14 +596,14 @@ impl AvatarRenderer {
                     if let Some((reference, weight)) = sample.hair_reference() {
                         let start = reference * strand_count;
                         loop_pose.clear();
-                        hair.append_loop_pose(
+                        hair.append_loop_frame_pose(
                             &hair_frames[start..start + strand_count],
                             weight,
                             &mut loop_pose,
                         );
                         hair_frames.extend_from_slice(&loop_pose);
                     } else {
-                        hair.append_pose(&mut hair_frames);
+                        hair.append_frame_pose(&mut hair_frames);
                     }
                 }
             }

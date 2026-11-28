@@ -86,13 +86,19 @@ impl Idle {
             for frame in start..end {
                 // The visible handoff from the gesture keeps its exact last hair pose.
                 if frame != 0 {
-                    back_hair::step(hair, head, acceleration(frame), body);
+                    back_hair::step_frame(hair, head, acceleration(frame), || body);
                 }
                 let first_index = u32::try_from(indices.len() / size_of::<u32>())?;
                 curves.clear();
-                hair.append_pose(&mut curves);
+                hair.append_frame_pose(&mut curves);
                 hair_indices.clear();
-                retained.append(&curves, &mut vertices, &mut hair_indices, &mut visit)?;
+                retained.append(
+                    &curves,
+                    frame as f32 / super::HZ as f32,
+                    &mut vertices,
+                    &mut hair_indices,
+                    &mut visit,
+                )?;
                 indices.extend(hair_indices.iter().copied().flat_map(u32::to_le_bytes));
                 hair_ranges.push(RetainedDrawRange {
                     first_index,

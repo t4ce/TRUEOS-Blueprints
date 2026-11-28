@@ -1,35 +1,21 @@
 use anyhow::{Context, Result, bail, ensure};
 use glam::{Quat, Vec2, Vec3, Vec4};
-use hair::ROOT_SRGB;
+use hair::{BackHairLines, FOLLOWER_DRIFT_HZ, HairLine, ROOT_LINE_WIDTH_PX};
 use std::{f32::consts::TAU, io::Cursor};
 
 use crate::{
     Controls,
-    guide_followers::{FOLLOWERS_PER_GUIDE, for_each_follower_line},
-    guide_neighbors::{GuideNeighbors, is_accent_guide},
     hair_roots::{back_hair_roots, checked_triangles},
-    hair_rope::{
-        FRAME_SECONDS, HairMotion, MAX_ROOT_LINE_WIDTH, MAX_SEGMENTS, MAX_TAPER_START_PERCENT,
-        RopeGuides, rod_rest_units,
-    },
+    hair_rope::{FRAME_SECONDS, HairMotion, MAX_SEGMENTS, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
     raster::{Alpha, Camera, Finish, HairWidths, Material, Surface, Texture, Vertex},
     solver::{HAIR_REACH_RADIUS, Solver},
-    tip_rounding::{RootRounding, StrandPoint, for_each_rounded_span},
     water::WaterPass,
 };
 
 const AVATAR: &[u8] = include_bytes!("../assets/avatar.glb");
 const CLOTHING_MATERIAL: &str = "N00_005_01_Shoes_01_CLOTH (Instance)";
 const WORLD_FLOW_DOWN: Vec3 = Vec3::NEG_Y;
-const FOLLOWER_DRIFT_HZ: f32 = 0.55;
-const ROOT_TAPER_LINKS: f32 = 4.0;
-const ROOT_TAPER_MAX_PROGRESS: f32 = 0.55;
-// Opaque texel (452, 466) from the lighter strip in the embedded Back Hair atlas.
-const ACCENT_HAIR_SRGB: [u8; 3] = [142, 125, 175];
-const PENULTIMATE_TIP_ALPHA: f32 = 0.66;
-const FINAL_TIP_ALPHA: f32 = 0.50;
-const TIP_ALPHA_LINKS: usize = 5;
 
 struct Part {
     vertices: Vec<Vertex>,
@@ -59,20 +45,10 @@ impl GuideCurve {
 }
 
 struct PreviewHair {
-    neighbors: GuideNeighbors,
+    lines: BackHairLines,
     curves: Vec<GuideCurve>,
     phase: f32,
-    translucent_tips: Vec<TipStroke>,
-}
-
-struct TipStroke {
-    start: Vec3,
-    end: Vec3,
-    midpoint: Option<Vec3>,
-    depth: f32,
-    color: [u8; 3],
-    alpha: f32,
-    widths: HairWidths,
+    translucent_tips: Vec<(f32, HairLine)>,
 }
 
 pub(crate) struct Scene {
@@ -121,12 +97,10 @@ impl Scene {
         let rods = controls.hair_motion == Some(HairMotion::Rod) && !controls.water;
         let (mut roots, base_count) = back_hair_roots(rods)?;
         let preview_hair = rods.then(|| PreviewHair {
-            neighbors: GuideNeighbors::new(&roots),
+            lines: BackHairLines::default(),
             curves: vec![GuideCurve::default(); roots.len()],
             phase: 0.0,
-            translucent_tips: Vec::with_capacity(
-                TIP_ALPHA_LINKS * (1 + FOLLOWERS_PER_GUIDE) * roots.len(),
-            ),
+            translucent_tips: Vec::new(),
         });
         let pose = world_to_avatar(controls);
         let ropes = controls
@@ -303,146 +277,68 @@ impl Scene {
             drawn.triangles = water.triangles.len();
         } else {
             if rod_hair && let (Some(ropes), Some(hair)) = (&self.ropes, &mut self.preview_hair) {
-                let tuning = controls.rod_tuning;
-                let root_width = tuning.root_line_width.clamp(1, MAX_ROOT_LINE_WIDTH);
-                let root_width = f32::from(root_width);
-                let extra_width = root_width - 1.0;
-                let taper_start =
-                    f32::from(tuning.taper_start_percent.min(MAX_TAPER_START_PERCENT)) / 100.0;
-                hair.translucent_tips.clear();
                 ropes.for_each_preview_curve(|index, points| {
                     let curve = &mut hair.curves[index];
                     curve.count = points.len();
                     curve.points[..curve.count].copy_from_slice(points);
                 });
-                let mut strand = [StrandPoint::default(); MAX_SEGMENTS + 2];
-                for (index, curve) in hair.curves.iter().enumerate() {
-                    let points = curve.points();
-                    let color = if tuning.two_tone && is_accent_guide(index) {
-                        ACCENT_HAIR_SRGB
-                    } else {
-                        ROOT_SRGB
-                    };
-                    let rod_segments = points.len() - 2;
-                    let rest_scale = rod_rest_units(rod_segments, rod_segments).recip();
-                    let split_start = rod_rest_units(rod_segments - 2, rod_segments) * rest_scale;
-                    let taper_scale = (ROOT_TAPER_LINKS * rest_scale)
-                        .min(ROOT_TAPER_MAX_PROGRESS)
-                        .min(split_start - taper_start)
-                        .recip();
-                    let width = |progress: f32| {
-                        root_width - extra_width * (progress - taper_start) * taper_scale
-                    };
-                    let mut span = |from: StrandPoint,
-                                    to: StrandPoint,
-                                    mid: Option<StrandPoint>,
-                                    links_from_tip: usize| {
-                        if let Some(alpha) = tip_opacity(links_from_tip) {
-                            let midpoint = mid.map(|point| point.position);
-                            hair.translucent_tips.push(TipStroke {
-                                start: from.position,
-                                end: to.position,
-                                midpoint,
-                                depth: camera.depth(
-                                    midpoint
-                                        .unwrap_or_else(|| from.position.lerp(to.position, 0.5)),
-                                ),
-                                color,
-                                alpha,
-                                widths: HairWidths {
-                                    start: width(from.progress),
-                                    end: width(to.progress),
-                                    cap: root_width,
-                                },
-                            });
-                            return;
-                        }
-
-                        let mut line = |a: StrandPoint, b: StrandPoint| {
-                            if root_width == 1.0 {
-                                target.hair_line(camera, a.position, b.position, color);
-                            } else {
-                                target.tapered_hair_line(
-                                    camera,
-                                    a.position,
-                                    b.position,
-                                    width(a.progress),
-                                    width(b.progress),
-                                    root_width,
-                                    color,
-                                );
-                            }
-                        };
-                        if let Some(mid) = mid {
-                            line(from, mid);
-                            line(mid, to);
-                        } else {
-                            line(from, to);
-                        }
-                    };
-                    for (knot, (&position, vertex)) in points.iter().zip(&mut strand).enumerate() {
-                        *vertex = StrandPoint {
-                            position,
-                            progress: rod_rest_units(knot.saturating_sub(1), rod_segments)
-                                * rest_scale,
-                        };
+                [drawn.hair_segments, drawn.follower_segments] = hair.lines.rebuild_preview(
+                    hair.curves.len(),
+                    |index| hair.curves[index].points(),
+                    hair.phase,
+                );
+                hair.translucent_tips.clear();
+                for &line in &hair.lines.strokes {
+                    if line.opacity < 1.0 {
+                        let center = line
+                            .midpoint
+                            .unwrap_or_else(|| line.start.lerp(line.end, 0.5));
+                        hair.translucent_tips.push((camera.depth(center), line));
+                        continue;
                     }
-                    drawn.hair_segments += for_each_rounded_span(
-                        &strand[..points.len()],
-                        RootRounding::Launch {
-                            fade_links: TIP_ALPHA_LINKS,
-                        },
-                        &mut span,
-                    );
-                    for (rank, neighbor) in hair
-                        .neighbors
-                        .for_guide(index, tuning.two_tone)
-                        .into_iter()
-                        .enumerate()
-                    {
-                        if let Some(neighbor) = neighbor {
-                            let mut count = 0;
-                            for_each_follower_line(
-                                index,
-                                rank,
-                                points,
-                                hair.curves[neighbor].points(),
-                                hair.phase,
-                                tuning.two_tone,
-                                |start, end, from, to| {
-                                    if count == 0 {
-                                        strand[0] = StrandPoint {
-                                            position: start,
-                                            progress: from,
-                                        };
-                                        count = 1;
-                                    }
-                                    strand[count] = StrandPoint {
-                                        position: end,
-                                        progress: to,
-                                    };
-                                    count += 1;
-                                },
-                            );
-                            drawn.follower_segments += for_each_rounded_span(
-                                &strand[..count],
-                                RootRounding::Follower,
-                                &mut span,
-                            );
-                        }
+                    let mut draw_line = |start, end, start_width, end_width| {
+                        target.tapered_hair_line(
+                            camera,
+                            start,
+                            end,
+                            start_width,
+                            end_width,
+                            ROOT_LINE_WIDTH_PX,
+                            line.color,
+                        );
+                    };
+                    if let Some(midpoint) = line.midpoint {
+                        draw_line(
+                            line.start,
+                            midpoint,
+                            line.start_width_px,
+                            line.midpoint_width_px,
+                        );
+                        draw_line(
+                            midpoint,
+                            line.end,
+                            line.midpoint_width_px,
+                            line.end_width_px,
+                        );
+                    } else {
+                        draw_line(line.start, line.end, line.start_width_px, line.end_width_px);
                     }
                 }
                 hair.translucent_tips
-                    .sort_unstable_by(|a, b| a.depth.total_cmp(&b.depth));
-                for tip in &hair.translucent_tips {
+                    .sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+                for &(_, tip) in &hair.translucent_tips {
                     target.tip_hair_line(
                         camera,
                         tip.start,
                         tip.end,
                         tip.midpoint,
                         tip.color,
-                        tip.alpha,
-                        tip.widths,
+                        tip.opacity,
+                        HairWidths {
+                            start: tip.start_width_px,
+                            end: tip.end_width_px,
+                            cap: ROOT_LINE_WIDTH_PX,
+                        },
                     );
                 }
             }
@@ -483,17 +379,6 @@ impl Scene {
         }
         drawn
     }
-}
-
-fn tip_opacity(links_from_tip: usize) -> Option<f32> {
-    if links_from_tip >= TIP_ALPHA_LINKS {
-        return None;
-    }
-    if links_from_tip == 0 {
-        return Some(FINAL_TIP_ALPHA);
-    }
-    let progress = (links_from_tip - 1) as f32 / (TIP_ALPHA_LINKS - 1) as f32;
-    Some(PENULTIMATE_TIP_ALPHA + (1.0 - PENULTIMATE_TIP_ALPHA) * progress)
 }
 
 fn back_hair_bounds(parts: &[Part]) -> Option<(Vec3, Vec3)> {
@@ -652,14 +537,7 @@ fn reference_back_hair() -> Part {
 mod tests {
     use super::*;
     use crate::{hair_rod::HEADBAND_LINK_COUNT, hair_roots::reference_roots};
-
-    #[test]
-    fn last_five_links_fade_to_half_opacity() {
-        for (link, expected) in [0.50, 0.66, 0.745, 0.83, 0.915].into_iter().enumerate() {
-            assert!((tip_opacity(link).unwrap() - expected).abs() < 1.0e-6);
-        }
-        assert_eq!(tip_opacity(5), None);
-    }
+    use hair::{ACCENT_HAIR_SRGB, ROOT_SRGB};
 
     #[test]
     fn rod_hair_draws_two_tones_and_two_interpolated_paths_per_guide() {
@@ -682,12 +560,6 @@ mod tests {
         let drawn = scene.draw(controls, &mut pixels);
         let hair = scene.preview_hair.as_ref().unwrap();
         assert_eq!(hair.curves.len(), roots.len());
-        assert!((0..roots.len()).all(|index| {
-            hair.neighbors
-                .for_guide(index, controls.rod_tuning.two_tone)
-                .into_iter()
-                .all(|guide| guide.is_some())
-        }));
         let mut links = 0;
         scene.ropes.as_ref().unwrap().for_each_curve(|_, points| {
             links += points.len() - 1;
@@ -696,8 +568,8 @@ mod tests {
         let max_rounded_links = links + 6 * roots.len();
         assert!((links + 3 * roots.len()..=max_rounded_links).contains(&rounded_links));
         assert!(
-            (FOLLOWERS_PER_GUIDE * (max_rounded_links - HEADBAND_LINK_COUNT * roots.len())
-                ..=FOLLOWERS_PER_GUIDE * (max_rounded_links - roots.len()))
+            (2 * (max_rounded_links - HEADBAND_LINK_COUNT * roots.len())
+                ..=2 * (max_rounded_links - roots.len()))
                 .contains(&drawn.follower_segments)
         );
         assert_eq!(drawn.triangles, 0);
@@ -709,52 +581,19 @@ mod tests {
         let accent_color = [r, g, b, 255];
         assert!(pixels.as_chunks::<4>().0.contains(&root_color));
         assert!(pixels.as_chunks::<4>().0.contains(&accent_color));
-        let translucent_links = hair.translucent_tips.len();
-        assert!(translucent_links > 2 * (1 + FOLLOWERS_PER_GUIDE) * roots.len());
-        assert!(
-            hair.translucent_tips
-                .iter()
-                .any(|tip| tip.color == ACCENT_HAIR_SRGB)
+        let tips = &hair.translucent_tips;
+        assert_eq!(
+            tips.iter().filter(|(_, tip)| tip.opacity == 0.50).count(),
+            3 * roots.len()
         );
+        assert!(tips.iter().any(|(_, tip)| tip.color == ACCENT_HAIR_SRGB));
+        assert!(tips.iter().any(|(_, tip)| tip.start_width_px > 1.0));
 
         controls.layers.guides = true;
         let both = scene.draw(controls, &mut pixels);
         assert_eq!(both.hair_segments, rounded_links);
         assert_eq!(both.follower_segments, drawn.follower_segments);
         assert_eq!(both.segments, 0);
-
-        let count_hair_pixels = |pixels: &[u8]| {
-            pixels
-                .as_chunks::<4>()
-                .0
-                .iter()
-                .filter(|&&pixel| pixel == root_color || pixel == accent_color)
-                .count()
-        };
-        let narrow_pixels = count_hair_pixels(&pixels);
-
-        controls.rod_tuning.root_line_width = MAX_ROOT_LINE_WIDTH;
-        let wide = scene.draw(controls, &mut pixels);
-        assert_eq!(wide.hair_segments, rounded_links);
-        assert_eq!(wide.follower_segments, drawn.follower_segments);
-        let wide_pixels = count_hair_pixels(&pixels);
-        assert!(wide_pixels > narrow_pixels);
-
-        controls.rod_tuning.taper_start_percent = MAX_TAPER_START_PERCENT;
-        let delayed = scene.draw(controls, &mut pixels);
-        assert_eq!(delayed.follower_segments, drawn.follower_segments);
-        assert!(count_hair_pixels(&pixels) > wide_pixels);
-
-        controls.rod_tuning.two_tone = false;
-        let uniform = scene.draw(controls, &mut pixels);
-        assert_eq!(uniform.hair_segments, rounded_links);
-        assert_eq!(uniform.follower_segments, drawn.follower_segments);
-        assert!(pixels.as_chunks::<4>().0.contains(&root_color));
-        assert!(!pixels.as_chunks::<4>().0.contains(&accent_color));
-        let tips = &scene.preview_hair.as_ref().unwrap().translucent_tips;
-        assert_eq!(tips.len(), translucent_links);
-        assert!(tips.iter().all(|tip| tip.color == ROOT_SRGB));
-        assert!(tips.iter().any(|tip| tip.widths.start > 1.0));
 
         controls.layers.hair = false;
         let guides = scene.draw(controls, &mut pixels);

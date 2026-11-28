@@ -23,7 +23,6 @@ pub(crate) fn for_each_follower_line(
     points: &[Vec3],
     neighbor: &[Vec3],
     phase: f32,
-    two_tone: bool,
     mut emit: impl FnMut(Vec3, Vec3, f32, f32),
 ) -> usize {
     if points.len() < HEADBAND_LINK_COUNT + 4 || neighbor.len() < 4 {
@@ -41,11 +40,7 @@ pub(crate) fn for_each_follower_line(
     // Keep the blend on the source side of the midpoint so reciprocal links
     // occupy different positions between the same two guides.
     let mix = 0.27 + 0.16 * unit_hash(seed ^ 0x4e09_a6d1);
-    let mix = if two_tone {
-        (mix * TWO_TONE_MIX_BOOST).min(MAX_FOLLOWER_MIX)
-    } else {
-        mix
-    };
+    let mix = (mix * TWO_TONE_MIX_BOOST).min(MAX_FOLLOWER_MIX);
     let blend_at = |progress| {
         sample_split_rod(source, progress).lerp(sample_split_rod(neighbor, progress), mix)
     };
@@ -119,7 +114,7 @@ mod tests {
         neighbor: &[Vec3],
         phase: f32,
     ) -> Vec<Vec3> {
-        sampled_follower(index, rank, source, neighbor, phase, false)
+        sampled_follower(index, rank, source, neighbor, phase)
             .into_iter()
             .map(|(point, _)| point)
             .collect()
@@ -131,7 +126,6 @@ mod tests {
         source: &[Vec3],
         neighbor: &[Vec3],
         phase: f32,
-        two_tone: bool,
     ) -> Vec<(Vec3, f32)> {
         let mut points = Vec::new();
         let segments = for_each_follower_line(
@@ -140,7 +134,6 @@ mod tests {
             source,
             neighbor,
             phase,
-            two_tone,
             |start, end, start_progress, end_progress| {
                 if points.is_empty() {
                     points.push((start, start_progress));
@@ -162,7 +155,7 @@ mod tests {
         });
         let strand = follower(43, 0, &source, &neighbor, 0.0);
         let mix = strand[0].x / 0.04;
-        assert!((0.27..=0.43).contains(&mix));
+        assert!((0.3375 - 1e-6..=MAX_FOLLOWER_MIX + 1e-6).contains(&mix));
         let segments = source.len() - 2;
         let rest_length = rod_rest_units(segments, segments);
         let progress = -strand[0].y / (0.5 + mix * 0.2);
@@ -192,26 +185,17 @@ mod tests {
     }
 
     #[test]
-    fn two_tone_strengthens_the_neighbor_mix_within_the_source_half() {
+    fn neighbor_mix_stays_in_the_source_half_at_every_rank() {
         let source = rod::<13>(Vec3::ZERO, |t| -0.5 * t * Vec3::Y);
         let neighbor_offset = 0.04;
         let neighbor = rod::<9>(neighbor_offset * Vec3::X, |t| -0.5 * t * Vec3::Y);
         let mut capped = false;
         for guide in 0..32 {
             for rank in 0..FOLLOWERS_PER_GUIDE {
-                let base = sampled_follower(guide, rank, &source, &neighbor, 1.0, false);
-                let grouped = sampled_follower(guide, rank, &source, &neighbor, 1.0, true);
-                let base_mix = base[0].0.x / neighbor_offset;
-                let grouped_mix = grouped[0].0.x / neighbor_offset;
-                let boosted = base_mix * 1.25;
-                assert!((grouped_mix - boosted.min(0.475)).abs() < 1e-6);
-                assert!(grouped_mix > base_mix && grouped_mix < 0.5);
-                assert!(
-                    base.iter()
-                        .map(|(_, progress)| progress)
-                        .eq(grouped.iter().map(|(_, progress)| progress))
-                );
-                capped |= boosted > 0.475;
+                let line = sampled_follower(guide, rank, &source, &neighbor, 1.0);
+                let mix = line[0].0.x / neighbor_offset;
+                assert!((0.3375 - 1e-6..=MAX_FOLLOWER_MIX + 1e-6).contains(&mix));
+                capped |= (MAX_FOLLOWER_MIX - mix).abs() < 1e-6;
             }
         }
         assert!(capped);

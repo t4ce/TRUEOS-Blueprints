@@ -4,8 +4,6 @@ use std::{fs::File, path::PathBuf};
 use hair_rope::HairMotion;
 
 mod geometry;
-mod guide_followers;
-mod guide_neighbors;
 mod hair_rod;
 mod hair_roots;
 mod hair_rope;
@@ -17,7 +15,6 @@ mod obstacle;
 mod raster;
 mod scene;
 mod solver;
-mod tip_rounding;
 #[cfg(target_os = "trueos")]
 mod ui4;
 mod water;
@@ -202,7 +199,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles wiggle damping, and 7 cycles root width from 1 to 4 pixels. Top-row 8 cycles taper start from 0% to 60% in 10-point steps and wraps to 0%. 9 toggles two-tone hair and stronger grouping. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold A or D to orbit the view around the avatar. Move the mouse left or right to spin and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles wiggle damping. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");

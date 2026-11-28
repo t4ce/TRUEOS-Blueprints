@@ -5,7 +5,7 @@ use trueos::{
     vsys,
 };
 
-use crate::{Controls, scene::Scene};
+use crate::{Controls, hair_rope::HairMotion, scene::Scene};
 
 const FRAME_NS: u64 = 1_000_000_000 / 45;
 const KEY_A: u8 = 0x04;
@@ -30,7 +30,12 @@ fn present(
     let x = ((screen_width - width) / 2) as i32;
     let y = ((screen_height - height) / 2) as i32;
     let mut frame = Frame::open_streaming(x, y, width, height)?;
-    frame.set_title("Hair · Flow study")?;
+    let rods = controls.hair_motion == Some(HairMotion::Rod);
+    frame.set_title(if rods {
+        "Hair · Bending rod"
+    } else {
+        "Hair · Flow study"
+    })?;
     let mut scene = Scene::new(width, height, controls).map_err(|error| {
         eprintln!("hair: {error:#}");
         Error::Invalid
@@ -70,7 +75,7 @@ fn present(
                     Some('5') => controls.speed_color = !controls.speed_color,
                     Some('6') => controls.layers.reach = !controls.layers.reach,
                     Some('7') => controls.layers.body_obstacles = !controls.layers.body_obstacles,
-                    Some('8') => controls.tip_spread = !controls.tip_spread,
+                    Some('8') if !rods => controls.tip_spread = !controls.tip_spread,
                     _ => (),
                 }
             } else if event.kind == input::KEYBOARD_OUTPUT_KIND_KEY

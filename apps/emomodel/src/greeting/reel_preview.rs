@@ -547,9 +547,7 @@ impl<'a> Preview<'a> {
         );
         let mut hair = BackHair::new(initial.head_from_bind)?;
         let strand_count = hair.guide_count();
-        for _ in 0..2 * super::HZ {
-            back_hair::step(&mut hair, initial.head_from_bind, Vec3::ZERO, &body);
-        }
+        back_hair::settle(&mut hair, initial.head_from_bind, &body);
         let hair = LiveHair::new(hair, body, body_indices);
         let trim_vertices = mesh.material_triangles[1].len() * 3;
         let vertex_count = geometry_vertices as usize

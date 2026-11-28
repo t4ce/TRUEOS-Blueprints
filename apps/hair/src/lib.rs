@@ -1,6 +1,8 @@
 //! Procedural back hair shared by the Hair preview and animated avatars.
 
 mod geometry;
+mod guide_followers;
+mod guide_neighbors;
 #[path = "../shaders/hair_hull.rs"]
 mod hair_hull;
 mod hair_rod;
@@ -10,8 +12,10 @@ mod hair_roots;
 #[allow(dead_code)]
 mod hair_rope;
 mod hair_spring;
+mod line_visual;
 #[allow(dead_code)]
 mod obstacle;
+mod tip_rounding;
 
 use anyhow::Result;
 use glam::{Mat4, Vec2, Vec3};
@@ -19,7 +23,12 @@ use glam::{Mat4, Vec2, Vec3};
 pub use geometry::HairVertex;
 use hair_hull::{BACK_HAIR_PALETTE, HairHull, LockProfile, ROOT_INSET, lock_texture};
 use hair_roots::back_hair_roots;
+pub use hair_rope::PHYSICS_HZ;
 use hair_rope::{FRAME_SECONDS, GuidePose, MAX_SEGMENTS, RopeGuides};
+pub use line_visual::{
+    ACCENT_HAIR_SRGB, BackHairLines, FOLLOWER_DRIFT_HZ, HairLine, MAX_LINE_PIECES_PER_GUIDE,
+    ROOT_LINE_WIDTH_PX,
+};
 use obstacle::HEAD_CENTER;
 
 // The authored Back Hair slot in avatar.glb, without pulling the full avatar
@@ -68,7 +77,7 @@ impl BackHair {
     }
 
     /// Advance one solver sample over a positive, finite simulation interval.
-    /// A 10 Hz driver passes 0.1 seconds and interpolates the solved curves.
+    /// A sampled driver passes the physics interval and interpolates the solved curves.
     pub fn step_with_elapsed(
         &mut self,
         head_from_bind: Mat4,
@@ -89,40 +98,55 @@ impl BackHair {
         self.guides.len()
     }
 
+    /// Advance one 45 Hz baked animation frame. Body projection is prepared
+    /// only when a physics sample is due.
+    pub fn step_frame<Project>(
+        &mut self,
+        head_from_bind: Mat4,
+        wind_acceleration: Vec3,
+        prepare_projection: impl FnOnce() -> Project,
+    ) where
+        Project: FnMut(Vec3) -> Vec3,
+    {
+        self.guides.advance_head_frame(
+            GuidePose::from_head(head_from_bind),
+            wind_acceleration,
+            prepare_projection,
+        );
+    }
+
     pub fn append_pose(&self, out: &mut Vec<HairCurve>) {
         self.guides.for_each_curve(|index, points| {
             out.push(HairCurve::new(index, points, self.guides.pose));
         });
     }
 
+    /// Render interpolated guide samples attached to the current head pose.
+    pub fn append_frame_pose(&self, out: &mut Vec<HairCurve>) {
+        let pose = self.guides.preview_pose();
+        self.guides.for_each_preview_curve(|index, points| {
+            out.push(HairCurve::new(index, points, pose));
+        });
+    }
+
     /// Blend guide directions toward a full pose from `append_pose` while
     /// keeping the roots attached and preserving the lengths of the live links.
     pub fn append_loop_pose(&self, reference: &[HairCurve], blend: f32, out: &mut Vec<HairCurve>) {
-        if blend <= 0.0 {
-            self.append_pose(out);
-            return;
-        }
-        debug_assert_eq!(self.guide_count(), reference.len());
-        let pose = self.guides.pose;
-        self.guides.for_each_curve(|index, points| {
-            let mut curve = HairCurve::new(index, points, pose);
-            let target = &reference[index];
-            debug_assert_eq!(
-                (curve.index, curve.point_count),
-                (target.index, target.point_count)
-            );
-            for i in 2..points.len() {
-                let live = points[i] - points[i - 1];
-                let reference_link = target.points[i] - target.points[i - 1];
-                let direction =
-                    pose.direction_to_bind(target.pose.direction_to_world(reference_link));
-                let direction = live
-                    .lerp(direction, blend)
-                    .normalize_or(direction.normalize_or_zero());
-                curve.points[i] = curve.points[i - 1] + direction * live.length();
-            }
-            out.push(curve);
-        });
+        let start = out.len();
+        self.append_pose(out);
+        HairCurve::blend_pose_toward(&mut out[start..], reference, blend);
+    }
+
+    /// Blend the interpolated render directions toward a reference render pose.
+    pub fn append_loop_frame_pose(
+        &self,
+        reference: &[HairCurve],
+        blend: f32,
+        out: &mut Vec<HairCurve>,
+    ) {
+        let start = out.len();
+        self.append_frame_pose(out);
+        HairCurve::blend_pose_toward(&mut out[start..], reference, blend);
     }
 }
 
@@ -148,6 +172,33 @@ impl HairCurve {
 
     pub fn index(&self) -> usize {
         self.index
+    }
+
+    fn blend_pose_toward(curves: &mut [Self], reference: &[Self], blend: f32) {
+        if blend <= 0.0 {
+            return;
+        }
+        debug_assert_eq!(curves.len(), reference.len());
+        for (curve, target) in curves.iter_mut().zip(reference) {
+            debug_assert_eq!(
+                (curve.index, curve.point_count),
+                (target.index, target.point_count)
+            );
+            let mut previous = curve.points[1];
+            for i in 2..usize::from(curve.point_count) {
+                let current = curve.points[i];
+                let live = current - previous;
+                previous = current;
+                let reference_link = target.points[i] - target.points[i - 1];
+                let direction = curve
+                    .pose
+                    .direction_to_bind(target.pose.direction_to_world(reference_link));
+                let direction = live
+                    .lerp(direction, blend)
+                    .normalize_or(direction.normalize_or_zero());
+                curve.points[i] = curve.points[i - 1] + direction * live.length();
+            }
+        }
     }
 
     /// Blend solved guide shapes in bind space and attach them to the current head pose.
@@ -250,6 +301,46 @@ mod tests {
     use glam::Quat;
 
     use super::*;
+
+    #[test]
+    fn baked_frames_sample_body_contact_at_ten_hz_and_follow_the_head() {
+        let mut hair = BackHair::new(Mat4::IDENTITY).unwrap();
+        let mut displayed = Vec::new();
+        hair.append_frame_pose(&mut displayed);
+        let root = displayed[0].points[0];
+        let mut previous_tip = *displayed[0].points[..usize::from(displayed[0].point_count)]
+            .last()
+            .unwrap();
+        let mut sampled_at = Vec::new();
+        let mut interpolated = 0;
+        for frame in 1..=45 {
+            let head = Mat4::from_rotation_translation(
+                Quat::from_rotation_z(frame as f32 * 0.012),
+                Vec3::Y * (frame as f32 * 0.002),
+            );
+            let sample_count = sampled_at.len();
+            hair.step_frame(head, Vec3::X, || {
+                sampled_at.push(frame);
+                |point| point
+            });
+            displayed.clear();
+            hair.append_frame_pose(&mut displayed);
+            let curve = &displayed[0];
+            assert!(
+                curve
+                    .pose
+                    .point_to_world(curve.points[0])
+                    .abs_diff_eq(head.transform_point3(root), 1e-6)
+            );
+            let tip = curve.points[usize::from(curve.point_count) - 1];
+            if sample_count == sampled_at.len() && previous_tip.distance(tip) > 1e-5 {
+                interpolated += 1;
+            }
+            previous_tip = tip;
+        }
+        assert_eq!(sampled_at, [5, 9, 14, 18, 23, 27, 32, 36, 41, 45]);
+        assert!(interpolated > 25);
+    }
 
     #[test]
     fn interpolated_slow_samples_follow_the_current_head() {

@@ -15,15 +15,16 @@ pub(crate) const POINTS: usize = 13;
 pub(crate) const MAX_SEGMENTS: usize = 13;
 pub(crate) const TIP_LINK_FRACTION: f32 = 2.0 / 3.0;
 pub(crate) const GRAVITY: Vec3 = Vec3::new(0.0, -9.81, 0.0);
-pub(crate) const FRAME_SECONDS: f32 = 1.0 / 45.0;
+const FRAME_HZ: u8 = 45;
+pub(crate) const FRAME_SECONDS: f32 = 1.0 / FRAME_HZ as f32;
+pub const PHYSICS_HZ: u8 = 10;
 // Half-frame units give both 45 FPS and 10 Hz exact integer periods.
-const PREVIEW_FRAME_TICKS: u8 = 2;
-const PREVIEW_PHYSICS_TICKS: u8 = 9;
+const PREVIEW_FRAME_TICKS: u8 = PHYSICS_HZ;
+const PREVIEW_PHYSICS_TICKS: u8 = FRAME_HZ;
 const PREVIEW_PHYSICS_FRAMES: f32 = PREVIEW_PHYSICS_TICKS as f32 / PREVIEW_FRAME_TICKS as f32;
-const PREVIEW_SPREAD_PERCENT: u8 = 130;
+const GUIDE_SPREAD_PERCENT: u8 = 130;
 pub(crate) const WIGGLE_DAMPING_LEVELS: [f32; 5] = [0.0, 0.125, 0.25, 0.375, 0.5];
 pub(crate) const MAX_ROOT_LINE_WIDTH: u8 = 4;
-pub(crate) const MAX_TAPER_START_PERCENT: u8 = 60;
 const SUBSTEPS: u32 = 4;
 const ROD_SPEED: f32 = 0.9;
 const ROD_SETTLE_DAMPING: f32 = 1.0; // Medium
@@ -82,9 +83,6 @@ pub(crate) struct RodTuning {
     pub(crate) wind_strength_percent: u8,
     pub(crate) wind_heading: u8,
     pub(crate) damping_level: u8,
-    pub(crate) root_line_width: u8,
-    pub(crate) taper_start_percent: u8,
-    pub(crate) two_tone: bool,
 }
 
 impl Default for RodTuning {
@@ -93,9 +91,6 @@ impl Default for RodTuning {
             wind_strength_percent: 0,
             wind_heading: 1,
             damping_level: 0,
-            root_line_width: 1,
-            taper_start_percent: 0,
-            two_tone: true,
         }
     }
 }
@@ -192,7 +187,7 @@ pub(crate) struct RopeGuides {
 #[derive(Clone)]
 struct PreviewSamples {
     elapsed: u8,
-    last_rotation: Quat,
+    last_pose: GuidePose,
     previous: Vec<[Vec3; MAX_SEGMENTS + 1]>,
 }
 
@@ -411,7 +406,7 @@ impl RopeGuides {
             step_seconds: FRAME_SECONDS * speed / SUBSTEPS as f32,
             preview: PreviewSamples {
                 elapsed: 0,
-                last_rotation: pose.rotation,
+                last_pose: pose,
                 previous: Vec::new(),
             },
             wind_baseline: Vec3::ZERO,
@@ -421,26 +416,27 @@ impl RopeGuides {
     }
 
     pub(crate) fn advance(&mut self, rotation: Quat, tuning: RodTuning) {
-        let (rotation, frames) = if self.motion == HairMotion::Rod {
-            let Some(rotation) = self.preview_step(rotation) else {
+        let pose = GuidePose::preview(rotation);
+        let (pose, frames) = if self.motion == HairMotion::Rod {
+            let Some(pose) = self.preview_step(pose) else {
                 return;
             };
-            (rotation, PREVIEW_PHYSICS_FRAMES)
+            (pose, PREVIEW_PHYSICS_FRAMES)
         } else {
-            (rotation, 1.0)
+            (pose, 1.0)
         };
         self.advance_frame(
-            GuidePose::preview(rotation),
+            pose,
             tuning.wind_target(),
-            PREVIEW_SPREAD_PERCENT,
+            GUIDE_SPREAD_PERCENT,
             frames,
             WIGGLE_DAMPING_LEVELS[usize::from(tuning.damping_level)],
             |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
         );
     }
 
-    fn preview_step(&mut self, rotation: Quat) -> Option<Quat> {
-        let last_rotation = std::mem::replace(&mut self.preview.last_rotation, rotation);
+    fn preview_step(&mut self, pose: GuidePose) -> Option<GuidePose> {
+        let last_pose = std::mem::replace(&mut self.preview.last_pose, pose);
         self.preview.elapsed += PREVIEW_FRAME_TICKS;
         if self.preview.elapsed < PREVIEW_PHYSICS_TICKS {
             return None;
@@ -455,13 +451,31 @@ impl RopeGuides {
             }
         }
 
-        // Every other sample falls halfway between two rendered frames.
+        // Sample at the physics tick, between the previous and current frames.
         self.preview.elapsed -= PREVIEW_PHYSICS_TICKS;
         Some(if self.preview.elapsed == 0 {
-            rotation
+            pose
         } else {
-            last_rotation.slerp(rotation, 0.5)
+            let fraction = 1.0 - f32::from(self.preview.elapsed) / f32::from(PREVIEW_FRAME_TICKS);
+            last_pose.interpolate(pose, fraction)
         })
+    }
+
+    pub(crate) fn advance_head_frame<Project>(
+        &mut self,
+        pose: GuidePose,
+        wind: Vec3,
+        prepare_projection: impl FnOnce() -> Project,
+    ) where
+        Project: FnMut(Vec3) -> Vec3,
+    {
+        if let Some(pose) = self.preview_step(pose) {
+            self.advance_head(pose, wind, PREVIEW_PHYSICS_FRAMES, prepare_projection());
+        }
+    }
+
+    pub(crate) fn preview_pose(&self) -> GuidePose {
+        self.preview.last_pose
     }
 
     #[allow(dead_code)] // Used by the animated-avatar library.
@@ -472,9 +486,14 @@ impl RopeGuides {
         frames: f32,
         mut project: impl FnMut(Vec3) -> Vec3,
     ) {
-        self.advance_frame(pose, wind, 100, frames, 0.0, |pose, point| {
-            project(pose.head_contact(point))
-        });
+        self.advance_frame(
+            pose,
+            wind,
+            GUIDE_SPREAD_PERCENT,
+            frames,
+            0.0,
+            |pose, point| project(pose.head_contact(point)),
+        );
     }
 
     fn advance_frame(
@@ -1086,7 +1105,7 @@ mod tests {
             guides
         };
         let base = settle(0);
-        let spread = settle(PREVIEW_SPREAD_PERCENT);
+        let spread = settle(GUIDE_SPREAD_PERCENT);
         let tip_width = |guides: &RopeGuides| {
             let (min, max) = guides
                 .strands
