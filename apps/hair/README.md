@@ -63,18 +63,21 @@ Rod motion runs at 90% of the original speed.
   The selected root width holds until that point, then tapers linearly. The
   final two links are one pixel wide. Hold `Shift` to cycle backward.
 - Top-row `9` toggles two-tone hair and its grouping. Every other guide and
-  its followers use `#382B51`, 33% lighter than the base `#2A203D`. In this
+  its followers use `#8E7DAF`, sampled from the lighter strip in the original
+  back-hair atlas, alongside the base `#2A203D`. In this
   mode, same-color guides rank as half as far away when selecting neighbors
   by scalp position. Follower blend weights increase by 25% up to a cap below
-  the midpoint between guides. Top-row `0` independently toggles 66% opacity
-  on the second-to-last link and 50% on the last. Both toggles start on.
+  the midpoint between guides. Two-tone mode starts on.
+- The tip fade spans the last five links. Opacity falls gradually toward the
+  tips, reaching 66% on the second-to-last link and 50% on the last.
 - The rod preview simulates 225 guides and draws two follower lines per
   guide. Each of the 450 followers interpolates between its guide and a nearby
   guide chosen by its scalp position. The followers start at fixed, staggered
   points near the headband and end at different positions along the final
   link, with a small independent sway at the tips.
-- The line renderer adds up to three interpolated points across the final
-  four links of each strand for a slight rounding at the ends.
+- The line renderer uses up to three extra points to round each guide's
+  launch turn at the scalp. Follower roots and all tips use subtle midpoint
+  rounding.
 
 The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter

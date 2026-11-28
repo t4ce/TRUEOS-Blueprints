@@ -13,9 +13,9 @@ use crate::{
         RopeGuides, rod_rest_units,
     },
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
-    raster::{Alpha, Camera, Finish, Material, Surface, Texture, Vertex, lighter_hair_color},
+    raster::{Alpha, Camera, Finish, HairWidths, Material, Surface, Texture, Vertex},
     solver::{HAIR_REACH_RADIUS, Solver},
-    tip_rounding::{StrandPoint, for_each_rounded_span},
+    tip_rounding::{RootRounding, StrandPoint, for_each_rounded_span},
     water::WaterPass,
 };
 
@@ -25,9 +25,11 @@ const WORLD_FLOW_DOWN: Vec3 = Vec3::NEG_Y;
 const FOLLOWER_DRIFT_HZ: f32 = 0.55;
 const ROOT_TAPER_LINKS: f32 = 4.0;
 const ROOT_TAPER_MAX_PROGRESS: f32 = 0.55;
-const TIP_PROGRESS_EPSILON: f32 = 1e-6;
-const ACCENT_HAIR_SRGB: [u8; 3] = lighter_hair_color(33);
-const TIP_ALPHA: [f32; 2] = [0.66, 0.50];
+// Opaque texel (452, 466) from the lighter strip in the embedded Back Hair atlas.
+const ACCENT_HAIR_SRGB: [u8; 3] = [142, 125, 175];
+const PENULTIMATE_TIP_ALPHA: f32 = 0.66;
+const FINAL_TIP_ALPHA: f32 = 0.50;
+const TIP_ALPHA_LINKS: usize = 5;
 
 struct Part {
     vertices: Vec<Vertex>,
@@ -70,6 +72,7 @@ struct TipStroke {
     depth: f32,
     color: [u8; 3],
     alpha: f32,
+    widths: HairWidths,
 }
 
 pub(crate) struct Scene {
@@ -121,7 +124,9 @@ impl Scene {
             neighbors: GuideNeighbors::new(&roots),
             curves: vec![GuideCurve::default(); roots.len()],
             phase: 0.0,
-            translucent_tips: Vec::with_capacity(2 * (1 + FOLLOWERS_PER_GUIDE) * roots.len()),
+            translucent_tips: Vec::with_capacity(
+                TIP_ALPHA_LINKS * (1 + FOLLOWERS_PER_GUIDE) * roots.len(),
+            ),
         });
         let pose = world_to_avatar(controls);
         let ropes = controls
@@ -321,7 +326,6 @@ impl Scene {
                     let rod_segments = points.len() - 2;
                     let rest_scale = rod_rest_units(rod_segments, rod_segments).recip();
                     let split_start = rod_rest_units(rod_segments - 2, rod_segments) * rest_scale;
-                    let final_link = rod_rest_units(rod_segments - 1, rod_segments) * rest_scale;
                     let taper_scale = (ROOT_TAPER_LINKS * rest_scale)
                         .min(ROOT_TAPER_MAX_PROGRESS)
                         .min(split_start - taper_start)
@@ -331,10 +335,9 @@ impl Scene {
                     };
                     let mut span = |from: StrandPoint,
                                     to: StrandPoint,
-                                    mid: Option<StrandPoint>| {
-                        if tuning.tip_alpha && from.progress + TIP_PROGRESS_EPSILON >= split_start {
-                            let style =
-                                usize::from(from.progress + TIP_PROGRESS_EPSILON >= final_link);
+                                    mid: Option<StrandPoint>,
+                                    links_from_tip: usize| {
+                        if let Some(alpha) = tip_opacity(links_from_tip) {
                             let midpoint = mid.map(|point| point.position);
                             hair.translucent_tips.push(TipStroke {
                                 start: from.position,
@@ -345,7 +348,12 @@ impl Scene {
                                         .unwrap_or_else(|| from.position.lerp(to.position, 0.5)),
                                 ),
                                 color,
-                                alpha: TIP_ALPHA[style],
+                                alpha,
+                                widths: HairWidths {
+                                    start: width(from.progress),
+                                    end: width(to.progress),
+                                    cap: root_width,
+                                },
                             });
                             return;
                         }
@@ -379,8 +387,13 @@ impl Scene {
                                 * rest_scale,
                         };
                     }
-                    drawn.hair_segments +=
-                        for_each_rounded_span(&strand[..points.len()], &mut span);
+                    drawn.hair_segments += for_each_rounded_span(
+                        &strand[..points.len()],
+                        RootRounding::Launch {
+                            fade_links: TIP_ALPHA_LINKS,
+                        },
+                        &mut span,
+                    );
                     for (rank, neighbor) in hair
                         .neighbors
                         .for_guide(index, tuning.two_tone)
@@ -411,8 +424,11 @@ impl Scene {
                                     count += 1;
                                 },
                             );
-                            drawn.follower_segments +=
-                                for_each_rounded_span(&strand[..count], &mut span);
+                            drawn.follower_segments += for_each_rounded_span(
+                                &strand[..count],
+                                RootRounding::Follower,
+                                &mut span,
+                            );
                         }
                     }
                 }
@@ -426,6 +442,7 @@ impl Scene {
                         tip.midpoint,
                         tip.color,
                         tip.alpha,
+                        tip.widths,
                     );
                 }
             }
@@ -466,6 +483,17 @@ impl Scene {
         }
         drawn
     }
+}
+
+fn tip_opacity(links_from_tip: usize) -> Option<f32> {
+    if links_from_tip >= TIP_ALPHA_LINKS {
+        return None;
+    }
+    if links_from_tip == 0 {
+        return Some(FINAL_TIP_ALPHA);
+    }
+    let progress = (links_from_tip - 1) as f32 / (TIP_ALPHA_LINKS - 1) as f32;
+    Some(PENULTIMATE_TIP_ALPHA + (1.0 - PENULTIMATE_TIP_ALPHA) * progress)
 }
 
 fn back_hair_bounds(parts: &[Part]) -> Option<(Vec3, Vec3)> {
@@ -626,6 +654,14 @@ mod tests {
     use crate::{hair_rod::HEADBAND_LINK_COUNT, hair_roots::reference_roots};
 
     #[test]
+    fn last_five_links_fade_to_half_opacity() {
+        for (link, expected) in [0.50, 0.66, 0.745, 0.83, 0.915].into_iter().enumerate() {
+            assert!((tip_opacity(link).unwrap() - expected).abs() < 1.0e-6);
+        }
+        assert_eq!(tip_opacity(5), None);
+    }
+
+    #[test]
     fn rod_hair_draws_two_tones_and_two_interpolated_paths_per_guide() {
         let (roots, base) = back_hair_roots(true).unwrap();
         assert_eq!(base, 150);
@@ -656,11 +692,12 @@ mod tests {
         scene.ropes.as_ref().unwrap().for_each_curve(|_, points| {
             links += points.len() - 1;
         });
-        let rounded_links = links + 3 * roots.len();
-        assert_eq!(drawn.hair_segments, rounded_links);
+        let rounded_links = drawn.hair_segments;
+        let max_rounded_links = links + 6 * roots.len();
+        assert!((links + 3 * roots.len()..=max_rounded_links).contains(&rounded_links));
         assert!(
-            (FOLLOWERS_PER_GUIDE * (rounded_links - HEADBAND_LINK_COUNT * roots.len())
-                ..=FOLLOWERS_PER_GUIDE * (rounded_links - roots.len()))
+            (FOLLOWERS_PER_GUIDE * (max_rounded_links - HEADBAND_LINK_COUNT * roots.len())
+                ..=FOLLOWERS_PER_GUIDE * (max_rounded_links - roots.len()))
                 .contains(&drawn.follower_segments)
         );
         assert_eq!(drawn.triangles, 0);
@@ -672,6 +709,8 @@ mod tests {
         let accent_color = [r, g, b, 255];
         assert!(pixels.as_chunks::<4>().0.contains(&root_color));
         assert!(pixels.as_chunks::<4>().0.contains(&accent_color));
+        let translucent_links = hair.translucent_tips.len();
+        assert!(translucent_links > 2 * (1 + FOLLOWERS_PER_GUIDE) * roots.len());
         assert!(
             hair.translucent_tips
                 .iter()
@@ -706,26 +745,16 @@ mod tests {
         assert_eq!(delayed.follower_segments, drawn.follower_segments);
         assert!(count_hair_pixels(&pixels) > wide_pixels);
 
-        controls.rod_tuning.tip_alpha = false;
-        scene.draw(controls, &mut pixels);
-        assert!(pixels.as_chunks::<4>().0.contains(&root_color));
-        assert!(pixels.as_chunks::<4>().0.contains(&accent_color));
-        assert!(
-            scene
-                .preview_hair
-                .as_ref()
-                .unwrap()
-                .translucent_tips
-                .is_empty()
-        );
         controls.rod_tuning.two_tone = false;
         let uniform = scene.draw(controls, &mut pixels);
+        assert_eq!(uniform.hair_segments, rounded_links);
         assert_eq!(uniform.follower_segments, drawn.follower_segments);
+        assert!(pixels.as_chunks::<4>().0.contains(&root_color));
         assert!(!pixels.as_chunks::<4>().0.contains(&accent_color));
-        let opaque_tips = pixels.clone();
-        controls.rod_tuning.tip_alpha = true;
-        scene.draw(controls, &mut pixels);
-        assert_ne!(pixels, opaque_tips);
+        let tips = &scene.preview_hair.as_ref().unwrap().translucent_tips;
+        assert_eq!(tips.len(), translucent_links);
+        assert!(tips.iter().all(|tip| tip.color == ROOT_SRGB));
+        assert!(tips.iter().any(|tip| tip.widths.start > 1.0));
 
         controls.layers.hair = false;
         let guides = scene.draw(controls, &mut pixels);

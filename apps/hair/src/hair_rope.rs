@@ -85,7 +85,6 @@ pub(crate) struct RodTuning {
     pub(crate) root_line_width: u8,
     pub(crate) taper_start_percent: u8,
     pub(crate) two_tone: bool,
-    pub(crate) tip_alpha: bool,
 }
 
 impl Default for RodTuning {
@@ -97,7 +96,6 @@ impl Default for RodTuning {
             root_line_width: 1,
             taper_start_percent: 0,
             two_tone: true,
-            tip_alpha: true,
         }
     }
 }
