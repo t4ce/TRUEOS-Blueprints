@@ -53,7 +53,7 @@ blackbody color curve.
 Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
 the procedural back hair. Off pauses the live hair solver and skips its draw.
 The top-right FPS readout counts frames presented by UI4 over roughly one
-second and starts a fresh sample when the hair state or active MSAA changes.
+second and starts a fresh sample when Hair, Trim light, or active MSAA changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
 The frame budget rows average CPU preparation, buffer upload, and the native
 draw call over the same sample window. The CPU row breaks out pose sampling,
@@ -94,6 +94,12 @@ sleeve openings, hem, and sock cuffs follow rounded contours with
 dark edges and two staggered rows of gray stitch dashes. The neckline trim is
 half as wide as the sleeve and hem trim. A shallow procedural bump makes the
 ribbons catch the light as the avatar moves.
+
+Use **Trim light** in Shell3, or press `r` in that terminal, to freeze the
+garment trim lighting. It defaults to On. Off reuses the last lit trim texture
+and refreshes it when the outfit fit or colors change. The trim still follows
+the body and uses the same atlas upload. Switch between Off and On after the
+outfit settles to compare the CPU frame time and presented FPS.
 
 The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
@@ -259,17 +265,18 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 30,933 triangles in three meshes and seven material sections.
+The GLB contains 30,929 triangles in three meshes and seven material sections.
 The cleaned face, body, and short-hair topology uses the canonical vertex slots
 and skin weights for the installed motion clips. The renderer compacts the
 vertices referenced by each draw. The 54 humanoid node mappings are in
 `extras.humanoidBones`. The GLB uses plain materials and contains
 zero textures, facial morph targets, or animation clips. The source VRM
 contains a joint hierarchy and bind data for posing but no glTF animation
-tracks. The body and face sections total 13,376 triangles and can be selected
-for a body-only preview. The authored outlines from `SurfCircle F1/12`
-through `SurfCircle F3/12` fill in opaque white and follow their respective
-fingertip joints.
+tracks. The body and face sections total 13,372 triangles and can be selected
+for a body-only preview. Ten authored `SurfCircle` outlines fill in opaque
+white and follow their respective fingertip joints. The right-hand outlines
+are F1 through F5, and the left-hand outlines are F1/12a, F2/12b, F3/12c,
+F4/12d, and F5/12e.
 The live reel selects 6, 12, or 24 fan triangles independently for each nail
 based on its projected span. Static and baked previews use 24 triangles
 per nail.

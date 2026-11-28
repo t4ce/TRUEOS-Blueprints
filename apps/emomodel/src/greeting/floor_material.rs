@@ -1,3 +1,6 @@
+#[cfg(any(test, target_os = "trueos"))]
+use std::ops::Range;
+
 pub(super) const CLEAR_RGBA: u32 = 0;
 pub(super) const SWATCH_ROWS: usize = 4;
 pub(super) const WHITE_NAIL_SLOT: usize = 3;
@@ -77,10 +80,39 @@ impl Palette {
         self.size.map(|axis| axis as u32)
     }
 
-    #[cfg(target_os = "trueos")]
-    pub(super) fn write_rgba(&self, output: &mut Vec<u8>) {
-        output.clear();
-        output.extend_from_slice(self.pixels.as_flattened());
+    #[cfg(any(test, target_os = "trueos"))]
+    pub(super) fn write_rgba(&self, output: &mut Vec<u8>, retained: Option<(usize, Range<usize>)>) {
+        let pixels = self.pixels.as_flattened();
+        let Some((previous_width, rows)) = retained else {
+            output.clear();
+            output.extend_from_slice(pixels);
+            return;
+        };
+        let stride = self.size[0] * 4;
+        let previous_stride = previous_width * 4;
+        output.resize(output.len().max(pixels.len()), 0);
+        if previous_stride != stride {
+            let retained_bytes = previous_stride.min(stride);
+            // When widening, move the last row first so the destination
+            // never overwrites a source row we have yet to move.
+            for offset in 0..rows.len() {
+                let row = if previous_stride < stride {
+                    rows.end - 1 - offset
+                } else {
+                    rows.start + offset
+                };
+                let source = row * previous_stride;
+                let target = row * stride;
+                output.copy_within(source..source + retained_bytes, target);
+                let padding = target + retained_bytes..target + stride;
+                output[padding.clone()].copy_from_slice(&pixels[padding]);
+            }
+        }
+        output.truncate(pixels.len());
+        let prefix = ..rows.start * stride;
+        let suffix = rows.end * stride..;
+        output[prefix].copy_from_slice(&pixels[prefix]);
+        output[suffix.clone()].copy_from_slice(&pixels[suffix]);
     }
 }
 
@@ -96,4 +128,42 @@ pub(super) fn shadow_colors() -> [[u8; 4]; 256] {
         // also composes over any other UI4 background.
         [0, 0, 0, 255 - (255.0 * srgb).round() as u8]
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn combined_atlas_retains_trim_when_palette_dimensions_change() {
+        let rows = 4..7;
+        let mut atlas = Vec::new();
+        let mut previous_width = 16;
+        let mut original = Palette::new(previous_width, 8);
+        for row in rows.clone() {
+            for column in 0..previous_width {
+                original.set_rgba(column, row, [column as u8, row as u8, 13, 255]);
+            }
+        }
+        original.write_rgba(&mut atlas, None);
+
+        for (width, height) in [(16, 9), (32, 11), (32, 9), (16, 8)] {
+            let mut palette = Palette::new(width, height);
+            palette.set_rgba(0, height - 1, [9, 17, 33, 255]);
+            palette.write_rgba(&mut atlas, Some((previous_width, rows.clone())));
+            assert_eq!(atlas.len(), width * height * 4);
+            for row in 0..height {
+                for column in 0..width {
+                    let expected = if rows.contains(&row) && column < 16 {
+                        original.pixel(column, row)
+                    } else {
+                        palette.pixel(column, row)
+                    };
+                    let offset = (row * width + column) * 4;
+                    assert_eq!(atlas[offset..offset + 4], expected);
+                }
+            }
+            previous_width = width;
+        }
+    }
 }

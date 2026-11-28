@@ -205,9 +205,13 @@ pub(super) async fn show(
         };
         if matches!(playback, Playback::Reel(_))
             && let Some(terminal) = &mut controls
-            && let Err(error) = terminal.enable_dress()
+            && let Err(error) = terminal
+                .enable_dress()
+                .and_then(|()| terminal.enable_trim_relighting())
         {
-            report(format_args!("avatar dress controls unavailable: {error}"));
+            report(format_args!(
+                "avatar clothing controls unavailable: {error}"
+            ));
             controls = None;
         }
         let mut observer = Autobs::new((width, height), framing, mesh.pixels_per_unit);
@@ -1269,19 +1273,31 @@ async fn play(
                 if let Some(samples) = terminal.msaa_samples() {
                     requested_samples = samples;
                 }
-                if terminal.hair() != hair_enabled {
+                let hair_changed = terminal.hair() != hair_enabled;
+                if hair_changed {
                     hair_enabled = terminal.hair();
                     if let Playback::Reel(preview) = playback {
                         preview.set_hair_enabled(hair_enabled);
                     }
+                    report(format_args!("avatar back hair enabled={hair_enabled}"));
+                }
+                let trim_relighting = terminal.trim_relighting_enabled();
+                let trim_relighting_changed = if let Playback::Reel(preview) = playback {
+                    preview.set_dress(terminal.dress());
+                    preview.set_trim_relighting(trim_relighting)
+                } else {
+                    false
+                };
+                if trim_relighting_changed {
+                    report(format_args!(
+                        "avatar trim relighting enabled={trim_relighting}"
+                    ));
+                }
+                if hair_changed || trim_relighting_changed {
                     stats = Timing::default();
                     receipts.clear();
                     fps = PresentedFps::default();
                     clear_fps = true;
-                    report(format_args!("avatar back hair enabled={hair_enabled}"));
-                }
-                if let Playback::Reel(preview) = playback {
-                    preview.set_dress(terminal.dress());
                 }
                 if std::mem::take(&mut clear_fps) {
                     terminal.set_presented_fps(None, fps.samples)?;

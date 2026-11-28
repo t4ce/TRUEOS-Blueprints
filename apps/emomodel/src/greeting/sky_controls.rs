@@ -47,6 +47,12 @@ const HAIR_CHOICES: &[(u16, &str, bool)] = &[
     (HAIR_LABEL.len() as u16 + 4, "on", true),
 ];
 const INLINE_HAIR_LABEL: &str = "Hair";
+const TRIM_LIGHT_LABEL: &str = "Trim light ";
+const TRIM_LIGHT_CHOICES: &[(u16, &str, bool)] = &[
+    (TRIM_LIGHT_LABEL.len() as u16, "off", false),
+    (TRIM_LIGHT_LABEL.len() as u16 + 4, "on", true),
+];
+const INLINE_TRIM_LIGHT_LABEL: &str = "Trim light";
 const MSAA_LABEL: &str = "MSAA ";
 const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
 const KELVIN_VALUE_WIDTH: u16 = 5;
@@ -65,6 +71,7 @@ pub(super) struct SkyControls {
     frame_budget: Option<FrameBudget>,
     dress: Option<bool>,
     hair: bool,
+    trim_relighting: Option<bool>,
     msaa: Option<Msaa>,
 }
 
@@ -86,6 +93,7 @@ impl SkyControls {
             frame_budget: None,
             dress: None,
             hair: true,
+            trim_relighting: None,
             msaa: None,
         };
         controls.draw(true)?;
@@ -150,6 +158,18 @@ impl SkyControls {
         self.hair
     }
 
+    pub(super) fn enable_trim_relighting(&mut self) -> io::Result<()> {
+        if self.trim_relighting.is_none() {
+            self.trim_relighting = Some(true);
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn trim_relighting_enabled(&self) -> bool {
+        self.trim_relighting.unwrap_or(true)
+    }
+
     pub(super) fn enable_msaa(
         &mut self,
         msaa2: bool,
@@ -201,6 +221,7 @@ impl SkyControls {
         let before = self.levels;
         let before_dress = self.dress;
         let before_hair = self.hair;
+        let before_trim_relighting = self.trim_relighting;
         let before_msaa = self.msaa_samples();
         let mut redraw = false;
         let mut reentered = false;
@@ -219,6 +240,11 @@ impl SkyControls {
                 {
                     match key.code {
                         KeyCode::Char('h') => self.hair = !self.hair,
+                        KeyCode::Char('r') => {
+                            if let Some(enabled) = &mut self.trim_relighting {
+                                *enabled = !*enabled;
+                            }
+                        }
                         KeyCode::Char('m') => {
                             if let Some(msaa) = &mut self.msaa {
                                 msaa.toggle();
@@ -244,6 +270,7 @@ impl SkyControls {
         if changed
             || self.dress != before_dress
             || self.hair != before_hair
+            || self.trim_relighting != before_trim_relighting
             || self.msaa_samples() != before_msaa
             || redraw
         {
@@ -277,6 +304,17 @@ impl SkyControls {
             .dress
             .and_then(|_| dress_control(self.levels.key, columns, rows, firefly));
         let hair = hair_control(self.levels.key, columns, rows, firefly, dress);
+        if let Some(control) = self.trim_light_control(columns, rows, hair)
+            && let Some(enabled) = control.selection(
+                row,
+                column,
+                self.trim_relighting_enabled(),
+                TRIM_LIGHT_CHOICES,
+            )
+        {
+            self.trim_relighting = Some(enabled);
+            return;
+        }
         if let Some(msaa) = &mut self.msaa
             && msaa.row(self.levels.key, columns, rows, &[firefly, dress, hair]) == Some(row)
             && let Some((_, _, samples)) =
@@ -364,6 +402,7 @@ impl SkyControls {
             firefly,
             dress.map(|(control, _)| control),
         );
+        let trim_light = self.trim_light_control(columns, rows, hair);
         let msaa = self.msaa.and_then(|msaa| {
             let preceding = [firefly, dress.map(|(control, _)| control), hair];
             msaa.row(self.levels.key, columns, rows, &preceding)
@@ -401,7 +440,7 @@ impl SkyControls {
                 }
             }
         }
-        for row in KELVIN_ROW..self.control_end().min(rows) {
+        for row in KELVIN_ROW..self.control_end(columns, rows).min(rows) {
             if matches!(firefly, Some(ToggleControl::Row(at)) if at == row) {
                 draw_toggle_row(
                     &mut output,
@@ -435,6 +474,15 @@ impl SkyControls {
                 && at == row
             {
                 msaa.draw(&mut output, row, columns)?;
+            } else if matches!(trim_light, Some(ToggleControl::Row(at)) if at == row) {
+                draw_toggle_row(
+                    &mut output,
+                    row,
+                    columns,
+                    TRIM_LIGHT_LABEL,
+                    TRIM_LIGHT_CHOICES,
+                    self.trim_relighting_enabled(),
+                )?;
             } else {
                 draw_label(&mut output, row, columns, "")?;
                 if row == KELVIN_ROW
@@ -453,6 +501,9 @@ impl SkyControls {
         if let Some(control) = hair {
             control.draw_inline(&mut output, self.hair)?;
         }
+        if let Some(control) = trim_light {
+            control.draw_inline(&mut output, self.trim_relighting_enabled())?;
+        }
         self.draw_fps(&mut output, columns, rows)?;
         self.draw_frame_budget(&mut output, columns, rows)?;
         write_terminal(&output)?;
@@ -464,12 +515,46 @@ impl SkyControls {
         Ok(())
     }
 
-    fn control_end(&self) -> u16 {
+    fn base_control_end(&self) -> u16 {
         KELVIN_ROW + 3 + u16::from(self.dress.is_some()) + u16::from(self.msaa.is_some())
     }
 
+    fn trim_light_row(&self, columns: u16, rows: u16) -> Option<u16> {
+        let row = self.base_control_end();
+        let (column, choice, _) = TRIM_LIGHT_CHOICES[1];
+        (self.trim_relighting.is_some()
+            && rows >= row + 3
+            && columns >= column + choice.len() as u16)
+            .then_some(row)
+    }
+
+    fn trim_light_control(
+        &self,
+        columns: u16,
+        rows: u16,
+        hair: Option<ToggleControl>,
+    ) -> Option<ToggleControl> {
+        self.trim_relighting?;
+        if let Some(row) = self.trim_light_row(columns, rows) {
+            return Some(ToggleControl::Row(row));
+        }
+        let (row, end) = match hair? {
+            ToggleControl::Row(row) => {
+                let (column, label, _) = HAIR_CHOICES[1];
+                (row, column + label.len() as u16)
+            }
+            ToggleControl::Inline { row, column, label } => (row, column + label.len() as u16),
+        };
+        inline_control(row, end + 2, INLINE_TRIM_LIGHT_LABEL, columns, rows)
+    }
+
+    fn control_end(&self, columns: u16, rows: u16) -> u16 {
+        self.trim_light_row(columns, rows)
+            .map_or_else(|| self.base_control_end(), |row| row + 1)
+    }
+
     fn draw_frame_budget(&self, output: &mut Vec<u8>, columns: u16, rows: u16) -> io::Result<()> {
-        let start = self.control_end();
+        let start = self.control_end(columns, rows);
         if start >= rows {
             return Ok(());
         }

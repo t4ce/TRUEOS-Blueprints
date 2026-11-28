@@ -450,6 +450,8 @@ pub(super) struct Preview<'a> {
     top_pixels: Vec<u8>,
     top_ramps: [Vec<u8>; Surface::ALL.len()],
     top_finish: finish::Finish,
+    trim_relighting: bool,
+    trim_texture_width: Option<usize>,
     vertices: Vec<u8>,
     indices: Vec<u8>,
     geometry_index_bytes: usize,
@@ -682,6 +684,8 @@ impl<'a> Preview<'a> {
             top_pixels: Vec::new(),
             top_ramps: Default::default(),
             top_finish: finish::Finish::default(),
+            trim_relighting: true,
+            trim_texture_width: None,
             vertices: Vec::with_capacity(vertex_count * VERTEX_BYTES),
             indices,
             geometry_index_bytes,
@@ -707,6 +711,10 @@ impl<'a> Preview<'a> {
 
     pub(super) fn outfit_appearance(&self) -> OutfitAppearance {
         self.top_appearance
+    }
+
+    pub(super) fn set_trim_relighting(&mut self, enabled: bool) -> bool {
+        std::mem::replace(&mut self.trim_relighting, enabled) != enabled
     }
 
     pub(super) fn set_top(
@@ -769,6 +777,7 @@ impl<'a> Preview<'a> {
             self.top_finish.restore_indices(&mut self.indices);
             finish.replace_indices(&mut self.indices, self.geometry_vertices);
             self.top_finish = finish;
+            self.trim_texture_width = None;
             self.top_rows.clear();
             if has_paint {
                 let lower = style.lower_style();
@@ -787,6 +796,7 @@ impl<'a> Preview<'a> {
             || appearance.colors != previous.colors
             || appearance.opacity != previous.opacity
         {
+            self.trim_texture_width = None;
             self.top_pixels.clear();
             if has_paint {
                 let lighting_ramp = if self.skin_materials.is_some() {
@@ -1163,7 +1173,11 @@ impl<'a> Preview<'a> {
             CONTACT_ROW + finish_rows,
         )?;
         let [width, height] = palette.extent();
-        palette.write_rgba(&mut self.texture);
+        // Keep the atlas copy the same for both trim lighting modes.
+        let retained_trim = self
+            .trim_texture_width
+            .map(|width| (width, CONTACT_ROW..CONTACT_ROW + finish_rows));
+        palette.write_rgba(&mut self.texture, retained_trim);
         if self.hair_enabled {
             self.hair_palette.write(
                 &mut self.texture,
@@ -1264,15 +1278,18 @@ impl<'a> Preview<'a> {
                 existing
             }
         };
-        if self.top_finish.rows != 0 {
-            self.top_finish.write(
-                &mut self.texture[CONTACT_ROW * stride..],
-                width as usize,
-                &self.top_ramps,
-                pose.positions,
-                pose.normals,
-                top_light,
-            );
+        if finish_rows != 0 {
+            if self.trim_relighting || self.trim_texture_width.is_none() {
+                self.top_finish.write(
+                    &mut self.texture[CONTACT_ROW * stride..],
+                    width as usize,
+                    &self.top_ramps,
+                    pose.positions,
+                    pose.normals,
+                    top_light,
+                );
+            }
+            self.trim_texture_width = Some(width as usize);
         }
         self.vertices.clear();
         let output = &mut self.vertices;
