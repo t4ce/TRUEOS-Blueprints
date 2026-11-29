@@ -11,7 +11,7 @@ const GROUPS: &[u8] = include_bytes!("../assets/AvatarSample_B-hair-flex.bin");
 const CURL_COUNT: u8 = 8;
 const LAST_GROUP: u8 = 12;
 // The accessory cutout uses these same skinned source vertices for the star.
-const PENDANT: Range<usize> = 1449..1457;
+const PENDANT: Range<usize> = 337..345;
 const MAX_FRAME_SECONDS: f32 = 0.25;
 
 struct FlexVertex {

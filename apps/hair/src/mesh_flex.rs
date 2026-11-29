@@ -33,7 +33,17 @@ impl ShortHairFlex {
         positions: impl Iterator<Item = Vec3> + Clone,
         rises: bool,
     ) -> Result<()> {
-        self.leaves.push(Leaf::new(positions, rises)?);
+        self.leaves.push(Leaf::new(positions, rises, None)?);
+        Ok(())
+    }
+
+    /// Register a falling leaf that takes its motion from one authored tip.
+    pub fn add_downward_leaf(
+        &mut self,
+        positions: impl Iterator<Item = Vec3> + Clone,
+        tip: Vec3,
+    ) -> Result<()> {
+        self.leaves.push(Leaf::new(positions, false, Some(tip))?);
         Ok(())
     }
 
@@ -86,7 +96,11 @@ impl ShortHairFlex {
 }
 
 impl Leaf {
-    fn new(positions: impl Iterator<Item = Vec3> + Clone, rises: bool) -> Result<Self> {
+    fn new(
+        positions: impl Iterator<Item = Vec3> + Clone,
+        rises: bool,
+        tip: Option<Vec3>,
+    ) -> Result<Self> {
         let low = positions.clone().map(|p| p.y).fold(f32::INFINITY, f32::min);
         let high = positions
             .clone()
@@ -107,7 +121,7 @@ impl Leaf {
             (high, low, -1.0)
         };
         let root = center(root_y);
-        let tip = center(tip_y);
+        let tip = tip.unwrap_or_else(|| center(tip_y));
         let sideways = (tip - root).cross(Vec3::Y).normalize_or(Vec3::X);
         Ok(Self {
             tip,

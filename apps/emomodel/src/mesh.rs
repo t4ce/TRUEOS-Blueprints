@@ -44,8 +44,8 @@ pub(super) fn white_nail_rim_step(span_pixels: f32) -> usize {
 }
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
-    // These source triangles match the separated Blender clips and hairband by position.
-    matches!(index, 490..=516 | 1218..=1444 | 1589..=1594)
+    // The preserved accessory triangles precede the curls and editable short hair.
+    index < 260
 }
 
 pub(super) struct Mesh {
@@ -498,14 +498,12 @@ mod tests {
         let reference = prepare(glb, 640, 560).unwrap();
         let procedural = prepare_materials(glb, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
         assert_eq!(procedural.vertices, reference.vertices);
-        assert_eq!(procedural.hair_triangle_count, 2_291);
+        assert_eq!(procedural.hair_triangle_count, 2_260);
         let hair_start = reference.triangle_count - reference.hair_triangle_count;
         let triangles = reference.indices.as_chunks::<3>().0;
-        let expected = triangles[..hair_start + 490]
+        let expected = triangles[..hair_start]
             .iter()
-            .chain(&triangles[hair_start + 517..hair_start + 1_218])
-            .chain(&triangles[hair_start + 1_445..hair_start + 1_589])
-            .chain(&triangles[hair_start + 1_595..]);
+            .chain(&triangles[hair_start + 260..]);
         assert!(procedural.indices.as_chunks::<3>().0.iter().eq(expected));
     }
 
@@ -534,9 +532,9 @@ mod tests {
         let source_triangles = source_indices.as_chunks::<3>().0;
         let (face, body_and_hair) = source_triangles.split_at(3_440);
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
-        assert_eq!(hair.len(), 2_551);
+        assert_eq!(hair.len(), 2_520);
         let mesh = prepare(glb, 640, 560).unwrap();
-        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_198);
+        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_161);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());
         assert_eq!(mesh.hair_triangle_count, hair.len());
         assert_eq!(mesh.indices, source_indices);

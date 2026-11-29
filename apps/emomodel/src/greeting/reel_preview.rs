@@ -406,6 +406,9 @@ pub(super) struct Preview<'a> {
     butterfly: Option<Motion>,
     motion_framing: Framing,
     dance_framing: Framing,
+    portrait_hips: usize,
+    portrait_target: Vec3,
+    staged_portrait_target: Vec3,
     butterfly_started_ns: Option<u64>,
     sketch_seed: Option<u32>,
     first_butterfly_spawned: bool,
@@ -486,6 +489,9 @@ impl<'a> Preview<'a> {
             .then(|| Dance::new(glb, &super::MATERIALS))
             .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;
+        let portrait_hips = blend_rig
+            .hips_joint()
+            .context("missing portrait hips joint")?;
         super::apply_normal_maps(glb, !studying_skin, |section, normals| {
             motion.apply_bind_normals(section, normals)?;
             if let Some(butterfly) = &mut butterfly {
@@ -540,6 +546,7 @@ impl<'a> Preview<'a> {
         let (stroke_pairs, stroke_indices) = gesture.stroke_capacity();
         let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
         let initial = motion.sample(0)?;
+        let portrait_target = portrait_focus(&initial, portrait_hips);
         let body_triangles = mesh.material_triangles[1].clone();
         let body_indices = mesh.indices[body_triangles.start * 3..body_triangles.end * 3]
             .iter()
@@ -640,6 +647,9 @@ impl<'a> Preview<'a> {
             butterfly,
             motion_framing,
             dance_framing: dance_framing(),
+            portrait_hips,
+            portrait_target,
+            staged_portrait_target: portrait_target,
             butterfly_started_ns: is_butterfly.then_some(0),
             sketch_seed,
             first_butterfly_spawned: false,
@@ -841,6 +851,10 @@ impl<'a> Preview<'a> {
         self.motion_framing
     }
 
+    pub(super) fn portrait_target(&self) -> Vec3 {
+        self.portrait_target
+    }
+
     pub(super) fn sync_motion(&mut self, elapsed_ns: u64, butterfly_requested: bool) -> Framing {
         if butterfly_requested
             && self.sketch_seed.is_none()
@@ -888,6 +902,7 @@ impl<'a> Preview<'a> {
         camera: RetainedCamera,
         viewport: (u32, u32),
     ) -> Option<bool> {
+        self.portrait_target = self.staged_portrait_target;
         let seed = self.sketch_seed?;
         let motion = if self.butterfly_started_ns.is_some() {
             self.butterfly.as_ref().unwrap_or(&self.motion)
@@ -1109,6 +1124,7 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
+        self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
@@ -1680,6 +1696,14 @@ fn set_swatch(texture: &mut [u8], stride: usize, slot: usize, [r, g, b, a]: [u8;
             texture[start..start + 4].copy_from_slice(&rgba);
         }
     }
+}
+
+fn portrait_focus(pose: &PlacedPose<'_>, hips: usize) -> Vec3 {
+    let hips = pose.joint_world[hips].w_axis.truncate() + pose.world_offset;
+    let head = pose
+        .head_from_bind
+        .transform_point3(Vec3::new(0.0, 1.42, -0.015));
+    hips.lerp(head, 0.60)
 }
 
 fn frame_motion(motion: &mut Motion, source: &[usize], hairband: &Hairband) -> Result<Framing> {

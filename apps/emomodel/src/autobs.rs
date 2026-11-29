@@ -8,6 +8,10 @@ use trueos::vgpu::RetainedCamera;
 pub(super) const BASE_YAW: f32 = 36.0_f32.to_radians();
 pub(super) const ARC_LIMIT: f32 = 8.0_f32.to_radians();
 pub(super) const CAMERA_PITCH: f32 = 12.0_f32.to_radians();
+const PORTRAIT_PITCH: f32 = -15.0_f32.to_radians();
+const PORTRAIT_HALF_SPAN: [f32; 2] = [0.48, 0.45];
+const PORTRAIT_GLIDE_NS: u64 = 900_000_000;
+const PORTRAIT_TRACK_SECONDS: f32 = 0.12;
 const REFERENCE_DISTANCE: f32 = 3.4;
 const FRAME_INSET_PIXELS: f32 = 4.0;
 const NEAR: f32 = 0.05;
@@ -23,7 +27,11 @@ pub(super) fn camera_back(yaw: f32) -> Vec3 {
 }
 
 pub(super) fn view_back(yaw: f32) -> Vec3 {
-    let (sin, cos) = CAMERA_PITCH.sin_cos();
+    view_back_at(yaw, CAMERA_PITCH)
+}
+
+fn view_back_at(yaw: f32, pitch: f32) -> Vec3 {
+    let (sin, cos) = pitch.sin_cos();
     camera_back(yaw) * cos + Vec3::Y * sin
 }
 
@@ -91,6 +99,9 @@ pub(super) struct ObserverPose {
     pub(super) zoom: f32,
     pub(super) distance: f32,
     pub(super) yaw_offset: f32,
+    portrait_zoom: f32,
+    portrait_amount: f32,
+    portrait_target: Vec3,
     departure: f32,
 }
 
@@ -99,13 +110,17 @@ impl ObserverPose {
         1.0 + DEPARTURE_ROOM * self.departure
     }
 
+    fn framed_zoom(self) -> f32 {
+        self.zoom + (self.portrait_zoom - self.zoom) * self.portrait_amount
+    }
+
     #[cfg(target_os = "trueos")]
     pub(super) fn rendered_zoom(self) -> f32 {
-        self.zoom / self.departure_scale()
+        self.framed_zoom() / self.departure_scale()
     }
 
     pub(super) fn rendered_distance(self) -> f32 {
-        self.distance * self.departure_scale()
+        self.distance * (1.0 - 0.28 * self.portrait_amount) * self.departure_scale()
     }
 }
 
@@ -127,6 +142,24 @@ impl ButterflyDeparture {
     }
 }
 
+#[derive(Default)]
+struct PortraitGlide {
+    selected: bool,
+    from: f32,
+    started_ns: u64,
+}
+
+impl PortraitGlide {
+    fn amount(&self, now_ns: u64) -> f32 {
+        let elapsed = now_ns
+            .saturating_sub(self.started_ns)
+            .min(PORTRAIT_GLIDE_NS);
+        let progress = ease(elapsed as f32 / PORTRAIT_GLIDE_NS as f32);
+        let goal = u8::from(self.selected) as f32;
+        self.from + (goal - self.from) * progress
+    }
+}
+
 pub(super) struct Autobs {
     reference: (u32, u32),
     extent: (u32, u32),
@@ -138,6 +171,8 @@ pub(super) struct Autobs {
     duration_ns: u64,
     yaw_arc: f32,
     departure: Option<ButterflyDeparture>,
+    portrait: PortraitGlide,
+    portrait_focus: Option<(Vec3, u64)>,
 }
 
 impl Autobs {
@@ -160,6 +195,8 @@ impl Autobs {
             duration_ns: 0,
             yaw_arc: 0.0,
             departure: None,
+            portrait: PortraitGlide::default(),
+            portrait_focus: None,
         }
     }
 
@@ -195,6 +232,8 @@ impl Autobs {
     pub(super) fn retarget(&mut self, extent: (u32, u32), from: ObserverPose, now_ns: u64) {
         let from = ObserverPose {
             departure: 0.0,
+            portrait_amount: 0.0,
+            portrait_target: Vec3::ZERO,
             ..from
         };
         let goal = self.fitted_pose(extent);
@@ -249,8 +288,30 @@ impl Autobs {
             .map_or(0.0, |effect| effect.amount(now_ns));
         ObserverPose {
             departure,
+            portrait_amount: self.portrait.amount(now_ns),
+            portrait_target: self.portrait_focus.map_or(Vec3::ZERO, |(target, _)| target),
             ..self.resize_pose(now_ns)
         }
+    }
+
+    pub(super) fn select_portrait(&mut self, selected: bool, now_ns: u64) -> bool {
+        if selected == self.portrait.selected {
+            return false;
+        }
+        self.portrait = PortraitGlide {
+            selected,
+            from: self.portrait.amount(now_ns),
+            started_ns: now_ns,
+        };
+        true
+    }
+
+    pub(super) fn track_portrait(&mut self, target: Vec3, now_ns: u64) {
+        let target = self.portrait_focus.map_or(target, |(last, then)| {
+            let seconds = now_ns.saturating_sub(then) as f32 * 1e-9;
+            last.lerp(target, 1.0 - (-seconds / PORTRAIT_TRACK_SECONDS).exp())
+        });
+        self.portrait_focus = Some((target, now_ns));
     }
 
     pub(super) fn butterfly_departure(
@@ -282,21 +343,28 @@ impl Autobs {
             zoom: self.from.zoom + (self.goal.zoom - self.from.zoom) * eased,
             distance: self.from.distance + (self.goal.distance - self.from.distance) * eased,
             yaw_offset: self.from.yaw_offset * (1.0 - eased) + self.yaw_arc * arc,
-            departure: 0.0,
+            portrait_zoom: self.from.portrait_zoom
+                + (self.goal.portrait_zoom - self.from.portrait_zoom) * eased,
+            ..self.goal
         }
     }
 
     fn matrices(&self, pose: ObserverPose, extent: (u32, u32)) -> (Mat4, Mat4, Vec3, Vec3) {
-        let back = if self.framing.front_on {
-            -Vec3::Z
+        let (yaw, pitch) = if self.framing.front_on {
+            (0.0, 0.0)
         } else {
-            view_back(BASE_YAW + pose.yaw_offset)
+            (BASE_YAW + pose.yaw_offset, CAMERA_PITCH)
         };
-        let target = self.framing.target;
+        let amount = pose.portrait_amount;
+        let back = view_back_at(
+            yaw * (1.0 - amount),
+            pitch + (PORTRAIT_PITCH - pitch) * amount,
+        );
+        let target = self.framing.target.lerp(pose.portrait_target, amount);
         let eye = target + back * pose.rendered_distance();
         let view = look_at_mat4(eye, target, Vec3::Y);
         // Keep the sampled pixel scale even when the backing extent changes.
-        let diameter_pixels_per_unit = 2.0 * self.reference_pixels_per_unit * pose.zoom;
+        let diameter_pixels_per_unit = 2.0 * self.reference_pixels_per_unit * pose.framed_zoom();
         let half_width = extent.0.max(1) as f32 / diameter_pixels_per_unit * pose.departure_scale();
         let half_height = extent.1.max(1) as f32 / diameter_pixels_per_unit;
         // Grow the frame above its current bottom edge and keep it centered horizontally.
@@ -326,9 +394,12 @@ fn ease(t: f32) -> f32 {
     t * t * t * (10.0 + t * (-15.0 + t * 6.0))
 }
 
-fn fitted_zoom(extent: (u32, u32), reference_pixels_per_unit: f32, framing: Framing) -> f32 {
+fn fitted_zoom(
+    extent: (u32, u32),
+    reference_pixels_per_unit: f32,
+    [half_width, half_height]: [f32; 2],
+) -> f32 {
     let available = |axis: u32| (axis as f32 - 2.0 * FRAME_INSET_PIXELS).max(1.0);
-    let [half_width, half_height] = framing.half_span;
     (available(extent.0) / half_width).min(available(extent.1) / half_height)
         / (2.0 * reference_pixels_per_unit)
 }
@@ -342,9 +413,12 @@ fn fitted_pose(
     let (width, height) = (extent.0.max(1) as f32, extent.1.max(1) as f32);
     let area_scale = ((width / reference.0 as f32) * (height / reference.1 as f32)).sqrt();
     ObserverPose {
-        zoom: fitted_zoom(extent, reference_pixels_per_unit, framing),
+        zoom: fitted_zoom(extent, reference_pixels_per_unit, framing.half_span),
+        portrait_zoom: fitted_zoom(extent, reference_pixels_per_unit, PORTRAIT_HALF_SPAN),
         distance: (REFERENCE_DISTANCE / area_scale).clamp(1.6, 8.0),
         yaw_offset: 0.0,
+        portrait_amount: 0.0,
+        portrait_target: Vec3::ZERO,
         departure: 0.0,
     }
 }
@@ -378,6 +452,88 @@ mod tests {
             assert!(!observer.set_framing(NORMAL, time));
             assert_eq!(observer.matrices(observer.pose(time), REFERENCE), before);
         }
+    }
+
+    #[test]
+    fn portrait_glides_to_a_front_low_view_and_back() {
+        let mut observer = observer();
+        let start = 50_000_000;
+        let focus = Vec3::new(0.08, 1.21, 0.02);
+        observer.track_portrait(focus, start);
+        let default = observer.matrices(observer.pose(start), REFERENCE);
+        assert!(observer.select_portrait(true, start));
+        assert_eq!(observer.matrices(observer.pose(start), REFERENCE), default);
+
+        let middle = start + PORTRAIT_GLIDE_NS / 2;
+        let halfway = observer.pose(middle);
+        let halfway_forward = observer.matrices(halfway, REFERENCE).3;
+        assert!(halfway_forward.x > 0.0 && halfway_forward.x < default.3.x);
+        assert!(!observer.select_portrait(true, middle));
+
+        let end = start + PORTRAIT_GLIDE_NS;
+        let close = observer.pose(end);
+        let (view, projection, eye, forward) = observer.matrices(close, REFERENCE);
+        let angle = 15.0_f32.to_radians();
+        assert!(forward.abs_diff_eq(Vec3::new(0.0, angle.sin(), angle.cos()), 1e-6));
+        assert!(eye.y < focus.y);
+        assert!(close.framed_zoom() > close.zoom);
+        assert!(
+            (projection * view)
+                .project_point3(focus)
+                .truncate()
+                .length()
+                < 1e-5
+        );
+
+        assert!(observer.select_portrait(false, end));
+        assert_eq!(observer.pose(end), close);
+        let reversing = end + PORTRAIT_GLIDE_NS / 2;
+        let before = observer.pose(reversing);
+        assert!(observer.select_portrait(true, reversing));
+        assert_eq!(observer.pose(reversing), before);
+        assert!(observer.select_portrait(false, reversing + 1));
+        assert_eq!(
+            observer.matrices(observer.pose(reversing + PORTRAIT_GLIDE_NS + 1), REFERENCE),
+            default
+        );
+    }
+
+    #[test]
+    fn portrait_smooths_tracking_and_preserves_scale_during_resize() {
+        let mut observer = observer();
+        let focus = Vec3::new(0.0, 1.21, -0.01);
+        observer.track_portrait(focus, 0);
+        observer.select_portrait(true, 0);
+        observer.track_portrait(focus, PORTRAIT_GLIDE_NS);
+        let now = PORTRAIT_GLIDE_NS + 22_222_222;
+        let moved = focus - Vec3::Y * 0.3;
+        observer.track_portrait(moved, now);
+        let visible = observer.pose(now);
+        assert!(moved.y < visible.portrait_target.y && visible.portrait_target.y < focus.y);
+
+        let resized = (390, 740);
+        let pixels_per_unit = |pose, extent: (u32, u32)| {
+            observer.matrices(pose, extent).1.y_axis.y * extent.1 as f32 * 0.5
+        };
+        let old_scale = pixels_per_unit(visible, REFERENCE);
+        observer.retarget(resized, visible, now);
+        assert_eq!(observer.pose(now), visible);
+        let resized_scale = observer.matrices(visible, resized).1.y_axis.y * resized.1 as f32 * 0.5;
+        assert!((old_scale - resized_scale).abs() < 1e-3);
+
+        let settled = observer.pose(now + RECEDE_NS);
+        let (view, projection, _, _) = observer.matrices(settled, resized);
+        let scale = projection.y_axis.y * resized.1 as f32 * 0.5;
+        let x_margin = resized.0 as f32 * 0.5 - scale * PORTRAIT_HALF_SPAN[0];
+        let y_margin = resized.1 as f32 * 0.5 - scale * PORTRAIT_HALF_SPAN[1];
+        assert!((x_margin.min(y_margin) - FRAME_INSET_PIXELS).abs() < 1e-3);
+        assert!(
+            (projection * view)
+                .project_point3(settled.portrait_target)
+                .truncate()
+                .length()
+                < 1e-5
+        );
     }
 
     #[test]

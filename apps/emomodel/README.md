@@ -266,6 +266,10 @@ room for the full motion, including raised and outstretched hands. Butterfly and
 Lico Dance use their own framing when active. Once the camera settles, the
 limiting window axis leaves at least four pixels of clearance around the motion
 bounds.
+In the live avatar window, press top-row `2` to glide into an upper-body
+portrait from straight ahead and 15° below. It follows the avatar's
+upper body throughout the motion. Press `1` to glide back to the
+default observer view.
 Soft black contact marks show nearby heels, toes, and fingertips. Each pose
 projects contacts onto the ground plane and composites overlaps from one R8
 brush into the material atlas. In the lighting study, reverse playback reuses
@@ -294,10 +298,11 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,847 triangles in three meshes and seven material sections.
-The short-hair section excludes the 958 faces authored as `Short Hair omit pls`.
-Skin weights on retained vertices are preserved and legacy motion clips map
-to the compacted hair slots. Body skin uses the welded
+The GLB contains 22,816 triangles in three meshes and seven material sections.
+The `Short Hair` object contributes 1,304 authored triangles with the positions,
+corner normals, and UVs from the Blender reference. Its skin weights come from
+the preceding hair mesh at the authored UVs. Legacy motion clips map to the
+current hair slots. Body skin uses the welded
 `AvatarSample_B-Hair-body-weld-review.blend` as its source geometry. The Blender
 body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer

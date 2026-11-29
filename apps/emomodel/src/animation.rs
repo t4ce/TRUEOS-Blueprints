@@ -7,14 +7,18 @@ const NOD_SECONDS: f32 = 1.40;
 const NOD_KEY_COUNT: u32 = 85;
 pub(super) const ARM_RECOVERY_SECONDS: f32 = 1.0;
 pub(super) const SAMPLE_HZ: u32 = 45;
-const HAIR_VERTICES: usize = 2_198;
+const HAIR_VERTICES: usize = 2_161;
+const PREVIOUS_HAIR_VERTICES: usize = 2_198;
 const RESTORED_HAIR_VERTICES: usize = 3_049;
 const PRUNED_HAIR_VERTICES: usize = 2_308;
-const HAIR_PREFIX_VERTICES: usize = HAIR_VERTICES - (RESTORED_HAIR_VERTICES - PRUNED_HAIR_VERTICES);
+const PREVIOUS_HAIR_PREFIX_VERTICES: usize =
+    PREVIOUS_HAIR_VERTICES - (RESTORED_HAIR_VERTICES - PRUNED_HAIR_VERTICES);
 const SHORT_PRUNED_HAIR_VERTICES: usize = 8_522;
 const LEGACY_HAIR_VERTICES: usize = 9_263;
 const RETIRED_SHORT_HAIR: [Range<usize>; 2] = [1310..1502, 3451..4000];
 const RETIRED_BACK_HAIR: [Range<usize>; 2] = [1310..3172, 4170..8522];
+// Source slots retired when the edited Short Hair mesh replaced the old piece.
+const REPLACED_SHORT_HAIR: [Range<usize>; 4] = [0..293, 294..385, 451..1049, 1319..1449];
 // Source vertices used exclusively by the authored Short Hair omit pls faces.
 const OMITTED_SHORT_HAIR: [Range<usize>; 21] = [
     195..265,
@@ -525,6 +529,7 @@ impl Animation {
         if !matches!(
             target.len(),
             HAIR_VERTICES
+                | PREVIOUS_HAIR_VERTICES
                 | RESTORED_HAIR_VERTICES
                 | PRUNED_HAIR_VERTICES
                 | SHORT_PRUNED_HAIR_VERTICES
@@ -545,7 +550,7 @@ impl Animation {
                 drop(old_hair.drain(range));
             }
         }
-        if target.len() == HAIR_VERTICES
+        if matches!(target.len(), HAIR_VERTICES | PREVIOUS_HAIR_VERTICES)
             && matches!(
                 old_hair.len(),
                 PRUNED_HAIR_VERTICES | RESTORED_HAIR_VERTICES
@@ -555,8 +560,22 @@ impl Animation {
                 drop(old_hair.drain(range));
             }
         }
+        if target.len() == HAIR_VERTICES {
+            if matches!(
+                old_hair.len(),
+                PREVIOUS_HAIR_PREFIX_VERTICES | PREVIOUS_HAIR_VERTICES
+            ) {
+                for range in REPLACED_SHORT_HAIR.into_iter().rev() {
+                    drop(old_hair.drain(range));
+                }
+                // The clip supplies joint motion. Use the embedded replacement
+                // hair and any restored curls that predate the clip's layout.
+                old_hair.extend_from_slice(&target[old_hair.len()..]);
+            }
+            return;
+        }
         let prefix = match target.len() {
-            HAIR_VERTICES => HAIR_PREFIX_VERTICES,
+            PREVIOUS_HAIR_VERTICES => PREVIOUS_HAIR_PREFIX_VERTICES,
             RESTORED_HAIR_VERTICES => PRUNED_HAIR_VERTICES,
             _ => return,
         };
@@ -676,6 +695,11 @@ impl Animation {
 
     pub(super) fn head_from_bind(&self) -> Option<Mat4> {
         self.head_bind.map(|(head, bind)| self.world[head] * bind)
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub(super) fn hips_joint(&self) -> Option<usize> {
+        self.body_bind.map(|(hips, _)| hips)
     }
 
     pub(super) fn body_yaw(&self) -> Option<Quat> {
@@ -961,28 +985,40 @@ mod tests {
 
     #[test]
     fn legacy_hair_revisions_keep_their_compatible_rig() {
+        const RETAINED_PREFIX: usize = 345;
+        const RETAINED_WITH_CURLS: usize = 1_086;
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let canonical = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
         for (retained, stages, expected_count) in [
             (HAIR_VERTICES, &[][..], HAIR_VERTICES),
             (
-                HAIR_VERTICES,
-                &[&OMITTED_SHORT_HAIR[..]][..],
+                RETAINED_WITH_CURLS,
+                &[&REPLACED_SHORT_HAIR[..]][..],
+                PREVIOUS_HAIR_VERTICES,
+            ),
+            (
+                RETAINED_WITH_CURLS,
+                &[&REPLACED_SHORT_HAIR[..], &OMITTED_SHORT_HAIR[..]][..],
                 RESTORED_HAIR_VERTICES,
             ),
             (
-                HAIR_PREFIX_VERTICES,
-                &[&OMITTED_SHORT_HAIR[..]][..],
+                RETAINED_PREFIX,
+                &[&REPLACED_SHORT_HAIR[..], &OMITTED_SHORT_HAIR[..]][..],
                 PRUNED_HAIR_VERTICES,
             ),
             (
-                HAIR_PREFIX_VERTICES,
-                &[&OMITTED_SHORT_HAIR[..], &RETIRED_BACK_HAIR[..]][..],
+                RETAINED_PREFIX,
+                &[
+                    &REPLACED_SHORT_HAIR[..],
+                    &OMITTED_SHORT_HAIR[..],
+                    &RETIRED_BACK_HAIR[..],
+                ][..],
                 SHORT_PRUNED_HAIR_VERTICES,
             ),
             (
-                HAIR_PREFIX_VERTICES,
+                RETAINED_PREFIX,
                 &[
+                    &REPLACED_SHORT_HAIR[..],
                     &OMITTED_SHORT_HAIR[..],
                     &RETIRED_BACK_HAIR[..],
                     &RETIRED_SHORT_HAIR[..],
@@ -992,7 +1028,11 @@ mod tests {
         ] {
             let mut legacy = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
             legacy.sections[2].vertices.truncate(retained);
+            let mut first_retained = 0;
             for range in stages.iter().flat_map(|ranges| *ranges) {
+                if range.start <= first_retained {
+                    first_retained += range.len();
+                }
                 legacy.sections[2].vertices.splice(
                     range.start..range.start,
                     std::iter::repeat_with(|| Vertex {
@@ -1005,10 +1045,11 @@ mod tests {
                 );
             }
             assert_eq!(legacy.sections[2].vertices.len(), expected_count);
+            legacy.sections[2].vertices[first_retained].joints[0] ^= 1;
             canonical.adapt_legacy_clip_hair(&mut legacy, &PREVIEW_MATERIALS);
-            assert!(canonical.compatible_rig(&legacy));
-            legacy.sections[2].vertices[1502].joints[0] ^= 1;
             assert!(!canonical.compatible_rig(&legacy));
+            legacy.sections[2].vertices[0].joints[0] ^= 1;
+            assert!(canonical.compatible_rig(&legacy));
         }
     }
 

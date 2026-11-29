@@ -99,6 +99,8 @@ const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
+const TOP_ROW_1: u16 = 0x1e;
+const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const SPACE: u16 = 0x2c;
 
@@ -1238,6 +1240,7 @@ async fn play(
     let mut sync_msaa_choice = false;
     let mut previous_samples = 1;
     let mut previous_top = None;
+    let mut portrait_requested = None;
     let mut butterfly_requested = false;
     if msaa2_available {
         report(format_args!("avatar 2x MSAA available, press M to toggle"));
@@ -1321,6 +1324,8 @@ async fn play(
                             && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0 =>
                     {
                         match event.key_code {
+                            TOP_ROW_1 => portrait_requested = Some(false),
+                            TOP_ROW_2 => portrait_requested = Some(true),
                             TOP_ROW_3 => butterfly_requested = true,
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
@@ -1477,6 +1482,13 @@ async fn play(
                 let framing =
                     preview.sync_motion(elapsed, std::mem::take(&mut butterfly_requested));
                 let framing_changed = observer.set_framing(framing, admitted);
+                observer.track_portrait(preview.portrait_target(), admitted);
+                if let Some(portrait) = portrait_requested.take()
+                    && observer.select_portrait(portrait, admitted)
+                {
+                    let view = if portrait { "portrait" } else { "default" };
+                    report(format_args!("autobs view={view}"));
+                }
                 let (pose, phase) = preview.pose(elapsed, admitted);
                 (pose, Phase::Reel(phase), framing_changed)
             }

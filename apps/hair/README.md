@@ -51,7 +51,9 @@ both modes. Animation credits to pixiv Inc.'s VRoid Project.
 Add `--curls` for a close-up of the short-hair curls and hairband ribbons.
 `9` switches between flex and the original silhouette. The bases follow
 the head, and the tips bend with the wind from `1` and `2` or lag during
-head motion. The dangling star follows its ribbon.
+head motion. The dangling star follows its ribbon. The authored `shc1` to
+`shc7` locks use their low tips to drive the same flex, with the two sides
+of paired locks moving together and shared scalp seams held in place.
 
 Use `--spin-clip PATH` to play the hips turn from a local GLB or
 VRMA clip once at its authored timing. The preview applies the rotation to

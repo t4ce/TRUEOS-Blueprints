@@ -808,6 +808,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn curls_and_ribbons_flex_at_their_tips_and_the_pendant_follows() {
+        const CURL_VERTICES: usize = 741;
+        const ORIGINAL_FLEX_VERTICES: usize = 909;
         let controls = Controls {
             curl_demo: true,
             ..Controls::default()
@@ -819,14 +821,14 @@ mod tests {
             .find(|part| part.curls.is_some())
             .unwrap();
         let curls = part.curls.as_mut().unwrap();
-        assert_eq!((part.triangles.len(), curls.triangles.len()), (2373, 1163));
+        assert_eq!((part.triangles.len(), curls.triangles.len()), (954, 1592));
         let bind = curls.vertices.clone();
         let head = Mat4::from_rotation_translation(Quat::from_rotation_x(0.06), Vec3::ZERO);
         curls.reset(Mat4::IDENTITY);
         curls.advance(head, FRAME_SECONDS, |_| Vec3::ZERO);
         curls.pose(head, true);
         let mut moving = 0;
-        for (before, bent) in bind.iter().zip(&curls.vertices).take(741) {
+        for (before, bent) in bind.iter().zip(&curls.vertices).take(CURL_VERTICES) {
             let attached = head.transform_point3(before.position);
             if before.position.y > 1.466 {
                 assert!(attached.abs_diff_eq(bent.position, 1e-6));
@@ -835,7 +837,10 @@ mod tests {
             }
         }
         assert!(moving > 100);
-        let ribbons: Vec<_> = bind.iter().zip(&curls.vertices).skip(741).collect();
+        let ribbons: Vec<_> = bind[CURL_VERTICES..ORIGINAL_FLEX_VERTICES]
+            .iter()
+            .zip(&curls.vertices[CURL_VERTICES..ORIGINAL_FLEX_VERTICES])
+            .collect();
         assert!(ribbons.iter().any(|(v, _)| v.position.y < 1.464));
         assert!(
             ribbons
@@ -849,6 +854,43 @@ mod tests {
         assert!(ribbons.iter().any(|(v, bent)| {
             v.position.y > 1.52 && head.transform_point3(v.position).distance(bent.position) > 0.001
         }));
+
+        use std::collections::{HashMap, HashSet};
+        let position_key = |point: Vec3| {
+            point
+                .to_array()
+                .map(|n| if n == 0.0 { 0 } else { n.to_bits() })
+        };
+        let static_hair: HashSet<_> = part
+            .triangles
+            .iter()
+            .flatten()
+            .map(|&index| position_key(part.vertices[index as usize].position))
+            .collect();
+        let mut seams = 0;
+        let mut lower_seams = 0;
+        let mut shared_sides = 0;
+        let mut moved = 0;
+        let mut by_position = HashMap::<_, Vec3>::new();
+        for (vertex, bent) in bind[ORIGINAL_FLEX_VERTICES..]
+            .iter()
+            .zip(&curls.vertices[ORIGINAL_FLEX_VERTICES..])
+        {
+            let key = position_key(vertex.position);
+            let head_attached = head.transform_point3(vertex.position);
+            if static_hair.contains(&key) {
+                assert!(bent.position.abs_diff_eq(head_attached, 1e-6));
+                seams += 1;
+                lower_seams += usize::from(vertex.position.y < 1.28);
+            } else if bent.position.distance(head_attached) > 0.001 {
+                moved += 1;
+            }
+            if let Some(alias) = by_position.insert(key, bent.position) {
+                assert!(alias.abs_diff_eq(bent.position, 1e-6));
+                shared_sides += 1;
+            }
+        }
+        assert!(seams > 12 && lower_seams >= 3 && shared_sides >= 20 && moved > 50);
 
         for _ in 0..60 {
             curls.advance(head, FRAME_SECONDS, |_| Vec3::Z * 20.0);

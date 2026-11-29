@@ -67,49 +67,49 @@ const PIN_SIZE: [usize; 2] = [39, 121];
 // each piece its own lighting without changing the atlas extent or draw count.
 const PIECES: [PieceLayout; 6] = [
     PieceLayout {
-        vertices: 385..394,
+        vertices: 1..10,
         finish: METAL,
         source: STAR,
         size: STAR_SIZE,
         target: STAR,
     },
     PieceLayout {
-        vertices: 394..402,
+        vertices: 10..18,
         finish: METAL,
         source: STAR,
         size: STAR_SIZE,
         target: [215, 155],
     },
     PieceLayout {
-        vertices: 402..418,
+        vertices: 18..34,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: PINS,
     },
     PieceLayout {
-        vertices: 1112..1124,
+        vertices: 130..142,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: [271, 145],
     },
     PieceLayout {
-        vertices: 1124..1136,
+        vertices: 142..154,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: [312, 145],
     },
     PieceLayout {
-        vertices: 1449..1457,
+        vertices: 337..345,
         finish: METAL,
         source: [160, 25],
         size: [53, 63],
         target: [160, 25],
     },
 ];
-const CLASP_VERTICES: [usize; 5] = [1231, 1233, 1240, 1245, 1252];
+const CLASP_VERTICES: [usize; 5] = [249, 251, 258, 263, 270];
 
 struct Piece {
     vertices: Vec<usize>,
