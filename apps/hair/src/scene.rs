@@ -1,12 +1,13 @@
 use anyhow::{Context, Result, bail, ensure};
-use glam::{Quat, Vec2, Vec3, Vec4};
+use glam::{Mat4, Quat, Vec2, Vec3, Vec4};
 use hair::{BackHairLines, FOLLOWER_DRIFT_HZ, HairLine, ROOT_LINE_WIDTH_PX};
 use std::{f32::consts::TAU, io::Cursor};
 
 use crate::{
     Controls,
     hair_roots::{back_hair_roots, checked_triangles},
-    hair_rope::{FRAME_SECONDS, HairMotion, MAX_SEGMENTS, RopeGuides},
+    hair_rope::{FRAME_SECONDS, GuidePose, HairMotion, MAX_SEGMENTS, RopeGuides},
+    head_skin::HeadSkin,
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
     raster::{Alpha, Camera, Finish, HairColors, HairWidths, Material, Surface, Texture, Vertex},
     solver::{HAIR_REACH_RADIUS, Solver},
@@ -22,6 +23,13 @@ struct Part {
     triangles: Vec<[u32; 3]>,
     material: Material,
     back_hair: bool,
+    head: Option<HeadPart>,
+}
+
+struct HeadPart {
+    weights: Vec<[f32; 2]>,
+    vertices: Vec<Vertex>,
+    triangles: Vec<[u32; 3]>,
 }
 
 #[derive(Default)]
@@ -86,10 +94,18 @@ impl Scene {
                 _ => bail!("expected an embedded PNG atlas"),
             })
             .collect::<Result<Vec<_>>>()?;
+        let skin = controls.head_motion.map(|_| HeadSkin::load()).transpose()?;
         let mut parts = asset
             .meshes()
             .flat_map(|mesh| mesh.primitives())
-            .map(|primitive| load_part(primitive, blob, controls.layers.jacket))
+            .map(|primitive| {
+                let material = primitive.material().name();
+                let mut part = load_part(primitive, blob, controls.layers.jacket)?;
+                if let Some(skin) = &skin && !part.back_hair {
+                    part.bind_head(skin, material);
+                }
+                Ok(part)
+            })
             .collect::<Result<Vec<_>>>()?;
         // Masked/opaque surfaces establish the depth used by eye overlays.
         parts.sort_by_key(|part| matches!(part.material.alpha, Alpha::Blend));
@@ -108,7 +124,9 @@ impl Scene {
             .filter(|_| !controls.water)
             .map(|motion| {
                 let tip_y = hair_bounds.map_or(0.75, |(low, _)| low.y);
-                if rods {
+                if let Some(head) = head_guide_pose(controls) {
+                    RopeGuides::for_preview_head(&roots, base_count, tip_y, head)
+                } else if rods {
                     RopeGuides::with_extra_roots(&roots, base_count, tip_y, pose, motion)
                 } else {
                     RopeGuides::new(&roots, tip_y, pose, motion)
@@ -176,7 +194,11 @@ impl Scene {
             solver.step(pose, controls.tip_spread, controls.flow);
         }
         if let Some(ropes) = &mut self.ropes {
-            ropes.advance(pose, controls.rod_tuning);
+            if let Some(head) = head_guide_pose(controls) {
+                ropes.advance_preview_head(head, controls.rod_tuning);
+            } else {
+                ropes.advance(pose, controls.rod_tuning);
+            }
         }
         if let Some(hair) = &mut self.preview_hair {
             hair.phase = (hair.phase + TAU * FOLLOWER_DRIFT_HZ * FRAME_SECONDS).rem_euclid(TAU);
@@ -190,13 +212,11 @@ impl Scene {
     pub(crate) fn reset_rods(&mut self, controls: Controls) -> Result<()> {
         let (roots, base_count) = back_hair_roots(true)?;
         let tip_y = back_hair_bounds(&self.parts).map_or(0.75, |(low, _)| low.y);
-        self.ropes = Some(RopeGuides::with_extra_roots(
-            &roots,
-            base_count,
-            tip_y,
-            world_to_avatar(controls),
-            HairMotion::Rod,
-        ));
+        self.ropes = Some(if let Some(head) = head_guide_pose(controls) {
+            RopeGuides::for_preview_head(&roots, base_count, tip_y, head)
+        } else {
+            RopeGuides::with_extra_roots(&roots, base_count, tip_y, world_to_avatar(controls), HairMotion::Rod)
+        });
         if let Some(hair) = &mut self.preview_hair {
             hair.phase = 0.0;
         }
@@ -286,6 +306,15 @@ impl Scene {
         pixels.copy_from_slice(&self.base_pixels);
         self.depth.copy_from_slice(&self.base_depth);
         let mut target = Surface::new(self.width, self.height, pixels, &mut self.depth);
+        if layers.avatar && let Some(motion) = controls.head_motion {
+            for part in &mut self.parts {
+                if let Some(head) = &mut part.head {
+                    head.pose(&part.vertices, motion);
+                    let texture = part.material.texture.map(|index| &self.textures[index]);
+                    target.mesh(camera, &head.vertices, &head.triangles, texture, &part.material);
+                }
+            }
+        }
         if layers.reach {
             target.reach_sphere(camera, HEAD_CENTER, HAIR_REACH_RADIUS);
         }
@@ -319,11 +348,16 @@ impl Scene {
                         line.highlight_offset,
                     )
                 };
-                ropes.for_each_preview_curve(|index, points| {
+                let copy_curve = |index: usize, points: &mut [Vec3]| {
                     let curve = &mut hair.curves[index];
                     curve.count = points.len();
                     curve.points[..curve.count].copy_from_slice(points);
-                });
+                };
+                if controls.head_motion.is_some() && controls.stabilize_head_motion {
+                    ropes.for_each_stabilized_preview_curve(copy_curve);
+                } else {
+                    ropes.for_each_preview_curve(copy_curve);
+                }
                 [drawn.hair_segments, drawn.follower_segments] = hair.lines.rebuild_preview(
                     hair.curves.len(),
                     |index| hair.curves[index].points(),
@@ -331,6 +365,7 @@ impl Scene {
                     hair.phase,
                     controls.sun_angle,
                     ropes.follower_sway(),
+                    controls.head_motion.map(|[_, head]| head),
                 );
                 hair.translucent_tips.clear();
                 for &line in &hair.lines.strokes {
@@ -430,9 +465,53 @@ impl Scene {
             }
         }
         if layers.sphere {
-            target.ellipsoid(camera, HEAD, Vec3::ONE);
+            let head = controls.head_motion
+                .map_or(HEAD, |[_, head]| HEAD.at(head.transform_point3(HEAD.center)));
+            target.ellipsoid(camera, head, Vec3::ONE);
         }
         drawn
+    }
+}
+
+impl Part {
+    fn bind_head(&mut self, skin: &HeadSkin, material: Option<&str>) {
+        let weights: Vec<_> = self.vertices.iter()
+            .map(|vertex| skin.weights(material, vertex.position))
+            .collect();
+        let mut moving = Vec::new();
+        self.triangles.retain(|triangle| {
+            let attached = triangle.iter().any(|&index| weights[index as usize] != [0.0; 2]);
+            if attached {
+                moving.push(*triangle);
+            }
+            !attached
+        });
+        if !moving.is_empty() {
+            self.head = Some(HeadPart {
+                weights,
+                vertices: self.vertices.clone(),
+                triangles: moving,
+            });
+        }
+    }
+}
+
+impl HeadPart {
+    fn pose(&mut self, bind: &[Vertex], [neck, head]: [Mat4; 2]) {
+        for ((vertex, source), &[neck_weight, head_weight]) in
+            self.vertices.iter_mut().zip(bind).zip(&self.weights)
+        {
+            if neck_weight + head_weight > 0.0 {
+                let body_weight = 1.0 - neck_weight - head_weight;
+                vertex.position = body_weight * source.position
+                    + neck_weight * neck.transform_point3(source.position)
+                    + head_weight * head.transform_point3(source.position);
+                vertex.normal = (body_weight * source.normal
+                    + neck_weight * neck.transform_vector3(source.normal)
+                    + head_weight * head.transform_vector3(source.normal))
+                    .normalize_or_zero();
+            }
+        }
     }
 }
 
@@ -481,6 +560,13 @@ fn world_to_avatar(controls: Controls) -> Quat {
     };
     // Reverse the order of avatar tilt, screen-plane roll, and world yaw.
     Quat::from_axis_angle(right, -controls.tilt) * spin * Quat::from_rotation_y(-controls.body_yaw)
+}
+
+fn head_guide_pose(controls: Controls) -> Option<GuidePose> {
+    let [_, head] = controls.head_motion?;
+    let body = world_to_avatar(controls).conjugate();
+    let body_from_bind = Mat4::from_rotation_translation(body, HEAD_CENTER - body * HEAD_CENTER);
+    Some(GuidePose::from_head(body_from_bind * head).with_body_rotation(body))
 }
 
 fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> Result<Part> {
@@ -545,6 +631,7 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> 
         triangles,
         material,
         back_hair: source.name() == Some("Back Hair"),
+        head: None,
     })
 }
 

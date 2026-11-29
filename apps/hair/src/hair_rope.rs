@@ -9,8 +9,8 @@ use crate::{
     hair_rod::{HeadbandFixation, Rod, RodEffects, TurnFlow},
     hair_spring::Spring,
     obstacle::{
-        HAIR_CLEARANCE as CLEARANCE, HEAD, HEAD_CENTER, downward_head_exit, preview_hair_contact,
-        rotate_about_head,
+        HAIR_CLEARANCE as CLEARANCE, HEAD, HEAD_CENTER, downward_head_exit, preview_body_contact,
+        preview_hair_contact, rotate_about_head,
     },
 };
 
@@ -193,6 +193,12 @@ impl GuidePose {
             self.point_to_world(projected)
         }
     }
+
+    fn preview_contact(self, point: Vec3) -> Vec3 {
+        let point = self.head_contact(point);
+        let local = rotate_about_head(point, self.body_rotation.conjugate());
+        rotate_about_head(preview_body_contact(local), self.body_rotation)
+    }
 }
 
 #[derive(Clone)]
@@ -224,6 +230,7 @@ struct IdleWiggle {
 struct PreviewSamples {
     elapsed: u8,
     last_pose: GuidePose,
+    previous_pose: GuidePose,
     previous: Vec<[Vec3; MAX_SEGMENTS + 1]>,
 }
 
@@ -362,6 +369,15 @@ impl RopeGuides {
         )
     }
 
+    pub(crate) fn for_preview_head(
+        roots: &[Vec3],
+        base_count: usize,
+        tip_y: f32,
+        pose: GuidePose,
+    ) -> Self {
+        Self::spawn(roots, base_count, tip_y, pose, HairMotion::Rod, GuidePose::preview_contact)
+    }
+
     fn spawn(
         roots: &[Vec3],
         base_count: usize,
@@ -446,6 +462,7 @@ impl RopeGuides {
             preview: PreviewSamples {
                 elapsed: 0,
                 last_pose: pose,
+                previous_pose: pose,
                 previous: Vec::new(),
             },
             wind_baseline: Vec3::ZERO,
@@ -465,7 +482,21 @@ impl RopeGuides {
     }
 
     pub(crate) fn advance(&mut self, rotation: Quat, tuning: RodTuning) {
-        let pose = GuidePose::preview(rotation);
+        self.advance_preview(GuidePose::preview(rotation), tuning, |pose, point| {
+            contact(point, pose.rotation, pose.rotation.conjugate())
+        });
+    }
+
+    pub(crate) fn advance_preview_head(&mut self, pose: GuidePose, tuning: RodTuning) {
+        self.advance_preview(pose, tuning, GuidePose::preview_contact);
+    }
+
+    fn advance_preview(
+        &mut self,
+        pose: GuidePose,
+        tuning: RodTuning,
+        project: impl FnMut(GuidePose, Vec3) -> Vec3,
+    ) {
         let wind = tuning.wind_target();
         self.preview_seconds += f64::from(FRAME_SECONDS);
         let (pose, frames) = if self.motion == HairMotion::Rod {
@@ -483,7 +514,7 @@ impl RopeGuides {
             GUIDE_SPREAD_PERCENT,
             frames,
             wiggle_damping(self.preview_seconds),
-            |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
+            project,
         );
     }
 
@@ -557,6 +588,7 @@ impl RopeGuides {
         self.preview
             .previous
             .resize(self.strands.len(), [Vec3::ZERO; MAX_SEGMENTS + 1]);
+        self.preview.previous_pose = self.pose;
         for (previous, strand) in self.preview.previous.iter_mut().zip(&self.strands) {
             for (local, &point) in previous.iter_mut().zip(strand.chain.points()) {
                 *local = self.pose.point_to_bind(point);
@@ -787,6 +819,31 @@ impl RopeGuides {
                 for (point, &start) in points[1..].iter_mut().zip(previous) {
                     *point = start.lerp(*point, blend);
                 }
+            }
+            emit(index, points);
+        });
+    }
+
+    pub(crate) fn for_each_stabilized_preview_curve(
+        &self,
+        mut emit: impl FnMut(usize, &mut [Vec3]),
+    ) {
+        let blend = self.preview.blend();
+        let display = self.preview.last_pose;
+        let previous_pose = self.preview.previous_pose;
+        self.for_each_curve(|index, points| {
+            let previous = self.preview.previous.get(index);
+            // The scalp and launch follow the exact head. Past the first
+            // moving links, blend the solved world samples so free hair
+            // does not inherit an extra rotation from the displayed head.
+            for (knot, point) in points.iter_mut().enumerate().skip(2) {
+                let sample = self.pose.point_to_world(*point);
+                let (attached, world) = previous.map_or((*point, sample), |previous| {
+                    let start = previous[knot - 1];
+                    (start.lerp(*point, blend), previous_pose.point_to_world(start).lerp(sample, blend))
+                });
+                let released = smoothstep(0.0, 3.0, (knot - 1) as f32);
+                *point = attached.lerp(display.point_to_bind(world), released);
             }
             emit(index, points);
         });

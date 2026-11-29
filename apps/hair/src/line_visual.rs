@@ -1,11 +1,11 @@
-use glam::Vec3;
+use glam::{Mat4, Vec3};
 
 use crate::{
     HairCurve, ROOT_SRGB,
     guide_followers::{FOLLOWERS_PER_GUIDE, for_each_follower_line},
     guide_neighbors::{GuideNeighbors, is_accent_guide},
     hair_rope::{MAX_SEGMENTS, rod_rest_units},
-    obstacle::{BODY_OBSTACLES, HAIR_CLEARANCE, HEAD, preview_hair_contact},
+    obstacle::{BODY_OBSTACLES, Ellipsoid, HAIR_CLEARANCE, HEAD, preview_body_contact},
     tip_rounding::{RootRounding, StrandPoint, for_each_rounded_span, shoulder_fillet},
 };
 
@@ -132,25 +132,29 @@ impl BackHairLines {
         phase: f32,
         sun_angle: SunAngle,
         follower_sway: f32,
+        head_from_bind: Option<Mat4>,
     ) -> [usize; 2] {
+        let head = head_from_bind.map_or(HEAD, |pose| HEAD.at(pose.transform_point3(HEAD.center)));
         self.rebuild_from(
             guide_count,
             points_at,
             rest_at,
             |_, point| {
+                let position = head_from_bind
+                    .map_or(point.position, |pose| pose.transform_point3(point.position));
                 if point.progress == 0.0 {
                     // The authored root and launch join intentionally thread
                     // through the head. All moving samples stay outside.
-                    point.position
+                    position
                 } else {
-                    preview_hair_contact(point.position)
+                    preview_body_contact(head.push_out(position, HAIR_CLEARANCE))
                 }
             },
             phase,
             follower_sway,
             1,
             Some(sun_angle),
-            preview_shoulder_contact,
+            |points| preview_shoulder_contact(head, points),
         )
     }
 
@@ -326,7 +330,7 @@ fn highlight_alignment(rest: [f32; 2], band_height: f32) -> f32 {
         .clamp(-MAX_HIGHLIGHT_ALIGNMENT, MAX_HIGHLIGHT_ALIGNMENT)
 }
 
-fn preview_shoulder_contact([joint, entry, center, exit]: [Vec3; 4]) -> bool {
+fn preview_shoulder_contact(head: Ellipsoid, [joint, entry, center, exit]: [Vec3; 4]) -> bool {
     const EDGE_MARGIN: f32 = HAIR_CLEARANCE + 0.012;
     if !(1.12..=1.29).contains(&joint.y) {
         return false;
@@ -339,7 +343,7 @@ fn preview_shoulder_contact([joint, entry, center, exit]: [Vec3; 4]) -> bool {
     near_shoulder
         && !BODY_OBSTACLES
             .iter()
-            .chain([&HEAD])
+            .chain([&head])
             .any(|shape| shape.intersects(entry, center) || shape.intersects(center, exit))
 }
 
@@ -586,7 +590,7 @@ mod tests {
             .dot((after - joint).normalize());
         let mut strokes = vec![line(before, joint, 1.0), line(joint, after, 0.915)];
         assert_eq!(
-            round_shoulder_contact(&mut strokes, 0, preview_shoulder_contact),
+            round_shoulder_contact(&mut strokes, 0, |points| preview_shoulder_contact(HEAD, points)),
             2
         );
         assert_eq!(strokes[0].start, before);
@@ -626,7 +630,7 @@ mod tests {
             ),
         ];
         assert_eq!(
-            round_shoulder_contact(&mut unsafe_cut, 0, preview_shoulder_contact),
+            round_shoulder_contact(&mut unsafe_cut, 0, |points| preview_shoulder_contact(HEAD, points)),
             0
         );
         assert_eq!(unsafe_cut[0].end, near_surface);
@@ -643,7 +647,7 @@ mod tests {
             )
         }];
         assert_eq!(
-            round_shoulder_contact(&mut strokes, 0, preview_shoulder_contact),
+            round_shoulder_contact(&mut strokes, 0, |points| preview_shoulder_contact(HEAD, points)),
             2
         );
         assert_eq!(strokes.len(), 4);
@@ -687,6 +691,7 @@ mod tests {
             0.0,
             SunAngle::Preset(0),
             1.0,
+            None,
         );
 
         assert!(counts[1] > 0);
@@ -702,6 +707,7 @@ mod tests {
             0.0,
             SunAngle::Sweep(1.0),
             1.0,
+            None,
         );
         let tilted = lines.strokes[0];
         assert_ne!(tilted.highlight_offset, original.highlight_offset);
@@ -778,6 +784,7 @@ mod tests {
                     0.0,
                     SunAngle::Preset(0),
                     1.0,
+                    None,
                 );
                 after[0] += crossings(&lines.strokes, false);
                 after[1] += crossings(&lines.strokes, true);

@@ -1,4 +1,5 @@
 use anyhow::{Context, Result, bail, ensure};
+use glam::Mat4;
 use std::{fs::File, path::PathBuf};
 
 use hair_rope::HairMotion;
@@ -8,12 +9,15 @@ mod hair_rod;
 mod hair_roots;
 mod hair_rope;
 mod hair_spring;
+mod head_skin;
 #[cfg(target_os = "linux")]
 mod host;
 mod obstacle;
 #[path = "../shaders/raster.rs"]
 mod raster;
 mod scene;
+#[cfg(target_os = "linux")]
+mod shoot_clip;
 #[cfg(target_os = "linux")]
 #[path = "../../emomodel/src/greeting/sky_light.rs"]
 #[allow(dead_code)]
@@ -75,6 +79,8 @@ pub(crate) struct Controls {
     pub(crate) zoom: f32,
     pub(crate) roll: f32,
     pub(crate) tilt: f32,
+    pub(crate) head_motion: Option<[Mat4; 2]>,
+    pub(crate) stabilize_head_motion: bool,
     pub(crate) hair_motion: Option<HairMotion>,
     pub(crate) rod_tuning: hair_rope::RodTuning,
     #[cfg(target_os = "linux")]
@@ -117,6 +123,8 @@ impl Default for Controls {
             zoom: 1.0,
             roll: 0.0,
             tilt: 0.0,
+            head_motion: None,
+            stabilize_head_motion: true,
             hair_motion,
             rod_tuning: hair_rope::RodTuning::default(),
             #[cfg(target_os = "linux")]
@@ -155,6 +163,7 @@ fn main() -> Result<()> {
     let mut snapshot = None;
     let mut frames = None;
     let mut spin_clip_path = None;
+    let mut shoot_clip_path = None;
     let mut guides_overridden = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
@@ -165,6 +174,11 @@ fn main() -> Result<()> {
             "--spin-clip" => {
                 spin_clip_path = Some(PathBuf::from(
                     args.next().context("missing Spin clip path")?,
+                ))
+            }
+            "--shoot-clip" => {
+                shoot_clip_path = Some(PathBuf::from(
+                    args.next().context("missing Shoot clip path")?,
                 ))
             }
             "--frames" => {
@@ -234,13 +248,17 @@ fn main() -> Result<()> {
         }
     }
 
-    if spin_clip_path.is_some() {
+    if spin_clip_path.is_some() || shoot_clip_path.is_some() {
+        ensure!(
+            spin_clip_path.is_none() || shoot_clip_path.is_none(),
+            "select one motion clip"
+        );
         ensure!(
             cfg!(target_os = "linux")
                 && controls.hair_motion == Some(HairMotion::Rod)
                 && !controls.water
                 && snapshot.is_none(),
-            "--spin-clip requires the interactive Ubuntu bending-rod preview"
+            "motion clips require the interactive Ubuntu bending-rod preview"
         );
     }
 
@@ -294,15 +312,20 @@ fn main() -> Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        let spin_clip = spin_clip_path
-            .as_deref()
-            .map(spin_clip::SpinClip::load)
-            .transpose()?;
-        if let Some(clip) = &spin_clip {
-            controls.body_yaw = clip.yaw_at(0.0);
+        let clip = if let Some(path) = shoot_clip_path {
+            Some(host::MotionClip::Shoot(shoot_clip::ShootClip::load(&path)?))
+        } else {
+            spin_clip_path
+                .as_deref()
+                .map(spin_clip::SpinClip::load)
+                .transpose()?
+                .map(host::MotionClip::Spin)
+        };
+        if let Some(clip) = &clip {
+            controls = clip.pose_at(0.0, controls);
         }
         let scene = scene::Scene::new(WIDTH, HEIGHT, controls)?;
-        host::run(WIDTH, HEIGHT, controls, frames, scene, spin_clip)
+        host::run(WIDTH, HEIGHT, controls, frames, scene, clip)
     }
     #[cfg(target_os = "trueos")]
     {

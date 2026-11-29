@@ -16,6 +16,10 @@ impl Ellipsoid {
         }
     }
 
+    pub(crate) fn at(self, center: Vec3) -> Self {
+        Self { center, ..self }
+    }
+
     pub(crate) fn unit_offset(self, offset: Vec3) -> Vec3 {
         offset * self.inverse_radii
     }
@@ -110,8 +114,11 @@ pub(crate) const BODY_OBSTACLES: [Ellipsoid; 11] = [
     ),
 ];
 
-pub(crate) fn preview_hair_contact(mut point: Vec3) -> Vec3 {
-    point = HEAD.push_out(point, HAIR_CLEARANCE);
+pub(crate) fn preview_hair_contact(point: Vec3) -> Vec3 {
+    preview_body_contact(HEAD.push_out(point, HAIR_CLEARANCE))
+}
+
+pub(crate) fn preview_body_contact(mut point: Vec3) -> Vec3 {
     for shape in BODY_OBSTACLES {
         point = shape.push_out(point, HAIR_CLEARANCE);
     }
