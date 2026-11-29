@@ -20,7 +20,7 @@ use trueos::{
 use crate::{
     EyeStyle,
     animation::{ARM_RECOVERY_SECONDS, Animation, SAMPLE_HZ as HZ},
-    autobs::{Autobs, BASE_YAW, Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
+    autobs::{Autobs, BASE_YAW, Bounds, CameraPreset, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
     greeting_motion::{MotionPhase, MotionSample, Timeline},
     hair_body::BodyBack,
     idle_wind::{IDLE_FRAMES, WIND_FRAMES, breeze},
@@ -68,6 +68,7 @@ mod reel_hair;
 mod reel_preview;
 mod saiyajin_aura;
 mod saiyajin_pose;
+mod saiyajin_wind;
 mod skin_study;
 mod skirt_heart;
 mod sky_controls;
@@ -108,6 +109,7 @@ const UI4_SURFACE_GONE: i32 = -3;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
+const TOP_ROW_4: u16 = 0x21;
 const TOP_ROW_5: u16 = 0x22;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
@@ -259,7 +261,12 @@ pub(super) async fn show(
             ));
             controls = None;
         }
-        let mut observer = Autobs::new((width, height), framing, mesh.pixels_per_unit);
+        let preset = if matches!(playback, Playback::Reel(_)) && !drawing_butterfly {
+            CameraPreset::Face
+        } else {
+            CameraPreset::FullPose
+        };
+        let mut observer = Autobs::new((width, height), framing, mesh.pixels_per_unit, preset);
         let mut frame = Frame::open_streaming(x, y, width, height).map_err(ui_error)?;
         let title = match appearance {
             Appearance::SkinStudy => "EmoModel · Skin",
@@ -1300,7 +1307,7 @@ async fn play(
     let mut fps = PresentedFps::default();
     let mut clear_fps = false;
     let mut receipts = VecDeque::new();
-    let mut last_camera_pose = observer.pose(clock::monotonic_nanos());
+    let mut last_camera_pose = None;
     let mut resize_trace = None;
     let mut previous_phase = None;
     let mut display_backdrop = None::<(DisplayBackdrop, [u8; 3])>;
@@ -1339,7 +1346,7 @@ async fn play(
     let mut sync_msaa_choice = false;
     let mut previous_samples = 1;
     let mut previous_top = None;
-    let mut portrait_requested = None;
+    let mut camera_requested = None;
     let mut butterfly_requested = false;
     let mut saiyajin_requested = false;
     let mut outfit_before_saiyajin = None;
@@ -1425,9 +1432,10 @@ async fn play(
                             && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0 =>
                     {
                         match event.key_code {
-                            TOP_ROW_1 => portrait_requested = Some(false),
-                            TOP_ROW_2 => portrait_requested = Some(true),
+                            TOP_ROW_1 => camera_requested = Some(CameraPreset::FullPose),
+                            TOP_ROW_2 => camera_requested = Some(CameraPreset::Portrait),
                             TOP_ROW_3 => butterfly_requested = true,
+                            TOP_ROW_4 => camera_requested = Some(CameraPreset::Face),
                             TOP_ROW_5 => {
                                 saiyajin_requested = !saiyajin_requested;
                             }
@@ -1633,48 +1641,75 @@ async fn play(
                     preview.sync_motion(elapsed, std::mem::take(&mut butterfly_requested));
                 let framing_changed = observer.set_framing(framing, admitted);
                 observer.track_portrait(preview.portrait_target(), admitted);
-                if let Some(portrait) = portrait_requested.take()
-                    && observer.select_portrait(portrait, admitted)
+                if let Some(preset) = camera_requested.take()
+                    && observer.select_preset(preset, admitted)
                 {
-                    let view = if portrait { "portrait" } else { "default" };
-                    report(format_args!("autobs view={view}"));
+                    report(format_args!("autobs view={}", preset.label()));
                 }
                 let (pose, phase) = preview.pose(elapsed, admitted);
                 (pose, Phase::Reel(phase), framing_changed)
             }
         };
         // Keep the last published camera through the atomic backing swap.
-        let camera_pose = if resizing && !framing_changed {
+        let held_camera_pose = if resizing && !framing_changed {
             last_camera_pose
         } else {
-            observer.pose(admitted)
+            None
         };
-        let camera = observer.camera(camera_pose, extent);
-        let view_back = camera_view_back(camera);
-        let sky = SkyLight::new(view_back, levels);
-        if let Playback::Retained(_, Skin::Lighting(light)) = &mut *playback {
-            light.update(device, view_back, levels, &sky).await?;
-        }
-        let surface = match import_surface(device, frame.window_id(), admitted + WAIT_NS) {
-            Ok(surface) => surface,
-            Err(UI4_SURFACE_GONE) => return Ok(()),
-            Err(code) => return Err(gpu_error(code)),
+        let sample_camera = |observer: &Autobs| {
+            let pose = held_camera_pose.unwrap_or_else(|| observer.pose(admitted));
+            (pose, observer.camera(pose, extent))
         };
-        let submit_started = clock::monotonic_nanos();
+        let import = || match import_surface(device, frame.window_id(), admitted + WAIT_NS) {
+            Ok(surface) => Ok(Some(surface)),
+            Err(UI4_SURFACE_GONE) => Ok(None),
+            Err(code) => Err(gpu_error(code)),
+        };
+        let submit_started;
         let rendered = match playback {
-            Playback::Retained(renderer, skin) => renderer
-                .submit(surface, camera, pose, skin, hair_enabled)
-                .map(|_| RenderWork {
-                    stage_ns: 0,
-                    gpu_call_ns: clock::monotonic_nanos() - submit_started,
-                    phases: StageWork::default(),
-                }),
+            Playback::Retained(renderer, skin) => {
+                let (camera_pose, camera) = sample_camera(observer);
+                if let Skin::Lighting(light) = skin {
+                    let view_back = camera_view_back(camera);
+                    let sky = SkyLight::new(view_back, levels);
+                    light.update(device, view_back, levels, &sky).await?;
+                }
+                let Some(surface) = import()? else {
+                    return Ok(());
+                };
+                submit_started = clock::monotonic_nanos();
+                renderer
+                    .submit(surface, camera, pose, skin, hair_enabled)
+                    .map(|_| {
+                        let work = RenderWork {
+                            stage_ns: 0,
+                            gpu_call_ns: clock::monotonic_nanos() - submit_started,
+                            phases: StageWork::default(),
+                        };
+                        (work, camera_pose, camera)
+                    })
+            }
             Playback::Reel(preview) => {
-                preview.submit(surface, camera, pose, elapsed, admitted, samples, &sky)
+                let Some(surface) = import()? else {
+                    return Ok(());
+                };
+                submit_started = clock::monotonic_nanos();
+                preview.submit(
+                    surface,
+                    |head_from_bind| {
+                        observer.track_face(head_from_bind, admitted);
+                        sample_camera(observer)
+                    },
+                    pose,
+                    elapsed,
+                    admitted,
+                    samples,
+                    levels,
+                )
             }
         };
-        let work = match rendered {
-            Ok(work) => work,
+        let (work, camera_pose, camera) = match rendered {
+            Ok(rendered) => rendered,
             Err(vgpu::ERR_BUSY) => {
                 // The consumed import cancels the write lease on a busy submit.
                 stats.busy += 1;
@@ -1718,7 +1753,7 @@ async fn play(
                     next_sample: 0,
                 });
             }
-            last_camera_pose = camera_pose;
+            last_camera_pose = Some(camera_pose);
             if let Playback::Reel(preview) = &mut *playback
                 && let Some(first) = preview.on_published(pose, finished, camera, extent)
             {

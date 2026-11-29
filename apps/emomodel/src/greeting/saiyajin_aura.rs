@@ -2,8 +2,8 @@ use glam::{Vec2, Vec3};
 
 use crate::autobs::SAIYAJIN_HOVER_HALF_SPAN;
 
-pub(super) const WIDTH: usize = 128;
-pub(super) const HEIGHT: usize = 192;
+pub(super) const WIDTH: usize = 180;
+pub(super) const HEIGHT: usize = 272;
 pub(super) const CENTER_HEIGHT: f32 = 1.13;
 const SPRITE_SCALE: f32 = 1.15;
 // The drawable preserves the sprite's premultiplied alpha for UI4 composition.

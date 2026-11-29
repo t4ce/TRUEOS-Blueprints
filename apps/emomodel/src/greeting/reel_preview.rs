@@ -35,13 +35,13 @@ use super::{
     saiyajin_pose::SaiyajinPose,
     skin_study::{self, Lighting, Material},
     skirt_heart,
-    sky_light::{Key, SkyLight},
+    sky_light::{Key, Levels, SkyLight},
     sky_palette,
 };
 use crate::{
     EyeStyle,
     animation::{Animation, RigPose},
-    autobs::{Bounds, Framing, SAIYAJIN_ORBIT_NS},
+    autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
     hair_body::BodyBack,
     light,
     mesh::{
@@ -93,7 +93,7 @@ const DRESS_PROJECTION_PEAK: f32 = 1.12;
 const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
 const MAX_ATLAS_WIDTH: usize = 1024;
 const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
-const AURA_COLUMN: usize = 512;
+const AURA_COLUMN: usize = ATLAS_WIDTHS[0];
 const AURA_ATLAS_WIDTHS: [usize; 2] = [AURA_COLUMN + saiyajin_aura::WIDTH, MAX_ATLAS_WIDTH];
 const MODE_BLEND_NS: u64 = 400_000_000;
 const SAIYAJIN_OUTFIT_NS: u64 = 2 * SECOND_NS;
@@ -135,7 +135,7 @@ const _: () = assert!((LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4 <= ATLAS_WI
 const _: () = assert!(AURA_COLUMN >= SPARK_COLUMN + SPARK_SIZE);
 const _: () = assert!(AURA_COLUMN >= BODY_TINT_COLUMN + body_tint::WIDTH);
 const _: () = assert!(AURA_COLUMN >= DRESS_COLUMN + light::DIFFUSE_WIDTH);
-const _: () = assert!(saiyajin_aura::HEIGHT <= HAIRBAND_ROW);
+const _: () = assert!(saiyajin_aura::HEIGHT <= CONTACT_ROW);
 const _: () = assert!(AURA_ATLAS_WIDTHS[0] <= MAX_ATLAS_WIDTH);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -806,6 +806,8 @@ impl<'a> Preview<'a> {
         if self.displayed_pose.joints.is_empty() {
             return false;
         }
+        self.saiyajin_pose
+            .restart_arm_sway(trueos::rng::u64() ^ now_ns);
         self.saiyajin = Some(Saiyajin {
             started_ns: now_ns,
             from: self.displayed_pose.clone(),
@@ -1170,26 +1172,26 @@ impl<'a> Preview<'a> {
     pub(super) fn submit(
         &mut self,
         surface: Ui4Surface,
-        camera: RetainedCamera,
+        sample_camera: impl FnOnce(Mat4) -> (ObserverPose, RetainedCamera),
         frame: usize,
         elapsed_ns: u64,
         now_ns: u64,
         samples: u8,
-        sky: &SkyLight,
-    ) -> Result<super::RenderWork, i32> {
+        levels: Levels,
+    ) -> Result<(super::RenderWork, ObserverPose, RetainedCamera), i32> {
         let info = surface.info();
         let stage_started = clock::monotonic_nanos();
         let mut phases = super::StageWork::default();
-        let extent = match self.stage(
-            camera,
+        let (extent, camera_pose, camera) = match self.stage(
+            sample_camera,
             (info.width, info.height),
             frame,
             elapsed_ns,
             now_ns,
-            sky,
+            levels,
             &mut phases,
         ) {
-            Ok(extent) => extent,
+            Ok(staged) => staged,
             Err(error) => {
                 report(format_args!("prepare reel frame {frame}: {error:#}"));
                 return Err(-5);
@@ -1204,23 +1206,24 @@ impl<'a> Preview<'a> {
             extent,
             samples,
         )?;
-        Ok(super::RenderWork {
+        let work = super::RenderWork {
             stage_ns,
             gpu_call_ns,
             phases,
-        })
+        };
+        Ok((work, camera_pose, camera))
     }
 
     fn stage(
         &mut self,
-        camera: RetainedCamera,
+        sample_camera: impl FnOnce(Mat4) -> (ObserverPose, RetainedCamera),
         viewport: (u32, u32),
         frame: usize,
         elapsed_ns: u64,
         now_ns: u64,
-        sky: &SkyLight,
+        levels: Levels,
         phases: &mut super::StageWork,
-    ) -> Result<[u32; 2]> {
+    ) -> Result<([u32; 2], ObserverPose, RetainedCamera)> {
         let hair_power = self.saiyajin_power(now_ns);
         let updraft = self.saiyajin_wind(now_ns) * hair_power;
         let aura_visible = self
@@ -1339,6 +1342,9 @@ impl<'a> Preview<'a> {
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
         self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
+        let (camera_pose, camera) = sample_camera(pose.head_from_bind);
+        let back = super::camera_view_back(camera);
+        let sky = &SkyLight::new(back, levels);
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
@@ -1398,7 +1404,6 @@ impl<'a> Preview<'a> {
         for butterfly in &mut self.live_butterflies {
             butterfly.update_projection(view_projection, viewport, now_ns);
         }
-        let back = super::camera_view_back(camera);
         let fire = if sky.firefly {
             let avatar_center =
                 (left_heel.0 + left_toe.0 + right_heel.0 + right_toe.0) * 0.25 + 0.85 * Vec3::Y;
@@ -1988,7 +1993,7 @@ impl<'a> Preview<'a> {
                     .flat_map(|corner| (next_vertex + corner).to_le_bytes()),
             );
         }
-        Ok([width, height])
+        Ok(([width, height], camera_pose, camera))
     }
 }
 

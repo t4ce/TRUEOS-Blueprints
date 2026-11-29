@@ -104,16 +104,19 @@ stays after the flight until the display color is changed again. After the
 orbit and outfit change finish, an updraft lifts the hair as it turns two
 shades of yellow and the headband fixation eases to zero. The avatar rises
 into a V stance, curls both fists, then lowers her arms while hovering.
-In the idle hover, both arms ease 5° farther out, opening to 10° with each gust.
-The updraft gives three 4 Hz pulses up to 62.5 m/s², followed by 1.25 seconds
-with zero wind input. Its direction snaps to a new random angle within 15° of
-vertical every half-second.
+In the idle hover, both arms sway between 5° and 10° farther out, easing
+through both turnarounds. Every 2–4 seconds, they pause for 0.5–1 second or
+sway at half speed for two seconds. The updraft repeats three-pulse bursts at
+3 Hz up to 62.5 m/s², each followed by a random 0.5–1 second calm. Its direction
+snaps to a new random angle within 15° of vertical every half-second.
 As the avatar powers up, a yellow-white aura fades in behind her. The outline
 alternates large and small upward zigzags, with one extra tiny point on the
-right and every other large point 50% bigger. Tapered dry-brush marks reach
-past the rim and into the inner yellow fade. The center forms a clear oval,
-and the two sides fade out separately near her feet.
-The aura plays at 30 fps from a single embedded 80-frame 128 × 192 R8 sprite.
+right and every other large point 50% bigger. Groups of three translucent
+dry-brush stamps sweep from the inner yellow fade out past the rim, with one
+larger stroke in each group. Neighboring groups ease between sizes and
+overlap at their soft edges. The center forms a clear oval, and the two
+sides fade out separately near her feet.
+The aura plays at 30 fps from a single embedded 80-frame 180 × 272 R8 sprite.
 Press `5` again to return to the previous playback and outfit.
 
 The sock roll adds a 20% margin on each side of the partial-overlap range.
@@ -283,22 +286,24 @@ the motion at 45 Hz and draws a distributed sample of 29 guides to bound retaine
 mesh memory. Reverse Greeting shares forward body poses, and idle wind frames
 share their settled body pose.
 
-`autobs` normally holds a fixed camera in each playback mode. The frame reserves
-room for the full motion, including raised and outstretched hands. Butterfly and
-Lico Dance use their own framing when active. Once the camera settles, the
-limiting window axis leaves at least four pixels of clearance around the motion
-bounds.
-In the live avatar window, press top-row `2` to glide into an upper-body
-portrait from straight ahead and 15° below. It follows the avatar's
-upper body throughout the motion. Press `1` to glide back to the
-default observer view.
+In `skin`, `reel`, and `greeting`, the observer starts in a straight-on face
+close-up and follows the avatar's head through the current motion. Use the
+top-row keys to glide between views while playback continues.
+
+- `1` frames the full pose, including raised and outstretched hands. Butterfly
+  and Lico Dance use their own full-pose framing. Once the camera settles, the
+  limiting window axis leaves at least four pixels of clearance around the
+  motion bounds.
+- `2` follows the upper body in a portrait from straight ahead and 15° below.
+- `4` selects the face close-up.
+
 Soft black contact marks show nearby heels, toes, and fingertips. Each pose
 projects contacts onto the ground plane and composites overlaps from one R8
 brush into the material atlas. In the lighting study, reverse playback reuses
 the baked contact masks. The reel's opening crouch registers one fingertip on
 each hand.
-After UI4 commits a resize, the observer eases along a shallow arc while looking
-at the avatar. It zooms in as the frame grows and zooms out as it shrinks. Each
+After UI4 commits a resize, the full-pose camera can ease along a shallow arc.
+The observer zooms in as the frame grows and zooms out as it shrinks. Each
 resize starts from the last drawn camera pose, so a large downsize can briefly
 crop the avatar as the camera zooms out. Orthographic framing keeps the avatar
 proportional. The trace records confirmed camera frames per resize alongside

@@ -8,7 +8,7 @@ use crate::hair_body::BodyBack;
 use super::{
     SECOND_NS,
     floor_material::HAIR_SRGB,
-    saiyajin_pose::{WIND_GUST_DURATION_NS, WIND_GUST_PERIOD_NS, WIND_PULSE_NS},
+    saiyajin_wind::WindGusts,
     skin_study::Lighting,
     sky_light::{HAIR_BAND_SRGB, SATIN_ROUGHNESS, encode_rgb, linear_rgb},
 };
@@ -41,6 +41,7 @@ const SAIYAJIN_HEADING_NS: u64 = SECOND_NS / 2;
 
 pub(super) struct SaiyajinWind {
     pub(super) started_ns: u64,
+    gusts: WindGusts,
     direction: Vec3,
     heading_interval: u64,
 }
@@ -49,6 +50,7 @@ impl SaiyajinWind {
     pub(super) fn new(started_ns: u64) -> Self {
         Self {
             started_ns,
+            gusts: WindGusts::new(trueos::rng::u64()),
             direction: roll_wind_direction(),
             heading_interval: 0,
         }
@@ -61,13 +63,7 @@ impl SaiyajinWind {
             self.direction = roll_wind_direction();
             self.heading_interval = interval;
         }
-        let gust = elapsed % WIND_GUST_PERIOD_NS;
-        if gust >= WIND_GUST_DURATION_NS {
-            return Vec3::ZERO;
-        }
-        let phase = (gust % WIND_PULSE_NS) as f32 / WIND_PULSE_NS as f32;
-        let strength = 0.5 - 0.5 * (std::f32::consts::TAU * phase).cos();
-        self.direction * (SAIYAJIN_UPDRAFT_CAP * strength)
+        self.direction * (SAIYAJIN_UPDRAFT_CAP * self.gusts.sample(elapsed))
     }
 }
 

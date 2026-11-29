@@ -17,9 +17,80 @@ pub(super) const HOVER_BOB_AMPLITUDE: f32 = 0.010;
 const ARM_LOWER_END: f32 = 4.25;
 const ARM_PHASE_DELAY: f32 = 0.09;
 pub(super) const POWER_UP_SECONDS: f32 = ARM_LOWER_END + 2.0 * ARM_PHASE_DELAY;
-pub(super) const WIND_PULSE_NS: u64 = 250_000_000;
-pub(super) const WIND_GUST_PERIOD_NS: u64 = 2_000_000_000;
-pub(super) const WIND_GUST_DURATION_NS: u64 = 3 * WIND_PULSE_NS;
+const ARM_SWAY_SECONDS: f64 = 5.0;
+
+pub(super) struct SoftRng(u64);
+
+impl SoftRng {
+    pub(super) fn new(seed: u64) -> Self {
+        Self(seed.max(1))
+    }
+
+    pub(super) fn unit(&mut self) -> f64 {
+        // Same xorshift stream as the Blueprint UI SoftRng.
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as f64 / (1_u64 << 53) as f64
+    }
+}
+
+struct ArmSway {
+    seed: u64,
+    rng: SoftRng,
+    interruption_start: f64,
+    duration: f64,
+    speed: f64,
+    completed_through: f64,
+    lost_seconds: f64,
+}
+
+impl ArmSway {
+    fn new(seed: u64) -> Self {
+        let mut sway = Self {
+            seed,
+            rng: SoftRng::new(seed),
+            interruption_start: 0.0,
+            duration: 0.0,
+            speed: 1.0,
+            completed_through: 0.0,
+            lost_seconds: 0.0,
+        };
+        sway.schedule_next();
+        sway
+    }
+
+    fn schedule_next(&mut self) {
+        self.interruption_start += 2.0 + 2.0 * self.rng.unit();
+        (self.duration, self.speed) = if self.rng.unit() < 0.5 {
+            (0.5 + 0.5 * self.rng.unit(), 0.0)
+        } else {
+            (2.0, 0.5)
+        };
+    }
+
+    fn motion_time(&mut self, seconds: f64) -> f64 {
+        if seconds < self.completed_through {
+            *self = Self::new(self.seed);
+        }
+        while seconds >= self.interruption_start + self.duration {
+            self.completed_through = self.interruption_start + self.duration;
+            self.lost_seconds += self.duration * (1.0 - self.speed);
+            self.schedule_next();
+        }
+        // Remove only the elapsed part of the current interruption so the
+        // sway resumes at the same angle even if a frame skips a boundary.
+        let slowed_seconds = (seconds - self.interruption_start).max(0.0);
+        seconds - self.lost_seconds - slowed_seconds * (1.0 - self.speed)
+    }
+
+    fn spread(&mut self, seconds: f32) -> f32 {
+        let elapsed = f64::from((seconds - POWER_UP_SECONDS).max(0.0));
+        let phase = self.motion_time(elapsed) * std::f64::consts::TAU / ARM_SWAY_SECONDS;
+        let opening = 0.5 - 0.5 * phase.cos();
+        (5.0 + 5.0 * opening as f32).to_radians()
+    }
+}
 
 pub(super) struct SaiyajinPose {
     hips: usize,
@@ -29,6 +100,7 @@ pub(super) struct SaiyajinPose {
     sides: [Side; 2],
     rotations: Vec<(usize, Quat)>,
     settled: RigPose,
+    arm_sway: ArmSway,
 }
 
 struct Side {
@@ -92,7 +164,13 @@ impl SaiyajinPose {
             sides: [side('L', -1.0)?, side('R', 1.0)?],
             rotations: Vec::with_capacity(3 + 2 * (3 + 3 + FINGERS.len() * 3)),
             settled: RigPose::default(),
+            arm_sway: ArmSway::new(1),
         })
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub(super) fn restart_arm_sway(&mut self, seed: u64) {
+        self.arm_sway = ArmSway::new(seed);
     }
 
     /// Take over from the captured preview pose. Zero seconds is the end of the orbit.
@@ -100,13 +178,7 @@ impl SaiyajinPose {
         let lift = ease(seconds, 0.0, HOVER_BOB_START);
         let release = ease(seconds, 2.55, 4.35);
         let tension = ease(seconds, 0.15, 1.85) * (1.0 - release);
-        let gust_phase = seconds.rem_euclid(WIND_GUST_PERIOD_NS as f32 * 1e-9);
-        let gust_end = WIND_GUST_DURATION_NS as f32 * 1e-9;
-        // The arms follow the whole burst while the hair responds to each pulse.
-        let gust_lean = ease(gust_phase, 0.0, 0.35)
-            * (1.0 - ease(gust_phase, gust_end, gust_end + 0.4))
-            * ease(seconds, POWER_UP_SECONDS, POWER_UP_SECONDS + 0.25);
-        let arm_spread = (5.0 + 5.0 * gust_lean).to_radians();
+        let arm_spread = self.arm_sway.spread(seconds);
         let hover = lift * HOVER_HEIGHT
             + ease(seconds, HOVER_BOB_START, 3.0)
                 * ((seconds - HOVER_BOB_START) * HOVER_BOB_RATE).sin()
@@ -179,7 +251,36 @@ mod tests {
     use crate::{HUMANOID_GLB, mesh::BODY_MATERIAL};
 
     #[test]
-    fn hovering_arms_spread_out_with_the_gust() {
+    fn arm_sway_keeps_its_phase_through_holds_and_half_speed() {
+        let mut sway = ArmSway::new(1);
+        let mut previous_start = 0.0;
+        let mut held = false;
+        let mut slowed = false;
+        for _ in 0..16 {
+            let start = sway.interruption_start;
+            let duration = sway.duration;
+            let speed = sway.speed;
+            assert!((2.0..=4.0).contains(&(start - previous_start)));
+            if speed == 0.0 {
+                assert!((0.5..=1.0).contains(&duration));
+                held = true;
+            } else {
+                assert_eq!((duration, speed), (2.0, 0.5));
+                slowed = true;
+            }
+            let before = sway.motion_time(start);
+            let middle = sway.motion_time(start + duration / 2.0);
+            let after = sway.motion_time(start + duration);
+            assert!((middle - before - duration * speed / 2.0).abs() < 1e-9);
+            assert!((after - before - duration * speed).abs() < 1e-9);
+            previous_start = start;
+        }
+        assert!(held && slowed);
+        assert_eq!(sway.motion_time(1.0), 1.0);
+    }
+
+    #[test]
+    fn hovering_arms_sway_with_eased_turnarounds() {
         let mut pose = SaiyajinPose::new(HUMANOID_GLB).unwrap();
         let mut rig = Animation::procedural(HUMANOID_GLB, &[BODY_MATERIAL]).unwrap();
         let from = RigPose::default();
@@ -192,14 +293,17 @@ mod tests {
                 (side.sign * direction.x).atan2(-direction.y).to_degrees()
             })
         };
-        let calm = upper_arm_angles(5.6);
-        let gust = upper_arm_angles(6.5);
-        let settled = upper_arm_angles(7.6);
-        for ((calm, gust), settled) in calm.into_iter().zip(gust).zip(settled) {
+        let low = upper_arm_angles(POWER_UP_SECONDS);
+        let leaving_low = upper_arm_angles(POWER_UP_SECONDS + 0.1);
+        let before_middle = upper_arm_angles(POWER_UP_SECONDS + 1.15);
+        let middle = upper_arm_angles(POWER_UP_SECONDS + 1.25);
+        for side in 0..2 {
             let authored_angle = 0.25_f32.atan2(0.97).to_degrees();
-            assert!((calm - authored_angle - 5.0).abs() < 0.1);
-            assert!((gust - calm - 5.0).abs() < 0.1);
-            assert!((settled - calm).abs() < 0.1);
+            assert!((low[side] - authored_angle - 5.0).abs() < 0.1);
+            assert!((middle[side] - low[side] - 2.5).abs() < 0.1);
+            let near_turnaround = leaving_low[side] - low[side];
+            let near_middle = middle[side] - before_middle[side];
+            assert!(near_turnaround > 0.0 && near_turnaround < near_middle);
         }
     }
 }

@@ -1,5 +1,5 @@
 use glam::{
-    Mat3, Mat4, Vec3,
+    Mat3, Mat4, Vec2, Vec3,
     camera::rh::{proj::directx::orthographic, view::look_at_mat4},
 };
 #[cfg(target_os = "trueos")]
@@ -10,7 +10,9 @@ pub(super) const ARC_LIMIT: f32 = 8.0_f32.to_radians();
 pub(super) const CAMERA_PITCH: f32 = 12.0_f32.to_radians();
 const PORTRAIT_PITCH: f32 = -15.0_f32.to_radians();
 const PORTRAIT_HALF_SPAN: [f32; 2] = [0.48, 0.45];
-const PORTRAIT_GLIDE_NS: u64 = 900_000_000;
+const FACE_HALF_SPAN: [f32; 2] = [0.12, 0.135];
+const FACE_CENTER: Vec3 = Vec3::new(0.0, 1.393, -0.055);
+const PRESET_GLIDE_NS: u64 = 900_000_000;
 const PORTRAIT_TRACK_SECONDS: f32 = 0.12;
 const REFERENCE_DISTANCE: f32 = 3.4;
 const FRAME_INSET_PIXELS: f32 = 4.0;
@@ -104,8 +106,10 @@ pub(super) struct ObserverPose {
     pub(super) distance: f32,
     pub(super) yaw_offset: f32,
     portrait_zoom: f32,
-    portrait_amount: f32,
+    face_zoom: f32,
+    preset_weights: Vec2,
     portrait_target: Vec3,
+    face: FaceFocus,
     departure: f32,
     flight: Option<CameraView>,
 }
@@ -116,7 +120,11 @@ impl ObserverPose {
     }
 
     fn framed_zoom(self) -> f32 {
-        self.zoom + (self.portrait_zoom - self.zoom) * self.portrait_amount
+        self.zoom
+            + self.preset_weights.dot(Vec2::new(
+                self.portrait_zoom - self.zoom,
+                self.face_zoom - self.zoom,
+            ))
     }
 
     #[cfg(target_os = "trueos")]
@@ -130,7 +138,10 @@ impl ObserverPose {
 
     pub(super) fn rendered_distance(self) -> f32 {
         self.flight.map_or_else(
-            || self.distance * (1.0 - 0.28 * self.portrait_amount) * self.departure_scale(),
+            || {
+                let pull_in = self.preset_weights.dot(Vec2::new(0.28, 0.44));
+                self.distance * (1.0 - pull_in) * self.departure_scale()
+            },
             |view| view.distance,
         )
     }
@@ -188,21 +199,50 @@ impl ButterflyDeparture {
     }
 }
 
-#[derive(Default)]
-struct PortraitGlide {
-    selected: bool,
-    from: f32,
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct FaceFocus {
+    target: Vec3,
+    yaw: f32,
+    pitch: f32,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum CameraPreset {
+    FullPose,
+    Portrait,
+    Face,
+}
+
+impl CameraPreset {
+    fn weights(self) -> Vec2 {
+        match self {
+            Self::FullPose => Vec2::ZERO,
+            Self::Portrait => Vec2::X,
+            Self::Face => Vec2::Y,
+        }
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::FullPose => "full-pose",
+            Self::Portrait => "portrait",
+            Self::Face => "face",
+        }
+    }
+}
+
+struct PresetGlide {
+    selected: CameraPreset,
+    from: Vec2,
     started_ns: u64,
 }
 
-impl PortraitGlide {
-    fn amount(&self, now_ns: u64) -> f32 {
-        let elapsed = now_ns
-            .saturating_sub(self.started_ns)
-            .min(PORTRAIT_GLIDE_NS);
-        let progress = ease(elapsed as f32 / PORTRAIT_GLIDE_NS as f32);
-        let goal = u8::from(self.selected) as f32;
-        self.from + (goal - self.from) * progress
+impl PresetGlide {
+    fn weights(&self, now_ns: u64) -> Vec2 {
+        let elapsed = now_ns.saturating_sub(self.started_ns).min(PRESET_GLIDE_NS);
+        let progress = ease(elapsed as f32 / PRESET_GLIDE_NS as f32);
+        self.from.lerp(self.selected.weights(), progress)
     }
 }
 
@@ -217,8 +257,9 @@ pub(super) struct Autobs {
     duration_ns: u64,
     yaw_arc: f32,
     departure: Option<ButterflyDeparture>,
-    portrait: PortraitGlide,
+    preset: PresetGlide,
     portrait_focus: Option<(Vec3, u64)>,
+    face: FaceFocus,
     flight: Option<SaiyajinFlight>,
 }
 
@@ -227,6 +268,7 @@ impl Autobs {
         reference: (u32, u32),
         framing: Framing,
         reference_pixels_per_unit: f32,
+        preset: CameraPreset,
     ) -> Self {
         assert!(reference.0 > 0 && reference.1 > 0);
         assert!(reference_pixels_per_unit.is_finite() && reference_pixels_per_unit > 0.0);
@@ -242,8 +284,13 @@ impl Autobs {
             duration_ns: 0,
             yaw_arc: 0.0,
             departure: None,
-            portrait: PortraitGlide::default(),
+            preset: PresetGlide {
+                selected: preset,
+                from: preset.weights(),
+                started_ns: 0,
+            },
             portrait_focus: None,
+            face: FaceFocus::default(),
             flight: None,
         }
     }
@@ -280,8 +327,9 @@ impl Autobs {
     pub(super) fn retarget(&mut self, extent: (u32, u32), from: ObserverPose, now_ns: u64) {
         let from = ObserverPose {
             departure: 0.0,
-            portrait_amount: 0.0,
+            preset_weights: Vec2::ZERO,
             portrait_target: Vec3::ZERO,
+            face: FaceFocus::default(),
             flight: None,
             ..from
         };
@@ -337,8 +385,9 @@ impl Autobs {
             .map_or(0.0, |effect| effect.amount(now_ns));
         let mut pose = ObserverPose {
             departure,
-            portrait_amount: self.portrait.amount(now_ns),
+            preset_weights: self.preset.weights(now_ns),
             portrait_target: self.portrait_focus.map_or(Vec3::ZERO, |(target, _)| target),
+            face: self.face,
             ..self.resize_pose(now_ns)
         };
         if let Some(flight) = &self.flight {
@@ -425,13 +474,13 @@ impl Autobs {
         }
     }
 
-    pub(super) fn select_portrait(&mut self, selected: bool, now_ns: u64) -> bool {
-        if selected == self.portrait.selected {
+    pub(super) fn select_preset(&mut self, selected: CameraPreset, now_ns: u64) -> bool {
+        if selected == self.preset.selected {
             return false;
         }
-        self.portrait = PortraitGlide {
+        self.preset = PresetGlide {
             selected,
-            from: self.portrait.amount(now_ns),
+            from: self.preset.weights(now_ns),
             started_ns: now_ns,
         };
         true
@@ -443,6 +492,27 @@ impl Autobs {
             last.lerp(target, 1.0 - (-seconds / PORTRAIT_TRACK_SECONDS).exp())
         });
         self.portrait_focus = Some((target, now_ns));
+    }
+
+    pub(super) fn track_face(&mut self, head_from_bind: Mat4, now_ns: u64) {
+        let back = head_from_bind.transform_vector3(-Vec3::Z).normalize();
+        let yaw = (-back.x).atan2(-back.z);
+        let pitch = back.y.clamp(-1.0, 1.0).asin();
+        let face_weight = self.preset.weights(now_ns).y;
+        // Keep the angle continuous when a turning head crosses the wrap during a glide.
+        let near_yaw = if face_weight > 0.0 && face_weight < 1.0 {
+            self.face.yaw
+        } else if self.framing.front_on {
+            0.0
+        } else {
+            BASE_YAW
+        };
+        let pitch_limit = 85.0_f32.to_radians();
+        self.face = FaceFocus {
+            target: head_from_bind.transform_point3(FACE_CENTER),
+            yaw: near_yaw + wrapped_yaw(yaw - near_yaw),
+            pitch: pitch.clamp(-pitch_limit, pitch_limit),
+        };
     }
 
     pub(super) fn butterfly_departure(
@@ -476,6 +546,7 @@ impl Autobs {
             yaw_offset: self.from.yaw_offset * (1.0 - eased) + self.yaw_arc * arc,
             portrait_zoom: self.from.portrait_zoom
                 + (self.goal.portrait_zoom - self.from.portrait_zoom) * eased,
+            face_zoom: self.from.face_zoom + (self.goal.face_zoom - self.from.face_zoom) * eased,
             ..self.goal
         }
     }
@@ -486,11 +557,14 @@ impl Autobs {
         } else {
             (BASE_YAW + pose.yaw_offset, CAMERA_PITCH)
         };
-        let amount = pose.portrait_amount;
+        let [portrait, face] = pose.preset_weights.to_array();
+        let wide = 1.0 - portrait - face;
         CameraView {
-            yaw: yaw * (1.0 - amount),
-            pitch: pitch + (PORTRAIT_PITCH - pitch) * amount,
-            target: self.framing.target.lerp(pose.portrait_target, amount),
+            yaw: yaw * wide + pose.face.yaw * face,
+            pitch: pitch * wide + PORTRAIT_PITCH * portrait + pose.face.pitch * face,
+            target: self.framing.target * wide
+                + pose.portrait_target * portrait
+                + pose.face.target * face,
             zoom: pose.framed_zoom(),
             distance: pose.rendered_distance(),
             departure_scale: pose.departure_scale(),
@@ -554,10 +628,12 @@ fn fitted_pose(
     ObserverPose {
         zoom: fitted_zoom(extent, reference_pixels_per_unit, framing.half_span),
         portrait_zoom: fitted_zoom(extent, reference_pixels_per_unit, PORTRAIT_HALF_SPAN),
+        face_zoom: fitted_zoom(extent, reference_pixels_per_unit, FACE_HALF_SPAN),
         distance: (REFERENCE_DISTANCE / area_scale).clamp(1.6, 8.0),
         yaw_offset: 0.0,
-        portrait_amount: 0.0,
+        preset_weights: Vec2::ZERO,
         portrait_target: Vec3::ZERO,
+        face: FaceFocus::default(),
         departure: 0.0,
         flight: None,
     }
@@ -581,7 +657,7 @@ mod tests {
     };
 
     fn observer() -> Autobs {
-        Autobs::new(REFERENCE, NORMAL, PIXELS_PER_UNIT)
+        Autobs::new(REFERENCE, NORMAL, PIXELS_PER_UNIT, CameraPreset::FullPose)
     }
 
     #[test]
@@ -601,16 +677,16 @@ mod tests {
         let focus = Vec3::new(0.08, 1.21, 0.02);
         observer.track_portrait(focus, start);
         let default = observer.matrices(observer.pose(start), REFERENCE);
-        assert!(observer.select_portrait(true, start));
+        assert!(observer.select_preset(CameraPreset::Portrait, start));
         assert_eq!(observer.matrices(observer.pose(start), REFERENCE), default);
 
-        let middle = start + PORTRAIT_GLIDE_NS / 2;
+        let middle = start + PRESET_GLIDE_NS / 2;
         let halfway = observer.pose(middle);
         let halfway_forward = observer.matrices(halfway, REFERENCE).3;
         assert!(halfway_forward.x > 0.0 && halfway_forward.x < default.3.x);
-        assert!(!observer.select_portrait(true, middle));
+        assert!(!observer.select_preset(CameraPreset::Portrait, middle));
 
-        let end = start + PORTRAIT_GLIDE_NS;
+        let end = start + PRESET_GLIDE_NS;
         let close = observer.pose(end);
         let (view, projection, eye, forward) = observer.matrices(close, REFERENCE);
         let angle = 15.0_f32.to_radians();
@@ -625,17 +701,56 @@ mod tests {
                 < 1e-5
         );
 
-        assert!(observer.select_portrait(false, end));
+        assert!(observer.select_preset(CameraPreset::FullPose, end));
         assert_eq!(observer.pose(end), close);
-        let reversing = end + PORTRAIT_GLIDE_NS / 2;
+        let reversing = end + PRESET_GLIDE_NS / 2;
         let before = observer.pose(reversing);
-        assert!(observer.select_portrait(true, reversing));
+        assert!(observer.select_preset(CameraPreset::Portrait, reversing));
         assert_eq!(observer.pose(reversing), before);
-        assert!(observer.select_portrait(false, reversing + 1));
+        assert!(observer.select_preset(CameraPreset::FullPose, reversing + 1));
         assert_eq!(
-            observer.matrices(observer.pose(reversing + PORTRAIT_GLIDE_NS + 1), REFERENCE),
+            observer.matrices(observer.pose(reversing + PRESET_GLIDE_NS + 1), REFERENCE),
             default
         );
+    }
+
+    #[test]
+    fn face_preset_starts_close_and_follows_the_current_head_pose() {
+        let mut observer = Autobs::new(REFERENCE, NORMAL, PIXELS_PER_UNIT, CameraPreset::Face);
+        let check = |observer: &mut Autobs, head: Mat4, now| {
+            observer.track_face(head, now);
+            let pose = observer.pose(now);
+            let (view, projection, _, forward) = observer.matrices(pose, REFERENCE);
+            assert!(forward.abs_diff_eq(head.transform_vector3(Vec3::Z), 1e-6));
+            assert!(pose.framed_zoom() > 3.0 * pose.portrait_zoom);
+
+            let projected = (projection * view).project_point3(head.transform_point3(FACE_CENTER));
+            assert!(projected.truncate().length() < 1e-5);
+        };
+        check(&mut observer, Mat4::IDENTITY, 0);
+        let turned = Mat4::from_translation(Vec3::new(-0.1, -0.6, 0.2))
+            * Mat4::from_rotation_y(2.8)
+            * Mat4::from_rotation_x(-0.4);
+        check(&mut observer, turned, 22_222_222);
+    }
+
+    #[test]
+    fn switching_presets_mid_glide_preserves_the_sampled_camera() {
+        let mut observer = observer();
+        observer.track_portrait(Vec3::Y, 0);
+        observer.track_face(Mat4::IDENTITY, 0);
+        for (start, preset) in [
+            (0, CameraPreset::Portrait),
+            (PRESET_GLIDE_NS / 3, CameraPreset::Face),
+            (PRESET_GLIDE_NS / 2, CameraPreset::FullPose),
+            (PRESET_GLIDE_NS, CameraPreset::Face),
+        ] {
+            let before = observer.pose(start);
+            assert!(observer.select_preset(preset, start));
+            assert_eq!(observer.pose(start), before);
+        }
+        let settled = observer.pose(2 * PRESET_GLIDE_NS);
+        assert_eq!(settled.preset_weights, CameraPreset::Face.weights());
     }
 
     #[test]
@@ -684,9 +799,9 @@ mod tests {
         let mut observer = observer();
         let focus = Vec3::new(0.0, 1.21, -0.01);
         observer.track_portrait(focus, 0);
-        observer.select_portrait(true, 0);
-        observer.track_portrait(focus, PORTRAIT_GLIDE_NS);
-        let now = PORTRAIT_GLIDE_NS + 22_222_222;
+        observer.select_preset(CameraPreset::Portrait, 0);
+        observer.track_portrait(focus, PRESET_GLIDE_NS);
+        let now = PRESET_GLIDE_NS + 22_222_222;
         let moved = focus - Vec3::Y * 0.3;
         observer.track_portrait(moved, now);
         let visible = observer.pose(now);
@@ -753,7 +868,7 @@ mod tests {
             }
         }
         let framing = bounds.framing(0.0);
-        let observer = Autobs::new(REFERENCE, framing, PIXELS_PER_UNIT);
+        let observer = Autobs::new(REFERENCE, framing, PIXELS_PER_UNIT, CameraPreset::FullPose);
         for step in 0..=32 {
             let pose = ObserverPose {
                 yaw_offset: ARC_LIMIT * (step as f32 / 16.0 - 1.0),
@@ -843,7 +958,8 @@ mod tests {
         let start = 50_000_000;
         let hold_until_ns = 5_700_000_000;
         for framing in [NORMAL, HEART] {
-            let mut observer = Autobs::new(REFERENCE, framing, PIXELS_PER_UNIT);
+            let mut observer =
+                Autobs::new(REFERENCE, framing, PIXELS_PER_UNIT, CameraPreset::FullPose);
             let parked = observer.pose(start);
             let before = observer.matrices(parked, REFERENCE);
             let clip_to_world = (before.1 * before.0).inverse();
