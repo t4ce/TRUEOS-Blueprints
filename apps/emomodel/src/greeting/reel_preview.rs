@@ -227,7 +227,7 @@ fn roll_butterfly() -> u32 {
 
 pub(super) enum Motion {
     Reel(Reel),
-    Nod(Animation),
+    Still(Animation),
     Butterfly {
         variants: Box<[Butterfly; 2]>,
         artwork: usize,
@@ -274,23 +274,23 @@ impl Motion {
     fn frame_count(&self) -> usize {
         match self {
             Self::Reel(reel) => reel.frame_count(),
-            Self::Nod(nod) => (nod.duration() * super::HZ as f32).round() as usize + 1,
+            Self::Still(_) => 1,
             Self::Butterfly { variants, artwork } => variants[*artwork].frame_count(),
         }
     }
 
     fn frame(&self, tick: usize) -> usize {
-        if matches!(self, Self::Butterfly { .. }) {
-            tick.min(self.frame_count() - 1)
-        } else {
-            tick % self.frame_count()
+        match self {
+            Self::Reel(reel) => reel.frame(tick),
+            Self::Butterfly { .. } => tick.min(self.frame_count() - 1),
+            Self::Still(_) => 0,
         }
     }
 
     fn phase(&self, frame: usize) -> &'static str {
         match self {
             Self::Reel(reel) => reel.phase(frame),
-            Self::Nod(_) => "Nod",
+            Self::Still(_) => "Still",
             Self::Butterfly { variants, artwork } => variants[*artwork].phase(frame),
         }
     }
@@ -298,7 +298,7 @@ impl Motion {
     fn pupil_stage(&self, frame: usize) -> Stage {
         match self {
             Self::Reel(reel) => reel.pupil_stage(frame),
-            Self::Nod(nod) => pupil::nod_stage(frame as f32 / super::HZ as f32, nod.duration()),
+            Self::Still(_) => Stage::Neutral,
             Self::Butterfly { variants, artwork } => variants[*artwork].pupil_stage(frame),
         }
     }
@@ -342,11 +342,11 @@ impl Motion {
         match self {
             Self::Reel(reel) => reel.sample(frame),
             Self::Butterfly { variants, artwork } => variants[*artwork].sample(frame),
-            Self::Nod(nod) => {
-                nod.apply(frame as f32 / super::HZ as f32);
-                let head_from_bind = nod.head_from_bind().context("missing Nod head joint")?;
-                let body_yaw = nod.body_yaw().context("missing Nod hips joint")?;
-                let pose = nod.skin();
+            Self::Still(rig) => {
+                rig.apply(0.0);
+                let head_from_bind = rig.head_from_bind().context("missing rest-pose head joint")?;
+                let body_yaw = rig.body_yaw().context("missing rest-pose hips joint")?;
+                let pose = rig.skin();
                 Ok(PlacedPose {
                     positions: pose.positions,
                     normals: pose.normals,
@@ -362,7 +362,7 @@ impl Motion {
     fn apply_bind_normals(&mut self, section: usize, normals: &[[f32; 3]]) -> Result<()> {
         match self {
             Self::Reel(reel) => reel.apply_bind_normals(section, normals),
-            Self::Nod(nod) => nod.apply_bind_normals(section, normals),
+            Self::Still(rig) => rig.apply_bind_normals(section, normals),
             Self::Butterfly { variants, .. } => variants
                 .iter_mut()
                 .try_for_each(|butterfly| butterfly.apply_bind_normals(section, normals)),
@@ -404,7 +404,7 @@ fn skin_materials(motion: &Motion, mesh: &Mesh) -> Result<Vec<Material>> {
         let start = materials.len();
         match motion {
             Motion::Reel(reel) => materials.extend(reel.bind_positions(section).map(Material::at)),
-            Motion::Nod(nod) => materials.extend(nod.bind_positions(section).map(Material::at)),
+            Motion::Still(rig) => materials.extend(rig.bind_positions(section).map(Material::at)),
             Motion::Butterfly { variants, artwork } => {
                 materials.extend(variants[*artwork].bind_positions(section).map(Material::at))
             }
@@ -525,10 +525,10 @@ impl<'a> Preview<'a> {
         if let Some(seed) = sketch_seed {
             motion.select_butterfly(seed);
         }
-        let mut butterfly = (!is_butterfly)
+        let mut butterfly = (super::EXTRA_ANIMATIONS_ENABLED && !is_butterfly)
             .then(|| Motion::butterflies(glb, mesh.material_vertices[1].end))
             .transpose()?;
-        let mut dance = (!is_butterfly)
+        let mut dance = (super::EXTRA_ANIMATIONS_ENABLED && !is_butterfly)
             .then(|| Dance::new(glb, &super::MATERIALS))
             .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;
@@ -685,12 +685,13 @@ impl<'a> Preview<'a> {
             ));
         }
 
-        let (clips, playback) = match motion {
+        let (clips, playback) = match &motion {
+            Motion::Reel(reel) if reel.is_opening() => ("Greeting", "opening"),
             Motion::Reel(_) => (
                 "Greeting,Nod,Squat,Spin,Model-Pose,Show-Full-Body,Shoot,Peace-Sign",
                 "reel",
             ),
-            Motion::Nod(_) => ("Nod", "nod"),
+            Motion::Still(_) => ("none", "still"),
             Motion::Butterfly { .. } => ("Butterfly", "gesture"),
         };
         report(format_args!(
@@ -1230,6 +1231,7 @@ impl<'a> Preview<'a> {
             _ => &mut self.motion,
         };
         let frame_count = motion.frame_count();
+        let opening = matches!(motion, Motion::Reel(reel) if reel.is_opening());
         let dance_clue = self
             .dance_clue
             .as_ref()
@@ -1337,7 +1339,8 @@ impl<'a> Preview<'a> {
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
-            let loop_blend = if dancing || self.transition.is_some() || saiyajin.is_some() {
+            let loop_blend = if opening || dancing || self.transition.is_some() || saiyajin.is_some()
+            {
                 0.0
             } else {
                 if self.previous_pose.is_some_and(|previous| frame < previous) {

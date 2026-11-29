@@ -3,6 +3,11 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::animation::{Interpolation, Property, util::ReadOutputs};
 use std::ops::Range;
 
+#[path = "animation/greeting_knees.rs"]
+mod greeting_knees;
+
+use greeting_knees::GreetingKnees;
+
 const NOD_SECONDS: f32 = 1.40;
 const NOD_KEY_COUNT: u32 = 85;
 pub(super) const ARM_RECOVERY_SECONDS: f32 = 1.0;
@@ -59,6 +64,7 @@ pub(super) struct Animation {
     body_bind: Option<(usize, Mat4)>,
     channels: Vec<Channel>,
     sections: Vec<Section>,
+    greeting_knees: Option<GreetingKnees>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
 }
@@ -506,6 +512,7 @@ impl Animation {
             body_bind,
             channels: Vec::new(),
             sections,
+            greeting_knees: None,
             positions: vec![[0.0; 3]; vertex_count],
             normals: vec![[0.0; 3]; vertex_count],
         })
@@ -642,6 +649,15 @@ impl Animation {
         self.update_world(None);
     }
 
+    pub(super) fn enable_greeting_knee_support(
+        &mut self,
+        avatar_glb: &[u8],
+        body_section: usize,
+    ) -> Result<()> {
+        self.greeting_knees = Some(GreetingKnees::prepare(self, avatar_glb, body_section)?);
+        Ok(())
+    }
+
     pub(super) fn blend_pose(
         &mut self,
         from: &RigPose,
@@ -758,7 +774,7 @@ impl Animation {
     pub(super) fn skin_point(&self, section: usize, index: usize) -> Vec3 {
         let part = &self.sections[section];
         let vertex = &part.vertices[index];
-        vertex
+        let position = vertex
             .joints
             .iter()
             .zip(vertex.weights)
@@ -768,7 +784,11 @@ impl Animation {
                 (self.world[joint.node] * joint.inverse_bind).transform_point3(vertex.position)
                     * weight
             })
-            .sum()
+            .sum::<Vec3>();
+        position
+            + self.greeting_knees.as_ref().map_or(Vec3::ZERO, |knees| {
+                knees.point_delta(section, index, part, &self.world)
+            })
     }
 
     /// Set one foot's world-space placement with a two-bone leg solve. The
@@ -925,6 +945,9 @@ impl Animation {
                     .unwrap_or_else(|| vertex.normal.normalize())
                     .to_array();
             }
+        }
+        if let Some(knees) = &self.greeting_knees {
+            knees.apply(&self.sections, &mut self.positions, &mut self.normals);
         }
         PoseSample {
             positions: &self.positions,
@@ -1366,6 +1389,7 @@ mod tests {
                     },
                 ],
             }],
+            greeting_knees: None,
             positions: vec![[0.0; 3]],
             normals: vec![[0.0; 3]],
         }

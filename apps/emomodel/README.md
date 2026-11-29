@@ -22,7 +22,6 @@ emomodel show
 emomodel skin
 emomodel skin --eyes nebula
 emomodel reel
-emomodel butterfly
 emomodel greeting
 emomodel base-color
 emomodel status
@@ -38,14 +37,13 @@ their rest pose through the built-in flat-color vGPU pipeline. The app redraws
 when UI4 delivers a final window extent. The avatar stays centered at its
 original pixel size, with any overflow clipped by the frame.
 
-Bare launch through `§§emomodel` opens the skin study. It uses
-the motion reel when the seven locally retargeted files `motions/01.glb` through
-`motions/07.glb` are installed, or the built-in Nod on a clean install.
+Bare launch through `§§emomodel` opens the skin study. It plays Greeting once
+from the locally installed `motions/02.glb` and holds the landing pose. A clean
+install without the clip opens a still avatar. Butterfly, Saiyajin, and Lico
+dance are dormant during this preview.
 Roughness is fixed at 100%. The key azimuth and the baked 2K sky rotate with
 the observer camera. Sky diffuse and view-dependent sheen shade the skin
-through a 64 × 32 color lookup in the reel atlas. Shell3 keeps the sky and
-sheen levels and the selected key through the motion reel, dance, and the
-butterfly gesture. White is the default. Sunrise uses the Long path color
+through a 64 × 32 color lookup in the reel atlas. White is the default. Sunrise uses the Long path color
 from the [offline sunlight study](studies/sky/emomodel-sunlight-study.html).
 Kelvin ranges from 9,000 K (cool) to 2,200 K (warm) and uses an equal-luminance
 blackbody color curve.
@@ -88,7 +86,7 @@ uses a pink plastic finish with 0.55 roughness in the existing atlas draw.
 The same draw includes a polished gold wire heart made from the authored
 Blender curve and rigidly mounted to the posed waistband.
 
-Press `Space` in `skin`, `butterfly`, or `reel` to roll a matching pastel shirt
+Press `Space` in `skin`, `greeting`, or `reel` to roll a matching pastel shirt
 and socks with black pants. One in four rolls uses a darker shade of the same
 pastel for the pants. The roll picks one sleeve length, one pant leg length,
 and a separate waist height. The first roll fades in the smallest outfit using
@@ -96,7 +94,7 @@ skin-tone fabric and the rolled ribbon colors, then grows and colors the
 fabric over the rest of the 1.75-second transition. Later rolls shrink the
 current outfit before growing into the next fit and palette.
 
-Press number-row `5` in the avatar window for **Saiyajin** mode. The observer
+When **Saiyajin** mode is enabled, number-row `5` starts it in the avatar window. The observer
 sweeps around the avatar for seven seconds, rising behind her before settling
 front-on. Two seconds into the flight, the Space transition rolls an orange
 outfit with navy trim and a small lightning badge. At 4.5 seconds, the opaque
@@ -107,8 +105,9 @@ shades of yellow and the headband fixation eases to zero. The avatar rises
 into a V stance, curls both fists, then lowers her arms while hovering.
 The updraft pulses at 4 Hz from half strength to its 93.75 m/s² cap. Its
 direction snaps to a new random angle within 15° of vertical every half-second.
-As the avatar powers up, a yellow-white aura fades in behind her. The jagged
-edges and rising streaks play at 6 fps from 16 embedded 128 × 192 R8 masks.
+As the avatar powers up, a yellow-white aura fades in behind her. One outline
+alternates large and small zigzags, and the yellow fades inward to a clear oval.
+The aura plays at 6 fps from a single embedded 16-frame R8 sprite.
 Press `5` again to return to the previous playback and outfit.
 
 The sock roll adds a 20% margin on each side of the partial-overlap range.
@@ -155,27 +154,29 @@ The [offline firelight study](studies/sky/emomodel-fire-study.html) compares a
 low-light reference with a moving light pattern. Strength, speed, mask scale,
 contrast, and two colors can be tuned independently.
 
-Firefly is enabled by default in Shell3. During the top-row `3` sketch, the
+When the drawing animation is enabled, Firefly is on by default in Shell3.
+During the top-row `3` sketch, the
 direct key fades toward the rolled butterfly's colors. The lead butterfly
 drives the key from its flight position and wingbeat. The previous key returns
 when the leader leaves, and the lead from the next completed sketch takes over.
 Firefly uses the same moving mask as the study at 136% scale and 10% contrast,
 with a soft distance fade toward half strength.
 
-In `skin` and `reel`, running a patch in Lico switches EmoModel into
-graph-driven dance. Lico publishes a `DanceClueSnapshot` with the active DSP
+When graph-driven dance is enabled, running a patch in Lico switches EmoModel
+into that mode. Lico publishes a `DanceClueSnapshot` with the active DSP
 connections and scheduled cues. EmoModel uses that information to shape its
 steps, weight shifts, and upper-body gestures. Lico Stop blends back to where
 the previous motion paused.
 
-`reel` plays the motion reel with the same sky and a smooth diffuse key. The reel
-plays Greeting, Nod, Squat, Spin, Model Pose, Show Full Body,
-Shoot, and Peace Sign, then takes two short steps into the opening Greeting
-crouch with both feet and fingertips close to the floor. The correction eases
-out during takeoff, and a smaller height adjustment settles the landing. The
-motion files are installed privately on the rig.
+`reel` and `greeting` play the same one-shot Greeting with a smooth diffuse key.
+The crouch aligns both feet and fingertips with the floor. The contact correction
+eases out during takeoff, and a smaller height adjustment settles the landing.
+Knee support rounds the deep bend, and a calf inset ramps in over 15 degrees.
+Install the retargeted clip privately from VRMA_02 in the official VRMA Motion
+Pack under `motions/02.glb`, relative to `/apps/emomodel` or `--root`.
+Animation credits to pixiv Inc.'s VRoid Project.
 
-`butterfly` opens a front-on preview of the drawing gesture. The top-row `3`
+When drawing is enabled, `butterfly` opens a front-on preview of the gesture. Top-row `3`
 rolls one of the two `bfly` Key 5 wing shapes and traces it in the current
 camera view. The fingertip trail and live outline share the rolled color, with
 a white spark at the end of the active stroke. When drawing ends, the
@@ -192,18 +193,10 @@ color and uses Bfly's easing to settle on the nearest palette swatch. White
 and gray ease toward green. The transparent avatar surface reveals the solid
 display color.
 
-`greeting` opens the locally retargeted `AvatarSample_B_Greeting.glb` under
-`/apps/emomodel`, or under `--root` when supplied. With the local clip, the avatar
-plays the Greeting jump, lowers its arms, nods once, raises its arms back to
-the landing pose, and plays Greeting in reverse. The full sequence repeats.
-A clean install alternates Nod with 15 seconds of varied wind and five seconds
-of calm. Animation credits to pixiv Inc.'s VRoid Project. Install Greeting
-privately from VRMA_02 in the official VRMA Motion Pack.
-
-The lighting study bakes positions and authored skin normals at 45 Hz during
-startup. The baked greeting interpolates 10 Hz hair samples and draws a
-subset of the guide families to limit the retained geometry. The reel samples
-its current pose and reuses one set of draw buffers.
+The separate `base-color` study can load `AvatarSample_B_Greeting.glb` under
+`/apps/emomodel` or `--root`. It bakes positions and authored skin normals at
+45 Hz and interpolates 10 Hz hair samples. The live opening samples its current
+pose and reuses one set of draw buffers.
 The Picasso draws include body skin, face skin, eyes, mouth,
 and hair. The face holds its neutral expression and follows the head joint
 during playback. Each frame draws lit skin and flat-color parts from the same

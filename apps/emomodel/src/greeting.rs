@@ -110,6 +110,8 @@ const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const TOP_ROW_5: u16 = 0x22;
 const SPACE: u16 = 0x2c;
+// Keep the optional animation modes dormant during the Greeting work.
+pub(super) const EXTRA_ANIMATIONS_ENABLED: bool = false;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
 
@@ -155,10 +157,6 @@ pub(super) async fn show(
         .map_err(gpu_error)
         .inspect_err(|error| report(format_args!("open avatar device: {error:#}")))?;
     let shown = async {
-        let reel = match motions {
-            Some(path) => reel::Reel::load(path, glb, &MATERIALS, mesh.material_vertices[1].start)?,
-            None => None,
-        };
         let drawing_butterfly = appearance == Appearance::Butterfly;
         let studying_skin = matches!(appearance, Appearance::SkinStudy | Appearance::Butterfly);
         let motion = if drawing_butterfly {
@@ -166,12 +164,21 @@ pub(super) async fn show(
                 glb,
                 mesh.material_vertices[1].end,
             )?)
-        } else if let Some(reel) = reel {
-            Some(reel_preview::Motion::Reel(reel))
-        } else if studying_skin {
-            Some(reel_preview::Motion::Nod(Animation::nod(
-                glb, &MATERIALS, None,
-            )?))
+        } else if let Some(path) = motions {
+            let motion = match reel::Reel::load_opening(
+                path, glb, &MATERIALS, mesh.material_vertices[1].start,
+            ) {
+                Ok(reel) => reel_preview::Motion::Reel(reel),
+                Err(error)
+                    if error.downcast_ref::<std::io::Error>()
+                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
+                {
+                    report(format_args!("avatar opening clip unavailable: {error}"));
+                    reel_preview::Motion::Still(Animation::procedural(glb, &MATERIALS)?)
+                }
+                Err(error) => return Err(error),
+            };
+            Some(motion)
         } else {
             None
         };
@@ -1375,7 +1382,7 @@ async fn play(
                 controls = None;
             }
         }
-        if matches!(playback, Playback::Reel(_)) {
+        if EXTRA_ANIMATIONS_ENABLED && matches!(playback, Playback::Reel(_)) {
             // Let the shared graph observer and its asynchronous file requests run.
             tokio::task::yield_now().await;
         }
@@ -1395,8 +1402,10 @@ async fn play(
                         match event.key_code {
                             TOP_ROW_1 => portrait_requested = Some(false),
                             TOP_ROW_2 => portrait_requested = Some(true),
-                            TOP_ROW_3 => butterfly_requested = true,
-                            TOP_ROW_5 => saiyajin_requested = !saiyajin_requested,
+                            TOP_ROW_3 if EXTRA_ANIMATIONS_ENABLED => butterfly_requested = true,
+                            TOP_ROW_5 if EXTRA_ANIMATIONS_ENABLED => {
+                                saiyajin_requested = !saiyajin_requested;
+                            }
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
                                     tops.roll_full_outfit(

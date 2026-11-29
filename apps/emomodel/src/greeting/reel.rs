@@ -151,7 +151,6 @@ impl ContactAdjustment {
 }
 
 struct WrapSteps {
-    legs: [[usize; 3]; 2],
     from: [FootPose; 2],
     to: [FootPose; 2],
     from_offset: Vec3,
@@ -159,7 +158,7 @@ struct WrapSteps {
 }
 
 impl WrapSteps {
-    fn apply(&self, clip: &mut Animation, at: f32, weight: f32) -> Vec3 {
+    fn apply(&self, clip: &mut Animation, legs: [[usize; 3]; 2], at: f32, weight: f32) -> Vec3 {
         let offset = self.from_offset.lerp(self.to_offset, weight);
         for (leg, (start, end, rise)) in [(0.08, 0.46, 0.052), (0.48, 0.88, 0.040)]
             .into_iter()
@@ -171,7 +170,7 @@ impl WrapSteps {
             let from = self.from[leg];
             let to = self.to[leg];
             clip.place_foot(
-                self.legs[leg],
+                legs[leg],
                 from.position.lerp(to.position, progress) + Vec3::Y * lift - offset,
                 from.rotation.slerp(to.rotation, progress),
             );
@@ -196,13 +195,30 @@ pub(super) struct Reel {
     offsets: [Vec3; ACTIONS.len()],
     anchors: [Option<Anchor>; ACTIONS.len()],
     probe: FootProbe,
+    legs: [[usize; 3]; 2],
     soles: [Vec<usize>; 2],
     greeting_contacts: Vec<Option<ContactAdjustment>>,
-    wrap: WrapSteps,
+    wrap: Option<WrapSteps>,
     world_positions: Vec<[f32; 3]>,
 }
 
 impl Reel {
+    pub(super) fn load_opening(
+        root: &Path,
+        glb: &[u8],
+        materials: &[&str],
+        body_start: usize,
+    ) -> Result<Self> {
+        let mut reel = Self::load_actions(root, &ACTIONS[..1], glb, materials, body_start)?;
+        let body_section = materials
+            .iter()
+            .position(|&material| material == BODY_MATERIAL)
+            .context("missing Greeting body material")?;
+        reel.clips[0].enable_greeting_knee_support(glb, body_section)?;
+        Ok(reel)
+    }
+
+    #[allow(dead_code)]
     pub(super) fn load(
         root: &Path,
         glb: &[u8],
@@ -220,8 +236,18 @@ impl Reel {
             ),
         }
 
-        let mut clips = Vec::with_capacity(ACTIONS.len());
-        for action in &ACTIONS {
+        Self::load_actions(root, &ACTIONS, glb, materials, body_start).map(Some)
+    }
+
+    fn load_actions(
+        root: &Path,
+        actions: &[Action],
+        glb: &[u8],
+        materials: &[&str],
+        body_start: usize,
+    ) -> Result<Self> {
+        let mut clips = Vec::with_capacity(actions.len());
+        for action in actions {
             let clip = match action.file {
                 None => Animation::nod(glb, materials, clips.last_mut())?,
                 Some(file) => {
@@ -243,7 +269,10 @@ impl Reel {
             }
             clips.push(clip);
         }
+        Self::from_clips(clips, glb, body_start)
+    }
 
+    fn from_clips(mut clips: Vec<Animation>, glb: &[u8], body_start: usize) -> Result<Self> {
         let probe = FootProbe::new(glb, body_start)?;
         let (hips, legs, soles) = reference_vertices(glb, body_start)?;
         let mut starts = Vec::with_capacity(clips.len());
@@ -255,24 +284,25 @@ impl Reel {
         let (offsets, anchors) = placement(&starts, &ends);
         let hands = HandProbe::new(glb, body_start)?;
         let greeting_contacts = greeting_contacts(&mut clips[0], offsets[0], &soles, &hands);
-        let last = ACTIONS.len() - 1;
-        let from_offset = cleared_offset(offsets[last], ends[last].sole);
-        let final_seconds = clips[last].duration();
-        clips[last].apply(final_seconds);
-        let from = foot_poses(&clips[last], legs, from_offset);
-        clips[0].apply(0.0);
-        let to_offset = match greeting_contacts.first().copied().flatten() {
-            Some(contact) => contact.apply(&mut clips[0], legs, offsets[0]),
-            None => cleared_offset(offsets[0], starts[0].sole),
-        };
-        let wrap = WrapSteps {
-            legs,
-            from,
-            to: foot_poses(&clips[0], legs, to_offset),
-            from_offset,
-            to_offset,
-        };
-        let mut sections = Vec::with_capacity(ACTIONS.len() * 2 - 1);
+        let wrap = (clips.len() > 1).then(|| {
+            let last = clips.len() - 1;
+            let from_offset = cleared_offset(offsets[last], ends[last].sole);
+            let final_seconds = clips[last].duration();
+            clips[last].apply(final_seconds);
+            let from = foot_poses(&clips[last], legs, from_offset);
+            clips[0].apply(0.0);
+            let to_offset = match greeting_contacts.first().copied().flatten() {
+                Some(contact) => contact.apply(&mut clips[0], legs, offsets[0]),
+                None => cleared_offset(offsets[0], starts[0].sole),
+            };
+            WrapSteps {
+                from,
+                to: foot_poses(&clips[0], legs, to_offset),
+                from_offset,
+                to_offset,
+            }
+        });
+        let mut sections = Vec::with_capacity(clips.len() * 2 - 1);
         let mut frames = 0;
         for (index, (action, clip)) in ACTIONS.iter().zip(&clips).enumerate() {
             let clip_frames = clip_frame_count(clip);
@@ -292,22 +322,35 @@ impl Reel {
                 frames += bridge_frames;
             }
         }
-        Ok(Some(Self {
+        Ok(Self {
             clips,
             sections,
             frames,
             offsets,
             anchors,
             probe,
+            legs,
             soles,
             greeting_contacts,
             wrap,
             world_positions: Vec::new(),
-        }))
+        })
     }
 
     pub(super) fn frame_count(&self) -> usize {
         self.frames
+    }
+
+    pub(super) fn is_opening(&self) -> bool {
+        self.wrap.is_none()
+    }
+
+    pub(super) fn frame(&self, tick: usize) -> usize {
+        if self.is_opening() {
+            tick.min(self.frames - 1)
+        } else {
+            tick % self.frames
+        }
     }
 
     #[cfg(target_os = "trueos")]
@@ -319,7 +362,11 @@ impl Reel {
     }
 
     pub(super) fn phase(&self, frame: usize) -> &'static str {
-        match self.section(frame % self.frames).part {
+        let frame = self.frame(frame);
+        if self.is_opening() && frame == self.frames - 1 {
+            return "Greeting-Hold";
+        }
+        match self.section(frame).part {
             Part::Clip(index) => ACTIONS[index].title,
             Part::Bridge(index) => ACTIONS[index].transition,
         }
@@ -327,7 +374,7 @@ impl Reel {
 
     #[cfg(target_os = "trueos")]
     pub(super) fn pupil_stage(&self, frame: usize) -> Stage {
-        let action = match self.section(frame % self.frames).part {
+        let action = match self.section(self.frame(frame)).part {
             Part::Clip(index) => index,
             Part::Bridge(index) => (index + 1) % ACTIONS.len(),
         };
@@ -346,7 +393,7 @@ impl Reel {
     }
 
     pub(super) fn sample(&mut self, frame: usize) -> Result<PlacedPose<'_>> {
-        let frame = frame % self.frames;
+        let frame = self.frame(frame);
         let Section {
             part,
             start,
@@ -365,7 +412,7 @@ impl Reel {
                     None
                 };
                 if let Some(contact) = contact {
-                    offset = contact.apply(clip, self.wrap.legs, offset);
+                    offset = contact.apply(clip, self.legs, offset);
                 }
                 (
                     clip,
@@ -395,7 +442,10 @@ impl Reel {
                 };
                 source.apply_blended(source.duration(), target, 0.0, weight);
                 let offset = if next == 0 {
-                    self.wrap.apply(source, at, weight)
+                    self.wrap
+                        .as_ref()
+                        .expect("closing bridge has wrap steps")
+                        .apply(source, self.legs, at, weight)
                 } else {
                     self.offsets[index].lerp(self.offsets[next], weight)
                 };

@@ -35,8 +35,8 @@ impl Aura {
                 FULL_PALETTE.map(|rgba| rgba.map(|channel| multiply(channel, gain)))
             };
             self.rgba.resize(FRAME_BYTES * 4, 0);
-            for (pixel, &value) in self.rgba.as_chunks_mut::<4>().0.iter_mut().zip(mask) {
-                *pixel = palette[value as usize];
+            for (pixel, &coverage) in self.rgba.as_chunks_mut::<4>().0.iter_mut().zip(mask) {
+                *pixel = palette[coverage as usize];
             }
         }
         true
@@ -70,10 +70,14 @@ const fn build_palette() -> [[u8; 4]; 256] {
     let mut value = 1;
     while value < palette.len() {
         let mask = value as u8;
-        // Low coverage is gold, with near-white tips in the brightest texels.
-        let highlight = mask.saturating_sub(120) as u16;
-        let green = 219 + (36 * highlight / 135) as u8;
-        let blue = 36 + (204 * highlight / 135) as u8;
+        // Low coverage is gold, with a near-white highlight along the rim.
+        let highlight = if mask >= 238 {
+            54
+        } else {
+            mask.saturating_sub(184) as u16
+        };
+        let green = 218 + (37 * highlight / 54) as u8;
+        let blue = 27 + (212 * highlight / 54) as u8;
         palette[value] = [mask, multiply(green, mask), multiply(blue, mask), mask];
         value += 1;
     }
