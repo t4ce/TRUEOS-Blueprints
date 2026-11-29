@@ -498,7 +498,7 @@ mod tests {
         let reference = prepare(glb, 640, 560).unwrap();
         let procedural = prepare_materials(glb, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
         assert_eq!(procedural.vertices, reference.vertices);
-        assert_eq!(procedural.hair_triangle_count, 2_260);
+        assert_eq!(procedural.hair_triangle_count, 2_111);
         let hair_start = reference.triangle_count - reference.hair_triangle_count;
         let triangles = reference.indices.as_chunks::<3>().0;
         let expected = triangles[..hair_start]
@@ -532,9 +532,9 @@ mod tests {
         let source_triangles = source_indices.as_chunks::<3>().0;
         let (face, body_and_hair) = source_triangles.split_at(3_440);
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
-        assert_eq!(hair.len(), 2_520);
+        assert_eq!(hair.len(), 2_371);
         let mesh = prepare(glb, 640, 560).unwrap();
-        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_161);
+        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_123);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());
         assert_eq!(mesh.hair_triangle_count, hair.len());
         assert_eq!(mesh.indices, source_indices);

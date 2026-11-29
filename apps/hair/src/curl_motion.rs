@@ -1,19 +1,16 @@
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashSet, ops::Range};
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3};
 use hair::ShortHairFlex;
 
 use crate::raster::Vertex;
 
-// The curls, ribbon ends, and authored shc1–7 groups in avatar.glb.
+// The curls, ribbon ends, and authored shc1–7 and hc1–8 groups in avatar.glb.
 const GROUP_MAP: &[u8] = include_bytes!("../assets/curl-groups.bin");
 const CURL_COUNT: u8 = 8;
 const RIBBON_END: u8 = 12;
-const LAST_LABEL: u8 = 19;
-const FLEX_GROUPS: u8 = 17;
-const SEAM_FEATHER: f32 = 0.008;
-const PINNED_TIP_FEATHER: f32 = 0.04;
+const FLEX_GROUPS: u8 = 27;
 
 pub(crate) struct CurlMesh {
     groups: Vec<Range<usize>>,
@@ -28,17 +25,16 @@ impl CurlMesh {
     pub(crate) fn split(vertices: &[Vertex], triangles: &mut Vec<[u32; 3]>) -> Result<Self> {
         let labels = GROUP_MAP.strip_prefix(b"CURLMAP1").unwrap_or_default();
         ensure!(
-            labels.len() == triangles.len() && labels.iter().all(|&group| group <= LAST_LABEL),
+            labels.len() == triangles.len() && labels.iter().all(|&group| group <= FLEX_GROUPS),
             "flex groups do not match the Hair mesh"
         );
-        let labels: Vec<_> = labels.iter().copied().map(motion_group).collect();
-        let mut surface_groups = HashMap::new();
-        for (triangle, &group) in triangles.iter().zip(&labels) {
-            for &index in triangle {
-                let key = position_key(vertices[index as usize].position);
-                *surface_groups.entry(key).or_insert(0_u32) |= 1 << group;
-            }
-        }
+        let static_positions: HashSet<_> = triangles
+            .iter()
+            .zip(labels)
+            .filter(|&(_, &group)| group == 0)
+            .flat_map(|(triangle, _)| triangle)
+            .map(|&index| position_key(vertices[index as usize].position))
+            .collect();
         let mut bind = Vec::new();
         let mut groups = Vec::new();
         let mut moving = Vec::new();
@@ -47,7 +43,7 @@ impl CurlMesh {
         for group in 1..=FLEX_GROUPS {
             let first = bind.len();
             let mut remap = vec![None; vertices.len()];
-            for (triangle, &label) in triangles.iter().zip(&labels) {
+            for (triangle, &label) in triangles.iter().zip(labels) {
                 if label == group {
                     moving.push(triangle.map(|index| {
                         *remap[index as usize].get_or_insert_with(|| {
@@ -64,26 +60,9 @@ impl CurlMesh {
                 flex.add_leaf(positions, group > CURL_COUNT)?;
                 influence.resize(bind.len(), 1.0);
             } else {
-                let tip = positions
-                    .clone()
-                    .min_by(|a, b| a.y.total_cmp(&b.y))
-                    .context("authored short-curl group is empty")?;
-                flex.add_downward_leaf(positions.clone(), tip)?;
-                let other_groups = !(1 << group);
-                let seam: Vec<_> = positions
-                    .clone()
-                    .filter(|&position| surface_groups[&position_key(position)] & other_groups != 0)
-                    .collect();
-                let tip_seam = seam
-                    .iter()
-                    .map(|point| point.y)
-                    .filter(|&y| y - tip.y <= SEAM_FEATHER)
-                    .max_by(f32::total_cmp);
-                influence.extend(positions.map(|position| {
-                    let pinned_tip =
-                        tip_seam.map_or(1.0, |y| feather(position.y - y, PINNED_TIP_FEATHER));
-                    pinned_tip * seam_influence(position, &seam)
-                }));
+                influence.extend(flex.add_front_lock(positions, |point| {
+                    static_positions.contains(&position_key(point))
+                })?);
             }
             groups.push(range);
         }
@@ -130,15 +109,12 @@ impl CurlMesh {
     pub(crate) fn pendant_offset(&self) -> Vec3 {
         self.flex.pendant_offset()
     }
-}
 
-fn motion_group(label: u8) -> u8 {
-    match label {
-        // These pairs are the two sides of the same lock.
-        14 => 13,
-        15 | 16 => 14,
-        17..=19 => label - 2,
-        _ => label,
+    #[cfg(test)]
+    pub(crate) fn front_locks(&self) -> impl ExactSizeIterator<Item = (&[Vertex], &[Vertex])> {
+        self.groups[usize::from(RIBBON_END)..]
+            .iter()
+            .map(|range| (&self.bind[range.clone()], &self.vertices[range.clone()]))
     }
 }
 
@@ -146,18 +122,4 @@ fn position_key(position: Vec3) -> [i32; 3] {
     position
         .to_array()
         .map(|coordinate| (coordinate * 1_000_000.0).round() as i32)
-}
-
-fn seam_influence(position: Vec3, anchors: &[Vec3]) -> f32 {
-    let distance = anchors
-        .iter()
-        .map(|&anchor| position.distance_squared(anchor))
-        .fold(f32::INFINITY, f32::min)
-        .sqrt();
-    feather(distance, SEAM_FEATHER)
-}
-
-fn feather(distance: f32, span: f32) -> f32 {
-    let t = (distance / span).clamp(0.0, 1.0);
-    t * t * (3.0 - 2.0 * t)
 }

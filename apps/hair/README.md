@@ -36,11 +36,11 @@ to exit.
 
 The hair lines use the same sky lighting as EmoModel's skin with a subtle
 material response. Press `4` to step Sheen from 0 to 9. Press `6` to select
-Kelvin and step the temperature by 400 K. The interactive demo sweeps the
+Kelvin and step the temperature by 400 K. The Sun orbit sweeps the
 highlight band between its highest counterclockwise and lowest clockwise
 settings, taking four seconds in each direction. The band follows the fixed
-attachment heights and authored strand lengths. Press `7` to cycle between
-the sweep and fixed Sun angles. Hold `Shift` to step backward.
+attachment heights and authored strand lengths. Hold `Shift` to step the
+number controls backward.
 
 On Ubuntu, use `--shoot-clip PATH` with a local `VRMA_04.vrma` or retargeted
 `04.glb` to preview the Shoot gesture's neck and head motion above the
@@ -51,9 +51,10 @@ both modes. Animation credits to pixiv Inc.'s VRoid Project.
 Add `--curls` for a close-up of the short-hair curls and hairband ribbons.
 `9` switches between flex and the original silhouette. The bases follow
 the head, and the tips bend with the wind from `1` and `2` or lag during
-head motion. The dangling star follows its ribbon. The authored `shc1` to
-`shc7` locks use their low tips to drive the same flex, with the two sides
-of paired locks moving together and shared scalp seams held in place.
+head motion. The dangling star follows its ribbon. The authored
+`shc1`–`shc7` and `hc1`–`hc8` front locks flex independently from their
+low tips, with 33% more side-to-side travel and their joins to the static
+hair held in place.
 
 Use `--spin-clip PATH` to play the hips turn from a local GLB or
 VRMA clip once at its authored timing. The preview applies the rotation to

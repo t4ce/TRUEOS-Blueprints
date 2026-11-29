@@ -821,7 +821,7 @@ mod tests {
             .find(|part| part.curls.is_some())
             .unwrap();
         let curls = part.curls.as_mut().unwrap();
-        assert_eq!((part.triangles.len(), curls.triangles.len()), (954, 1592));
+        assert_eq!((part.triangles.len(), curls.triangles.len()), (541, 1856));
         let bind = curls.vertices.clone();
         let head = Mat4::from_rotation_translation(Quat::from_rotation_x(0.06), Vec3::ZERO);
         curls.reset(Mat4::IDENTITY);
@@ -870,6 +870,7 @@ mod tests {
         let mut seams = 0;
         let mut lower_seams = 0;
         let mut shared_sides = 0;
+        let mut independent_sides = 0;
         let mut moved = 0;
         let mut by_position = HashMap::<_, Vec3>::new();
         for (vertex, bent) in bind[ORIGINAL_FLEX_VERTICES..]
@@ -886,11 +887,28 @@ mod tests {
                 moved += 1;
             }
             if let Some(alias) = by_position.insert(key, bent.position) {
-                assert!(alias.abs_diff_eq(bent.position, 1e-6));
                 shared_sides += 1;
+                independent_sides += usize::from(!alias.abs_diff_eq(bent.position, 1e-5));
             }
         }
         assert!(seams > 12 && lower_seams >= 3 && shared_sides >= 20 && moved > 50);
+        assert!(independent_sides > 0);
+
+        for _ in 0..60 {
+            curls.advance(head, FRAME_SECONDS, |_| Vec3::X * 20.0);
+        }
+        curls.pose(head, true);
+        let locks = curls.front_locks();
+        assert_eq!(locks.len(), 15);
+        for (group, (rest, bent)) in locks.enumerate() {
+            assert!(
+                rest.iter().zip(bent).any(|(before, after)| {
+                    (head.transform_point3(before.position).x - after.position.x).abs() > 0.0001
+                }),
+                "front lock {} lacks sideways flex",
+                group + 1
+            );
+        }
 
         for _ in 0..60 {
             curls.advance(head, FRAME_SECONDS, |_| Vec3::Z * 20.0);

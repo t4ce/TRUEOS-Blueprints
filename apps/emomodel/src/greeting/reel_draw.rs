@@ -26,6 +26,7 @@ pub(super) struct ReelDraw {
     uploaded_indices: Vec<u8>,
     uploaded_atlas: Vec<u8>,
     required_vertex_bytes: usize,
+    stream_resources_flag: u32,
     draw: IndexedDraw,
 }
 
@@ -68,6 +69,14 @@ impl ReelDraw {
         let indices = staging(index_capacity, vgpu::BUFFER_USAGE_INDEX)
             .context("allocate reel index staging")?;
         let texture = staging(texture_capacity, 0).context("allocate reel texture staging")?;
+        let stream_resources_flag = if device
+            .info()
+            .is_ok_and(|info| info.supports_indexed_stream_resources())
+        {
+            vgpu::INDEXED_DRAW_STREAM_RESOURCES
+        } else {
+            0
+        };
         let draw = IndexedDraw {
             topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             sampled_texture: texture.raw(),
@@ -89,6 +98,7 @@ impl ReelDraw {
             uploaded_indices: Vec::new(),
             uploaded_atlas: Vec::new(),
             required_vertex_bytes: 0,
+            stream_resources_flag,
             draw,
         })
     }
@@ -237,7 +247,7 @@ impl ReelDraw {
         self.write(self.vertices, self.vertex_capacity, 0, vertices)?;
         let draw = IndexedDraw {
             clear_rgba8_srgb: CLEAR_RGBA,
-            texture_reserved: sample_flag,
+            texture_reserved: sample_flag | self.stream_resources_flag,
             ..self.draw
         };
         let started = clock::monotonic_nanos();

@@ -1,4 +1,4 @@
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
 
 // The dangling star attaches partway up the right outer ribbon (group 11).
@@ -9,10 +9,14 @@ const HEAD_LAG: f32 = 0.028;
 const WIND_GAIN: f32 = 0.00035;
 const RESPONSE_SECONDS: f32 = 0.075;
 const FLEX_AMPLITUDE: f32 = 3.0;
+const FRONT_HAIR_HORIZONTAL_GAIN: f32 = 1.33;
+const SEAM_FEATHER: f32 = 0.008;
+const PINNED_TIP_FEATHER: f32 = 0.04;
 
 struct Leaf {
     tip: Vec3,
     sideways: Vec3,
+    horizontal_gain: f32,
     root_y: f32,
     direction: f32,
     free_height: f32,
@@ -33,7 +37,7 @@ impl ShortHairFlex {
         positions: impl Iterator<Item = Vec3> + Clone,
         rises: bool,
     ) -> Result<()> {
-        self.leaves.push(Leaf::new(positions, rises, None)?);
+        self.leaves.push(Leaf::new(positions, rises, None, 1.0)?);
         Ok(())
     }
 
@@ -42,9 +46,44 @@ impl ShortHairFlex {
         &mut self,
         positions: impl Iterator<Item = Vec3> + Clone,
         tip: Vec3,
+        horizontal_gain: f32,
     ) -> Result<()> {
-        self.leaves.push(Leaf::new(positions, false, Some(tip))?);
+        self.leaves
+            .push(Leaf::new(positions, false, Some(tip), horizontal_gain)?);
         Ok(())
+    }
+
+    /// Register an authored front curl and return its per-vertex flex weights.
+    pub fn add_front_lock(
+        &mut self,
+        positions: impl Iterator<Item = Vec3> + Clone,
+        is_static: impl Fn(Vec3) -> bool,
+    ) -> Result<Vec<f32>> {
+        let tip = positions
+            .clone()
+            .min_by(|a, b| a.y.total_cmp(&b.y))
+            .context("authored short-curl group is empty")?;
+        self.add_downward_leaf(positions.clone(), tip, FRONT_HAIR_HORIZONTAL_GAIN)?;
+        let seam: Vec<_> = positions
+            .clone()
+            .filter(|&position| is_static(position))
+            .collect();
+        let tip_seam = seam
+            .iter()
+            .map(|point| point.y)
+            .filter(|&y| y - tip.y <= SEAM_FEATHER)
+            .max_by(f32::total_cmp);
+        Ok(positions
+            .map(|point| {
+                let pinned_tip = tip_seam.map_or(1.0, |y| feather(point.y - y, PINNED_TIP_FEATHER));
+                let distance = seam
+                    .iter()
+                    .map(|&anchor| point.distance_squared(anchor))
+                    .fold(f32::INFINITY, f32::min)
+                    .sqrt();
+                pinned_tip * feather(distance, SEAM_FEATHER)
+            })
+            .collect())
     }
 
     /// Clear bend and pose history when playback starts or seeks.
@@ -80,7 +119,7 @@ impl ShortHairFlex {
     /// Return displacement and a corrected normal in head space for a zero-based group.
     pub fn deform(&self, group: usize, bind_y: f32, local_normal: Vec3) -> (Vec3, Vec3) {
         let leaf = &self.leaves[group];
-        let bend = leaf.bend * FLEX_AMPLITUDE;
+        let bend = FLEX_AMPLITUDE * leaf.bend * Vec3::new(leaf.horizontal_gain, 1.0, 1.0);
         let t = leaf.progress(bind_y);
         let slope = leaf.direction * 2.0 * t / leaf.free_height;
         let normal =
@@ -95,11 +134,17 @@ impl ShortHairFlex {
     }
 }
 
+fn feather(distance: f32, span: f32) -> f32 {
+    let t = (distance / span).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
+}
+
 impl Leaf {
     fn new(
         positions: impl Iterator<Item = Vec3> + Clone,
         rises: bool,
         tip: Option<Vec3>,
+        horizontal_gain: f32,
     ) -> Result<Self> {
         let low = positions.clone().map(|p| p.y).fold(f32::INFINITY, f32::min);
         let high = positions
@@ -126,6 +171,7 @@ impl Leaf {
         Ok(Self {
             tip,
             sideways,
+            horizontal_gain,
             root_y: root_y + direction * ROOT_CAP,
             direction,
             free_height,
@@ -135,5 +181,27 @@ impl Leaf {
 
     fn progress(&self, y: f32) -> f32 {
         (self.direction * (y - self.root_y) / self.free_height).clamp(0.0, 1.0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn horizontal_gain_changes_only_front_view_side_travel() {
+        let positions = [Vec3::new(0.05, 1.48, 0.0), Vec3::new(0.05, 1.27, 0.0)];
+        let tip = positions[1];
+        let mut flex = ShortHairFlex::default();
+        flex.add_downward_leaf(positions.into_iter(), tip, 1.0)
+            .unwrap();
+        flex.add_downward_leaf(positions.into_iter(), tip, 1.33)
+            .unwrap();
+        flex.advance(Mat4::IDENTITY, 1.0 / 45.0, |_| Vec3::new(10.0, 10.0, 0.0));
+
+        let (original, _) = flex.deform(0, tip.y, Vec3::Z);
+        let (wider, _) = flex.deform(1, tip.y, Vec3::Z);
+        assert!(original.x > 0.0 && original.y > 0.0);
+        assert!(wider.abs_diff_eq(original * Vec3::new(1.33, 1.0, 1.0), 1e-6));
     }
 }

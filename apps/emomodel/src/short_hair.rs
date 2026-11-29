@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{collections::HashSet, ops::Range};
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
@@ -6,10 +6,11 @@ use procedural_hair::ShortHairFlex;
 
 use crate::mesh::HAIR_MATERIAL;
 
-// The authored Curl1–8 and four ribbon groups in the embedded Hair primitive.
+// The authored curls, ribbons, and front locks in the embedded Hair primitive.
 const GROUPS: &[u8] = include_bytes!("../assets/AvatarSample_B-hair-flex.bin");
 const CURL_COUNT: u8 = 8;
-const LAST_GROUP: u8 = 12;
+const RIBBON_END: u8 = 12;
+const LAST_GROUP: u8 = 27;
 // The accessory cutout uses these same skinned source vertices for the star.
 const PENDANT: Range<usize> = 337..345;
 const MAX_FRAME_SECONDS: f32 = 0.25;
@@ -18,6 +19,7 @@ struct FlexVertex {
     index: usize,
     group: usize,
     bind_y: f32,
+    influence: f32,
 }
 
 pub(super) struct ShortHair {
@@ -74,14 +76,29 @@ impl ShortHair {
             group_at[PENDANT].iter().all(|group| *group == Some(0)),
             "pendant vertices overlap flex groups"
         );
+        let static_positions: HashSet<_> = bind
+            .iter()
+            .zip(&group_at)
+            .filter_map(|(&point, &label)| (label == Some(0)).then(|| position_key(point)))
+            .collect();
         let mut motion = ShortHairFlex::default();
+        let mut influence = vec![1.0; bind.len()];
         for group in 1..=LAST_GROUP {
-            let points = bind
+            let group_indices = group_at
                 .iter()
-                .copied()
-                .zip(&group_at)
-                .filter_map(|(point, &label)| (label == Some(group)).then_some(point));
-            motion.add_leaf(points, group > CURL_COUNT)?;
+                .enumerate()
+                .filter_map(|(index, &label)| (label == Some(group)).then_some(index));
+            let points = group_indices.clone().map(|index| bind[index]);
+            if group <= RIBBON_END {
+                motion.add_leaf(points, group > CURL_COUNT)?;
+            } else {
+                let weights = motion.add_front_lock(points, |point| {
+                    static_positions.contains(&position_key(point))
+                })?;
+                for (index, weight) in group_indices.zip(weights) {
+                    influence[index] = weight;
+                }
+            }
         }
         let vertices = group_at
             .into_iter()
@@ -92,6 +109,7 @@ impl ShortHair {
                     index,
                     group: usize::from(group),
                     bind_y: bind[index].y,
+                    influence: influence[index],
                 })
             })
             .collect();
@@ -133,17 +151,17 @@ impl ShortHair {
             index,
             group,
             bind_y,
+            influence,
         } in &self.vertices
         {
-            let normal = Vec3::from_array(self.normals[index]);
-            let (offset, bent_normal) =
-                self.motion
-                    .deform(group, bind_y, inverse.transform_vector3(normal));
+            let normal = inverse.transform_vector3(Vec3::from_array(self.normals[index]));
+            let (offset, bent_normal) = self.motion.deform(group, bind_y, normal);
+            let offset = influence * offset;
             if offset != Vec3::ZERO {
                 let position = Vec3::from_array(self.positions[index]);
                 self.positions[index] = (position + head.transform_vector3(offset)).to_array();
                 self.normals[index] = head
-                    .transform_vector3(bent_normal)
+                    .transform_vector3(normal.lerp(bent_normal, influence))
                     .normalize_or_zero()
                     .to_array();
             }
@@ -167,6 +185,12 @@ impl ShortHair {
             .copied()
             .unwrap_or_else(|| skinned[index])
     }
+}
+
+fn position_key(position: Vec3) -> [i32; 3] {
+    position
+        .to_array()
+        .map(|coordinate| (coordinate * 1_000_000.0).round() as i32)
 }
 
 #[cfg(test)]

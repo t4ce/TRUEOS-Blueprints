@@ -11,7 +11,13 @@ pub(crate) struct OutfitMotion {
 }
 
 impl OutfitMotion {
-    pub(crate) fn new(from: OutfitAppearance, target: TopStyle, now_ns: u64) -> Self {
+    pub(crate) fn new(mut from: OutfitAppearance, target: TopStyle, now_ns: u64) -> Self {
+        if target.bottoms.is_none() && from.style.bottoms.take().is_some() {
+            from.style.pants_color = None;
+            // Without pants, the shirt and socks use the shared fabric ramp.
+            from.colors[Surface::Fabric as usize] = from.colors[Surface::Shirt as usize];
+            from.colors[Surface::Band as usize] = from.colors[Surface::ShirtBand as usize];
+        }
         Self {
             from,
             target: OutfitAppearance::from_style(target),
@@ -56,12 +62,13 @@ impl OutfitMotion {
                 };
             }
             let skin = self.from.colors[Surface::Skin as usize];
+            let had_fabric = if self.target.style.bottoms.is_some() {
+                self.from.style.bottoms.is_some()
+            } else {
+                self.from.style.color.is_some()
+            };
             for (was_present, fabric, band) in [
-                (
-                    self.from.style.bottoms.is_some(),
-                    Surface::Fabric,
-                    Surface::Band,
-                ),
+                (had_fabric, Surface::Fabric, Surface::Band),
                 (
                     self.from.style.socks.is_some(),
                     Surface::Sock,
@@ -228,5 +235,37 @@ mod tests {
             motion.sample(moving_time + FINISH_NS).nail_color,
             Pastel::Mint.rgb()
         );
+    }
+
+    #[test]
+    fn rolling_a_shirt_and_socks_drops_pants_and_keeps_the_shirt_color_through_shrink() {
+        let old_style = outfit(Pastel::Rose);
+        let target = TopStyle {
+            bottoms: None,
+            pants_color: None,
+            ..outfit(Pastel::Mint)
+        };
+        for bottoms in [old_style.bottoms, None] {
+            let old_style = TopStyle {
+                bottoms,
+                ..old_style
+            };
+            let motion = OutfitMotion::new(OutfitAppearance::from_style(old_style), target, 0);
+
+            for elapsed in [0, SHRINK_NS - 1, SHRINK_NS, FINISH_NS / 2, FINISH_NS] {
+                assert!(motion.sample(elapsed).style.bottoms.is_none());
+            }
+            let before = motion.sample(SHRINK_NS - 1);
+            let after = motion.sample(SHRINK_NS);
+            let expected = TopStyle {
+                bottoms: None,
+                ..old_style
+            };
+            for surface in [Surface::Fabric, Surface::Band] {
+                assert_eq!(before.colors[surface as usize], expected.albedo(surface));
+                assert_eq!(after.colors[surface as usize], expected.albedo(surface));
+            }
+            assert!(motion.sample(FINISH_NS).style == target);
+        }
     }
 }

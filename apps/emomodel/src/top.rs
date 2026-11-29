@@ -8,9 +8,6 @@ pub(super) mod outfit_motion;
 mod shoe;
 pub(super) mod trim;
 
-#[cfg(target_os = "trueos")]
-pub(super) use bottom::space_sock_length;
-
 pub(super) const COVERAGE_ROWS: usize = 128;
 const OPENING_ROW: usize = 32;
 const COLLAR_ROW: usize = 100;

@@ -70,9 +70,10 @@ cycles through five levels at seven-second intervals.
 The body collision surface follows the animated hips' heading through spins.
 Rotation speed adds rearward airflow with slight lift. It angles the hair's
 launch rearward and reduces sideways lag during the turn.
-The eight short-hair curls and four hairband ribbons flex with that airflow
-and lag slightly behind the animated head. Their roots stay attached, and
-the dangling star moves with its ribbon.
+The eight side curls, four hairband ribbons, and front locks `shc1–shc7` and
+`hc1–hc8` flex with that airflow and lag slightly behind the animated head.
+The front locks bend independently, with 33% more left–right flex and pinned
+joins to static hair. The dangling star moves with its ribbon.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, Trim light, or active MSAA changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
@@ -87,20 +88,16 @@ uses a pink plastic finish with 0.55 roughness in the existing atlas draw.
 The same draw includes a polished gold wire heart made from the authored
 Blender curve and rigidly mounted to the posed waistband.
 
-Press `Space` in `skin`, `butterfly`, or `reel` to roll a matching pastel shirt
-and socks with black pants. One in four rolls uses a darker shade of the same
-pastel for the pants. The roll picks one sleeve length, one pant leg length,
-and a separate waist height. The first roll fades in the smallest outfit using
-skin-tone fabric and the rolled ribbon colors, then grows and colors the
-fabric over the rest of the 1.75-second transition. Later rolls shrink the
-current outfit before growing into the next fit and palette.
+Press `Space` in `skin`, `butterfly`, or `reel` to roll a pastel shirt and
+matching socks. The roll picks a sleeve length, hem height, and sock length.
+The first roll fades in the smallest outfit using skin-tone fabric and the
+rolled ribbon colors, then grows and colors the fabric over the rest of the
+1.75-second transition. Later rolls shrink the shirt and socks before growing
+into the next fit and palette. Pressing Space also clears any selected pants.
 
-The sock roll adds a 20% margin on each side of the partial-overlap range.
-The cuffs slide together as they meet. The waistband fades as the pants
-extend under the shirt hem. Separated pant cuffs and the waistband use
-half-width off-white ribbons with dark edges and staggered gray stitches.
-Use `[` and `]` for the left leg, `{` and `}` for the right leg, and `-` and
-`=` to lower or raise the waist.
+From the original appearance, right-click and choose **Black bottoms and
+socks** to try the pants. Use `[` and `]` for the left leg, `{` and `}` for
+the right leg, and `-` and `=` to lower or raise the waist.
 
 Press `B` to add low ballet flats and cycle their pastel color. The same
 toe cap, heel wrap, and open instep follow the foot mesh in every color.
@@ -298,11 +295,11 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,816 triangles in three meshes and seven material sections.
-The `Short Hair` object contributes 1,304 authored triangles with the positions,
-corner normals, and UVs from the Blender reference. Its skin weights come from
-the preceding hair mesh at the authored UVs. Legacy motion clips map to the
-current hair slots. Body skin uses the welded
+The GLB contains 22,667 triangles in three meshes and seven material sections.
+The `Short Hair` object and its separated front locks contribute 1,155 authored
+triangles with the positions, corner normals, and UVs from the Blender
+reference. Their skin weights come from the preceding hair mesh at the authored
+UVs. Legacy motion clips map to the current hair slots. Body skin uses the welded
 `AvatarSample_B-Hair-body-weld-review.blend` as its source geometry. The Blender
 body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer

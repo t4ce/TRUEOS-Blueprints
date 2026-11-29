@@ -1329,7 +1329,7 @@ async fn play(
                             TOP_ROW_3 => butterfly_requested = true,
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
-                                    tops.roll_full_outfit(
+                                    tops.roll_outfit(
                                         preview.outfit_appearance(),
                                         clock::monotonic_nanos(),
                                     );

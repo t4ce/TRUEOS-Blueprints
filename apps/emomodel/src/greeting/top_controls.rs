@@ -1,7 +1,7 @@
 use trueos::ui4_scene::{Error, Frame, MenuEntry};
 
 use crate::top::outfit_motion::OutfitMotion;
-use crate::top::{BottomStyle, OutfitAppearance, Pastel, Surface, TopStyle, space_sock_length};
+use crate::top::{BottomStyle, OutfitAppearance, Pastel, Surface, TopStyle};
 
 #[derive(Default)]
 pub(super) struct TopControls {
@@ -40,21 +40,8 @@ impl TopControls {
         Ok(())
     }
 
-    pub(super) fn roll_full_outfit(&mut self, current: OutfitAppearance, now_ns: u64) {
-        let mut roll = trueos::rng::u64();
-        let mut style = rolled_top(&mut roll);
-        let leg = roll_length(&mut roll);
-        let bottoms = BottomStyle {
-            left_leg: leg,
-            right_leg: leg,
-            waist: roll_length(&mut roll),
-        };
-        style.socks = style.socks.map(|length| space_sock_length(length, bottoms));
-        style.sock_color = style.color;
-        if roll % 4 == 0 {
-            style.pants_color = style.color;
-        }
-        style.bottoms = Some(bottoms);
+    pub(super) fn roll_outfit(&mut self, current: OutfitAppearance, now_ns: u64) {
+        let mut style = rolled_top(trueos::rng::u64());
         style.shoe_color = self.style.shoe_color;
         self.style = style;
         self.motion = Some(OutfitMotion::new(current, style, now_ns));
@@ -318,21 +305,21 @@ fn select_bottoms(style: &mut TopStyle) {
 fn roll_pastel_outfit(style: &mut TopStyle) {
     *style = TopStyle {
         shoe_color: style.shoe_color,
-        ..rolled_top(&mut trueos::rng::u64())
+        ..rolled_top(trueos::rng::u64())
     };
 }
 
-fn rolled_top(roll: &mut u64) -> TopStyle {
+fn rolled_top(mut roll: u64) -> TopStyle {
     let colors = Pastel::ALL.len() as u64;
-    let color = Pastel::ALL[(*roll % colors) as usize];
-    *roll /= colors;
-    let sleeves = roll_length(roll);
+    let color = Pastel::ALL[(roll % colors) as usize];
+    roll /= colors;
+    let sleeves = roll_length(&mut roll);
     TopStyle {
         color: Some(color),
         left_sleeve: sleeves,
         right_sleeve: sleeves,
-        hem: roll_length(roll),
-        socks: Some(roll_length(roll)),
+        hem: roll_length(&mut roll),
+        socks: Some(roll_length(&mut roll)),
         ..TopStyle::default()
     }
 }

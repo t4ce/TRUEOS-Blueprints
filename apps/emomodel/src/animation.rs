@@ -7,7 +7,9 @@ const NOD_SECONDS: f32 = 1.40;
 const NOD_KEY_COUNT: u32 = 85;
 pub(super) const ARM_RECOVERY_SECONDS: f32 = 1.0;
 pub(super) const SAMPLE_HZ: u32 = 45;
-const HAIR_VERTICES: usize = 2_161;
+const HAIR_VERTICES: usize = 2_123;
+const UNSPLIT_FRONT_HAIR_VERTICES: usize = 2_161;
+const RETAINED_HAIR_PREFIX_VERTICES: usize = 1_086;
 const PREVIOUS_HAIR_VERTICES: usize = 2_198;
 const RESTORED_HAIR_VERTICES: usize = 3_049;
 const PRUNED_HAIR_VERTICES: usize = 2_308;
@@ -529,6 +531,7 @@ impl Animation {
         if !matches!(
             target.len(),
             HAIR_VERTICES
+                | UNSPLIT_FRONT_HAIR_VERTICES
                 | PREVIOUS_HAIR_VERTICES
                 | RESTORED_HAIR_VERTICES
                 | PRUNED_HAIR_VERTICES
@@ -550,28 +553,33 @@ impl Animation {
                 drop(old_hair.drain(range));
             }
         }
-        if matches!(target.len(), HAIR_VERTICES | PREVIOUS_HAIR_VERTICES)
-            && matches!(
-                old_hair.len(),
-                PRUNED_HAIR_VERTICES | RESTORED_HAIR_VERTICES
-            )
-        {
+        if matches!(
+            target.len(),
+            HAIR_VERTICES | UNSPLIT_FRONT_HAIR_VERTICES | PREVIOUS_HAIR_VERTICES
+        ) && matches!(
+            old_hair.len(),
+            PRUNED_HAIR_VERTICES | RESTORED_HAIR_VERTICES
+        ) {
             for range in OMITTED_SHORT_HAIR.into_iter().rev() {
                 drop(old_hair.drain(range));
             }
         }
-        if target.len() == HAIR_VERTICES {
-            if matches!(
+        if matches!(target.len(), HAIR_VERTICES | UNSPLIT_FRONT_HAIR_VERTICES) {
+            if target.len() == HAIR_VERTICES && old_hair.len() == UNSPLIT_FRONT_HAIR_VERTICES {
+                old_hair.truncate(RETAINED_HAIR_PREFIX_VERTICES);
+            } else if matches!(
                 old_hair.len(),
                 PREVIOUS_HAIR_PREFIX_VERTICES | PREVIOUS_HAIR_VERTICES
             ) {
                 for range in REPLACED_SHORT_HAIR.into_iter().rev() {
                     drop(old_hair.drain(range));
                 }
-                // The clip supplies joint motion. Use the embedded replacement
-                // hair and any restored curls that predate the clip's layout.
-                old_hair.extend_from_slice(&target[old_hair.len()..]);
+            } else {
+                return;
             }
+            // The clip supplies joint motion. Use the embedded replacement
+            // hair and any restored curls that predate the clip's layout.
+            old_hair.extend_from_slice(&target[old_hair.len()..]);
             return;
         }
         let prefix = match target.len() {
@@ -986,18 +994,24 @@ mod tests {
     #[test]
     fn legacy_hair_revisions_keep_their_compatible_rig() {
         const RETAINED_PREFIX: usize = 345;
-        const RETAINED_WITH_CURLS: usize = 1_086;
+        const REPLACED_FRONT_HAIR: [Range<usize>; 1] =
+            [RETAINED_HAIR_PREFIX_VERTICES..UNSPLIT_FRONT_HAIR_VERTICES];
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let canonical = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
         for (retained, stages, expected_count) in [
             (HAIR_VERTICES, &[][..], HAIR_VERTICES),
             (
-                RETAINED_WITH_CURLS,
+                RETAINED_HAIR_PREFIX_VERTICES,
+                &[&REPLACED_FRONT_HAIR[..]][..],
+                UNSPLIT_FRONT_HAIR_VERTICES,
+            ),
+            (
+                RETAINED_HAIR_PREFIX_VERTICES,
                 &[&REPLACED_SHORT_HAIR[..]][..],
                 PREVIOUS_HAIR_VERTICES,
             ),
             (
-                RETAINED_WITH_CURLS,
+                RETAINED_HAIR_PREFIX_VERTICES,
                 &[&REPLACED_SHORT_HAIR[..], &OMITTED_SHORT_HAIR[..]][..],
                 RESTORED_HAIR_VERTICES,
             ),
