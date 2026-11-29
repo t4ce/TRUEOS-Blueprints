@@ -26,7 +26,8 @@ const PREVIEW_FRAME_TICKS: u8 = PHYSICS_HZ;
 const PREVIEW_PHYSICS_TICKS: u8 = FRAME_HZ;
 const PREVIEW_PHYSICS_FRAMES: f32 = PREVIEW_PHYSICS_TICKS as f32 / PREVIEW_FRAME_TICKS as f32;
 const GUIDE_SPREAD_PERCENT: u8 = 130;
-pub(crate) const WIGGLE_DAMPING_LEVELS: [f32; 5] = [0.0, 0.125, 0.25, 0.375, 0.5];
+const WIGGLE_DAMPING_LEVELS: [f32; 5] = [0.0, 0.125, 0.25, 0.375, 0.5];
+const WIGGLE_DAMPING_SECONDS: f64 = 7.0;
 pub(crate) const MAX_ROOT_LINE_WIDTH: u8 = 4;
 const SUBSTEPS: u32 = 4;
 const ROD_SPEED: f32 = 0.9;
@@ -69,6 +70,11 @@ const MAX_SPREAD_ACCELERATION: f32 = 13.0;
 const REFERENCE_LENGTH: f32 = 0.68;
 const REFERENCE_SEGMENTS: f32 = 8.0;
 const HIGH_DETAIL_START: f32 = 0.875;
+const IDLE_SETTLE_SECONDS: f32 = 1.5;
+const IDLE_FADE_SECONDS: f32 = 0.25;
+const IDLE_WAKE_SINE: f32 = 0.002_618; // Half-angle sine of 0.3°.
+const IDLE_POSITION_THRESHOLD: f32 = 0.0005;
+const IDLE_WIND_THRESHOLD: f32 = 0.10;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum HairMotion {
@@ -91,7 +97,6 @@ impl HairMotion {
 pub(crate) struct RodTuning {
     pub(crate) wind_strength_percent: u8,
     pub(crate) wind_heading: u8,
-    pub(crate) damping_level: u8,
 }
 
 impl Default for RodTuning {
@@ -99,7 +104,6 @@ impl Default for RodTuning {
         Self {
             wind_strength_percent: 0,
             wind_heading: 1,
-            damping_level: 0,
         }
     }
 }
@@ -201,8 +205,19 @@ pub(crate) struct RopeGuides {
     wind_baseline: Vec3,
     turn_wind: f32,
     gust_phase: f32,
+    preview_seconds: f64,
+    idle: IdleWiggle,
     lateral_spread_deltas: [[f32; MAX_SEGMENTS + 1]; MAX_SEGMENTS + 1],
     density: [HashMap<IVec3, DensityCell>; SPREAD_STATIONS],
+}
+
+#[derive(Clone)]
+struct IdleWiggle {
+    quiet_pose: GuidePose,
+    quiet_seconds: f32,
+    hold: f32,
+    follower_sway: f32,
+    saved_spread: Vec<[Vec3; MAX_SEGMENTS + 1]>,
 }
 
 #[derive(Clone)]
@@ -436,6 +451,14 @@ impl RopeGuides {
             wind_baseline: Vec3::ZERO,
             turn_wind: 0.0,
             gust_phase: 0.0,
+            preview_seconds: 0.0,
+            idle: IdleWiggle {
+                quiet_pose: pose,
+                quiet_seconds: 0.0,
+                hold: 0.0,
+                follower_sway: 1.0,
+                saved_spread: Vec::new(),
+            },
             lateral_spread_deltas: lateral_spread_deltas(motion),
             density: Default::default(),
         }
@@ -443,7 +466,10 @@ impl RopeGuides {
 
     pub(crate) fn advance(&mut self, rotation: Quat, tuning: RodTuning) {
         let pose = GuidePose::preview(rotation);
+        let wind = tuning.wind_target();
+        self.preview_seconds += f64::from(FRAME_SECONDS);
         let (pose, frames) = if self.motion == HairMotion::Rod {
+            self.update_idle_wiggle(pose, wind, false, FRAME_SECONDS);
             let Some(pose) = self.preview_step(pose) else {
                 return;
             };
@@ -453,12 +479,72 @@ impl RopeGuides {
         };
         self.advance_frame(
             pose,
-            tuning.wind_target(),
+            wind,
             GUIDE_SPREAD_PERCENT,
             frames,
-            WIGGLE_DAMPING_LEVELS[usize::from(tuning.damping_level)],
+            wiggle_damping(self.preview_seconds),
             |pose, point| contact(point, pose.rotation, pose.rotation.conjugate()),
         );
+    }
+
+    pub(crate) fn follower_sway(&self) -> f32 {
+        self.idle.follower_sway
+    }
+
+    #[allow(dead_code)] // Used by the live avatar through the library.
+    pub(crate) fn advance_live(
+        &mut self,
+        pose: GuidePose,
+        body_moving: bool,
+        elapsed_seconds: f64,
+        mut project: impl FnMut(Vec3) -> Vec3,
+    ) {
+        self.update_idle_wiggle(pose, Vec3::ZERO, body_moving, 1.0 / f32::from(PHYSICS_HZ));
+        self.advance_frame(
+            pose,
+            Vec3::ZERO,
+            GUIDE_SPREAD_PERCENT,
+            PREVIEW_PHYSICS_FRAMES,
+            wiggle_damping(elapsed_seconds),
+            |pose, point| project(pose.head_contact(point)),
+        );
+    }
+
+    fn update_idle_wiggle(&mut self, pose: GuidePose, wind: Vec3, body_moving: bool, seconds: f32) {
+        let quiet = self.idle.quiet_pose;
+        let turned = |from: Quat, to: Quat| {
+            let delta = to * from.conjugate();
+            Vec3::new(delta.x, delta.y, delta.z).length_squared() > IDLE_WAKE_SINE.powi(2)
+        };
+        let moved = body_moving
+            || quiet.offset.distance_squared(pose.offset) > IDLE_POSITION_THRESHOLD.powi(2)
+            || turned(quiet.rotation, pose.rotation)
+            || turned(quiet.body_rotation, pose.body_rotation);
+        let windy = wind != Vec3::ZERO
+            || self.wind_baseline.length_squared() > IDLE_WIND_THRESHOLD.powi(2)
+            || self.turn_wind > IDLE_WIND_THRESHOLD;
+        if moved || windy {
+            self.idle.quiet_pose = pose;
+            self.idle.quiet_seconds = 0.0;
+            self.idle.hold = 0.0;
+            self.idle.saved_spread.clear();
+        } else {
+            self.idle.quiet_seconds =
+                (self.idle.quiet_seconds + seconds).min(IDLE_SETTLE_SECONDS + IDLE_FADE_SECONDS);
+            self.idle.hold = smoothstep(
+                IDLE_SETTLE_SECONDS,
+                IDLE_SETTLE_SECONDS + IDLE_FADE_SECONDS,
+                self.idle.quiet_seconds,
+            );
+        }
+        let target = 1.0 - self.idle.hold;
+        let step = seconds / IDLE_FADE_SECONDS;
+        let delta = target - self.idle.follower_sway;
+        self.idle.follower_sway = if delta.abs() <= step {
+            target
+        } else {
+            self.idle.follower_sway + delta.signum() * step
+        };
     }
 
     fn preview_step(&mut self, pose: GuidePose) -> Option<GuidePose> {
@@ -544,7 +630,7 @@ impl RopeGuides {
         }
         let spread = rod_motion && spread_width_percent != 0;
         if spread {
-            self.update_spread(f32::from(spread_width_percent) / 100.0);
+            self.apply_spread(f32::from(spread_width_percent) / 100.0);
         }
         // Cover skipped preview frames with the same number of solver passes.
         let step_seconds = self.step_seconds * frames;
@@ -602,6 +688,31 @@ impl RopeGuides {
         for strand in &mut self.strands {
             let point = sample_split_rod(strand.chain.points(), 0.65);
             strand.gust_gain = gust_gain(self.gust_phase, point, heading);
+        }
+    }
+
+    fn apply_spread(&mut self, strength: f32) {
+        let hold = self.idle.hold;
+        if hold < 1.0 || self.idle.saved_spread.is_empty() {
+            self.update_spread(strength);
+        }
+        if hold == 0.0 {
+            return;
+        }
+        if self.idle.saved_spread.is_empty() {
+            self.idle
+                .saved_spread
+                .extend(self.strands.iter().map(|strand| strand.spread_acceleration));
+            return;
+        }
+        for (strand, saved) in self.strands.iter_mut().zip(&self.idle.saved_spread) {
+            if hold == 1.0 {
+                strand.spread_acceleration = *saved;
+            } else {
+                for (acceleration, held) in strand.spread_acceleration.iter_mut().zip(saved) {
+                    *acceleration = acceleration.lerp(*held, hold);
+                }
+            }
         }
     }
 
@@ -696,6 +807,19 @@ impl RopeGuides {
     pub(crate) fn len(&self) -> usize {
         self.strands.len()
     }
+
+    /// Bind-space launch height and total rest length of the named guide.
+    pub(crate) fn rest_shape(&self, index: usize) -> [f32; 2] {
+        let strand = &self.strands[index];
+        let rest_units =
+            strand.chain.points().len() - 1 - usize::from(self.motion == HairMotion::Rod);
+        [strand.launch.y, strand.link_length * rest_units as f32]
+    }
+}
+
+fn wiggle_damping(elapsed_seconds: f64) -> f32 {
+    let level = (elapsed_seconds / WIGGLE_DAMPING_SECONDS) as usize % WIGGLE_DAMPING_LEVELS.len();
+    WIGGLE_DAMPING_LEVELS[level]
 }
 
 fn turn_wind_target(previous: Quat, next: Quat, elapsed: f32) -> f32 {
@@ -1054,6 +1178,53 @@ mod tests {
                         .sum::<usize>()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn automatic_wiggle_damping_visits_every_setting_and_wraps() {
+        for (level, amount) in WIGGLE_DAMPING_LEVELS.into_iter().enumerate() {
+            let start = level as f64 * WIGGLE_DAMPING_SECONDS;
+            assert_eq!(wiggle_damping(start), amount);
+            assert_eq!(wiggle_damping(start + WIGGLE_DAMPING_SECONDS - 0.1), amount);
+        }
+        assert_eq!(wiggle_damping(35.0), WIGGLE_DAMPING_LEVELS[0]);
+    }
+
+    #[test]
+    fn idle_wiggle_holds_spread_and_releases_on_motion_or_wind() {
+        let root = Vec3::new(0.0, 1.45, -0.5);
+        let roots = [root, root + 0.045 * Vec3::X];
+        let mut guides = RopeGuides::new(&roots, 0.74, Quat::IDENTITY, HairMotion::Rod);
+        let quiet = RodTuning::default();
+        for _ in 0..90 {
+            guides.advance(Quat::IDENTITY, quiet);
+        }
+        assert_eq!(guides.idle.hold, 1.0);
+        assert_eq!(guides.follower_sway(), 0.0);
+        let held = guides.idle.saved_spread.clone();
+        assert_eq!(held.len(), roots.len());
+        for _ in 0..45 {
+            guides.advance(Quat::IDENTITY, quiet);
+        }
+        assert_eq!(guides.idle.saved_spread, held);
+        for (strand, held) in guides.strands.iter().zip(&held) {
+            assert_eq!(strand.spread_acceleration, *held);
+        }
+
+        let windy = RodTuning {
+            wind_strength_percent: 30,
+            ..quiet
+        };
+        let mut moving = guides.clone();
+        for _ in 0..5 {
+            guides.advance(Quat::IDENTITY, windy);
+            moving.advance(Quat::from_rotation_y(0.03), quiet);
+        }
+        for awake in [&guides, &moving] {
+            assert_eq!(awake.idle.hold, 0.0);
+            assert!(awake.idle.saved_spread.is_empty());
+            assert!(awake.follower_sway() > 0.0);
         }
     }
 

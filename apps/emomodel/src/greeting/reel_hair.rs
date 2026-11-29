@@ -20,8 +20,8 @@ struct Solver {
     hair: BackHair,
     opening: BackHair,
     opening_drape: Vec<HairCurve>,
-    body: BodyBack,
     indices: Vec<u32>,
+    quiet_body: Vec<[f32; 3]>,
 }
 
 impl Solver {
@@ -32,23 +32,55 @@ impl Solver {
         body_yaw: Quat,
         loop_blend: f32,
         reset: Option<Reset>,
-    ) -> Result<Vec<HairCurve>> {
+        seconds: f64,
+        mut body: BodyBack,
+    ) -> Result<Sample> {
         match reset {
             Some(Reset::Head) => self.hair = BackHair::new_with_body(head, body_yaw)?,
             Some(Reset::Opening) => self.hair.clone_from(&self.opening),
             None => (),
         }
-        self.body.update(positions, &self.indices, body_yaw);
-        back_hair::step(&mut self.hair, head, body_yaw, Vec3::ZERO, &self.body);
+        if reset.is_some() {
+            self.quiet_body.clear();
+        }
+        let body_moving = self.body_moved(positions);
+        body.update(positions, &self.indices, body_yaw);
+        let sway = self
+            .hair
+            .step_live_with_body(head, body_yaw, body_moving, seconds, |point| {
+                body.project(point, back_hair::BODY_CLEARANCE)
+            });
         let mut curves = Vec::with_capacity(self.hair.guide_count());
         self.hair
             .append_loop_pose(&self.opening_drape, loop_blend, &mut curves);
-        Ok(curves)
+        Ok(Sample {
+            curves,
+            body,
+            sway,
+            placement: None,
+        })
+    }
+
+    fn body_moved(&mut self, positions: &[[f32; 3]]) -> bool {
+        // A cumulative pose check catches animated limbs as well as head turns.
+        let samples = || positions.iter().step_by((positions.len() / 32).max(1));
+        let moved = self.quiet_body.len() != samples().len()
+            || samples().zip(&self.quiet_body).any(|(&current, &quiet)| {
+                Vec3::from_array(current).distance_squared(Vec3::from_array(quiet))
+                    > 0.004_f32.powi(2)
+            });
+        if moved {
+            self.quiet_body.clear();
+            self.quiet_body.extend(samples().copied());
+        }
+        moved
     }
 }
 
 struct Sample {
     curves: Vec<HairCurve>,
+    body: BodyBack,
+    sway: f32,
     placement: Option<Placement>,
 }
 
@@ -59,6 +91,12 @@ pub(super) struct LiveHair {
     reset: Option<Reset>,
     previous: Vec<HairCurve>,
     latest: Vec<HairCurve>,
+    body: BodyBack,
+    spare_body: BodyBack,
+    head_y: f32,
+    previous_sway: f32,
+    latest_sway: f32,
+    displayed_sway: f32,
     blend_started_ns: u64,
     reported_worker: bool,
     reported_fallback: bool,
@@ -73,14 +111,20 @@ impl LiveHair {
                 opening: hair.clone(),
                 hair,
                 opening_drape: curves.clone(),
-                body,
                 indices,
+                quiet_body: Vec::new(),
             })),
             pending: None,
             last_tick: None,
             reset: None,
             previous: curves.clone(),
             latest: curves,
+            body,
+            spare_body: BodyBack::default(),
+            head_y: 0.0,
+            previous_sway: 1.0,
+            latest_sway: 1.0,
+            displayed_sway: 1.0,
             blend_started_ns: 0,
             reported_worker: false,
             reported_fallback: false,
@@ -92,6 +136,17 @@ impl LiveHair {
         self.last_tick = None;
     }
 
+    pub(super) fn follower_sway(&self) -> f32 {
+        self.displayed_sway
+    }
+
+    pub(super) fn shoulder_contact(&self, [joint, entry, center, exit]: [Vec3; 4]) -> bool {
+        (0.13..=0.34).contains(&(self.head_y - joint.y))
+            && self.body.project(joint, back_hair::BODY_CLEARANCE + 0.012) != joint
+            && self.body.clears_segment(entry, center, 0.001)
+            && self.body.clears_segment(center, exit, 0.001)
+    }
+
     pub(super) fn update(
         &mut self,
         now_ns: u64,
@@ -101,6 +156,7 @@ impl LiveHair {
         loop_blend: f32,
         drape: &mut Vec<HairCurve>,
     ) -> Result<()> {
+        self.head_y = head.transform_point3(Vec3::new(0.0, 1.42, -0.015)).y;
         if let Some(result) = self.pending.as_mut().and_then(JoinHandle::try_take) {
             self.pending = None;
             // A restart supersedes the in-flight sample. Wait for retirement
@@ -114,7 +170,9 @@ impl LiveHair {
                         sample.placement
                     ));
                 }
-                self.accept(sample.curves, now_ns, head, drape);
+                self.accept(sample, now_ns, head, drape);
+            } else if let Ok(Ok(sample)) = result {
+                self.spare_body = sample.body;
             }
         }
 
@@ -126,15 +184,15 @@ impl LiveHair {
             let reset = self.reset.take();
             let solver = Arc::clone(&self.solver);
             let snapshot = positions.to_vec();
+            let body = std::mem::take(&mut self.spare_body);
+            let seconds = now_ns as f64 / SECOND_NS as f64;
             match worker::spawn_with_preference(CorePreference::PreferPerformance, move || {
-                let curves = solver
+                let mut sample = solver
                     .lock()
                     .expect("live hair solver lock")
-                    .sample(&snapshot, head, body_yaw, loop_blend, reset)?;
-                Ok(Sample {
-                    curves,
-                    placement: worker::placement(),
-                })
+                    .sample(&snapshot, head, body_yaw, loop_blend, reset, seconds, body)?;
+                sample.placement = worker::placement();
+                Ok(sample)
             }) {
                 Ok(pending) => self.pending = Some(pending),
                 Err(error) => {
@@ -144,12 +202,16 @@ impl LiveHair {
                             "avatar hair physics_hz={PHYSICS_HZ} worker fallback: {error}"
                         ));
                     }
-                    let curves = self
-                        .solver
-                        .lock()
-                        .expect("live hair solver lock")
-                        .sample(positions, head, body_yaw, loop_blend, reset)?;
-                    self.accept(curves, now_ns, head, drape);
+                    let sample = self.solver.lock().expect("live hair solver lock").sample(
+                        positions,
+                        head,
+                        body_yaw,
+                        loop_blend,
+                        reset,
+                        seconds,
+                        std::mem::take(&mut self.spare_body),
+                    )?;
+                    self.accept(sample, now_ns, head, drape);
                 }
             }
         }
@@ -158,25 +220,23 @@ impl LiveHair {
         Ok(())
     }
 
-    fn accept(
-        &mut self,
-        curves: Vec<HairCurve>,
-        now_ns: u64,
-        head: Mat4,
-        drape: &mut Vec<HairCurve>,
-    ) {
+    fn accept(&mut self, sample: Sample, now_ns: u64, head: Mat4, drape: &mut Vec<HairCurve>) {
         // Blend from the displayed shape even if the newly finished sample
         // arrived while the previous blend was still in progress.
         self.interpolate(now_ns, head, drape);
         std::mem::swap(&mut self.previous, drape);
-        self.latest = curves;
+        self.latest = sample.curves;
+        self.spare_body = std::mem::replace(&mut self.body, sample.body);
+        self.previous_sway = self.displayed_sway;
+        self.latest_sway = sample.sway;
         self.blend_started_ns = now_ns;
     }
 
-    fn interpolate(&self, now_ns: u64, head: Mat4, drape: &mut Vec<HairCurve>) {
+    fn interpolate(&mut self, now_ns: u64, head: Mat4, drape: &mut Vec<HairCurve>) {
         let blend =
             now_ns.saturating_sub(self.blend_started_ns).min(SAMPLE_NS) as f32 / SAMPLE_NS as f32;
         drape.clear();
         HairCurve::append_interpolated_pose(&self.previous, &self.latest, blend, head, drape);
+        self.displayed_sway = self.previous_sway + (self.latest_sway - self.previous_sway) * blend;
     }
 }

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
-use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve};
+use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve, SunAngle};
 use trueos::{
     clock,
     vgpu::{Device, RetainedCamera, Ui4Surface},
@@ -72,8 +72,11 @@ const BODY_MARKS_COLUMN: usize = hairband::WIDTH + 1;
 const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
-const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1;
-const FACE_TINT_ORIGIN: [usize; 2] = [SATIN_COLUMN, HAIR_PALETTE_ROW + 2];
+const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::LIVE_PALETTE_WIDTH + 1;
+const FACE_TINT_ORIGIN: [usize; 2] = [
+    HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1,
+    HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT,
+];
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
 const DRESS_ALPHA: u8 = 230; // 90% opacity in RGBA8.
@@ -92,6 +95,7 @@ const LIVE_OUTLINE_SLOT: usize = LIVE_FILL_SLOT + MAX_LIVE_BUTTERFLIES;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
 const FIREFLY_DEPTH_TRAVEL: f32 = 1.6;
 const OUTFIT_FIT_PERIOD_NS: u64 = SECOND_NS / 24;
+const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
 
 const _: () = assert!(TOP_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
@@ -104,7 +108,7 @@ const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= IRIS_COLUMN);
 const _: () = assert!(LIGHT_ROW + body_tint::BELLY_TILE_EXTENT[1] <= EYE_ROW);
 const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WIDTHS[0]);
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
-const _: () = assert!(HAIR_PALETTE_ROW + back_hair::PALETTE_HEIGHT <= CONTACT_ROW);
+const _: () = assert!(HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(FACE_TINT_ORIGIN[0] + eye_detail::FACE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(FACE_TINT_ORIGIN[1] + eye_detail::FACE_HEIGHT <= CONTACT_ROW);
@@ -557,7 +561,7 @@ impl<'a> Preview<'a> {
         let trim_vertices = mesh.material_triangles[1].len() * 3;
         let vertex_count = geometry_vertices as usize
             + nail_outlines.len() * NAIL_OUTLINE_VERTICES
-            + strand_count * back_hair::VERTICES_PER_GUIDE
+            + strand_count * back_hair::LIVE_VERTICES_PER_GUIDE
             + trim_vertices
             + dress.vertex_count()
             + dress.heart().vertex_count()
@@ -567,7 +571,7 @@ impl<'a> Preview<'a> {
             + LIVE_VERTICES;
         let transient_indices = floor::CONTACTS * 6
             + nail_triangles.len() * 3
-            + strand_count * back_hair::INDICES_PER_GUIDE
+            + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
             + LIVE_VERTICES
@@ -1180,8 +1184,14 @@ impl<'a> Preview<'a> {
                 back_hair::LINE_COLORS,
                 pose.head_from_bind.z_axis.truncate(),
             );
-            for (column, color) in colors.into_iter().enumerate() {
-                palette.set(HAIR_PALETTE_COLUMN + column, HAIR_PALETTE_ROW, color);
+            let highlights = sky.satin_highlight_colors(colors);
+            for (row, gradient) in back_hair::live_palette(colors, highlights)
+                .into_iter()
+                .enumerate()
+            {
+                for (column, color) in gradient.into_iter().enumerate() {
+                    palette.set(HAIR_PALETTE_COLUMN + column, HAIR_PALETTE_ROW + row, color);
+                }
             }
         }
         let [width, height] = palette.extent();
@@ -1476,15 +1486,24 @@ impl<'a> Preview<'a> {
             let seconds = elapsed_ns as f64 / SECOND_NS as f64;
             let phase =
                 ((seconds * f64::from(FOLLOWER_DRIFT_HZ)).fract() as f32) * std::f32::consts::TAU;
-            self.hair_lines.rebuild(&self.drape, phase, 1);
+            let sweep = (seconds / SUN_SWEEP_TRAVERSE_SECONDS) % 2.0;
+            let sun = SunAngle::Sweep((1.0 - 2.0 * (sweep - 1.0).abs()) as f32);
+            self.hair_lines.rebuild_live(
+                &self.drape,
+                phase,
+                sun,
+                self.hair.follower_sway(),
+                |samples| self.hair.shoulder_contact(samples),
+            );
             next_vertex = back_hair::clip_strokes(
                 &self.hair_lines.strokes,
                 view_projection,
                 viewport,
                 next_vertex,
-                |position, color| {
-                    let uv = back_hair::palette_uv(
+                |position, color, shade| {
+                    let uv = back_hair::live_palette_uv(
                         color,
+                        shade,
                         width as usize,
                         height as usize,
                         HAIR_PALETTE_COLUMN,

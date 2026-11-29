@@ -24,8 +24,10 @@ const PENULTIMATE_TIP_ALPHA: f32 = 0.66;
 const FINAL_TIP_ALPHA: f32 = 0.50;
 const HIGHLIGHT_CENTER: f32 = 0.567;
 const HIGHLIGHT_CURVE: f32 = 0.025;
+const HIGHLIGHT_ALIGNMENT: f32 = 0.75;
+const MAX_HIGHLIGHT_ALIGNMENT: f32 = 0.10;
 const SUN_HEIGHT_RANGE: f32 = 0.04;
-const SUN_TILT_RANGE: f32 = 0.065;
+const SUN_TILT_RANGE: f32 = 0.065 * (2.0 / 3.0);
 const SUN_ANGLES: [[f32; 2]; 5] = [
     [0.0, 0.0],
     [-SUN_HEIGHT_RANGE, 0.0],
@@ -71,31 +73,70 @@ impl BackHairLines {
     /// Build the display strokes in world space from a complete guide pose.
     /// A retained animation may sample one family per stride to fit its mesh budget.
     pub fn rebuild(&mut self, curves: &[HairCurve], phase: f32, stride: usize) {
+        self.rebuild_world(curves, phase, stride, None, 1.0, |_| false);
+    }
+
+    /// Build live world-space strokes. The caller checks shoulder fillets
+    /// against the same posed body that the guides collide with.
+    pub fn rebuild_live(
+        &mut self,
+        curves: &[HairCurve],
+        phase: f32,
+        sun_angle: SunAngle,
+        follower_sway: f32,
+        shoulder_contact: impl Fn([Vec3; 4]) -> bool,
+    ) {
+        self.rebuild_world(
+            curves,
+            phase,
+            1,
+            Some(sun_angle),
+            follower_sway,
+            shoulder_contact,
+        );
+    }
+
+    fn rebuild_world(
+        &mut self,
+        curves: &[HairCurve],
+        phase: f32,
+        stride: usize,
+        sun_angle: Option<SunAngle>,
+        follower_sway: f32,
+        shoulder_contact: impl Fn([Vec3; 4]) -> bool,
+    ) {
         self.rebuild_from(
             curves.len(),
             |index| {
                 let curve = &curves[index];
                 &curve.points[..usize::from(curve.point_count)]
             },
+            |index| curves[index].rest,
             |index, point| curves[index].pose.point_to_world(point.position),
             phase,
+            follower_sway,
             stride,
-            None,
+            sun_angle,
+            shoulder_contact,
         );
     }
 
     /// Build the same line geometry in preview coordinates and report the guide
-    /// and follower segment counts.
+    /// and follower segment counts. Supply each guide's bind-space launch
+    /// height and total rest length so the band follows the authored cut.
     pub fn rebuild_preview<'a>(
         &mut self,
         guide_count: usize,
         points_at: impl Fn(usize) -> &'a [Vec3],
+        rest_at: impl Fn(usize) -> [f32; 2],
         phase: f32,
         sun_angle: SunAngle,
+        follower_sway: f32,
     ) -> [usize; 2] {
         self.rebuild_from(
             guide_count,
             points_at,
+            rest_at,
             |_, point| {
                 if point.progress == 0.0 {
                     // The authored root and launch join intentionally thread
@@ -106,8 +147,10 @@ impl BackHairLines {
                 }
             },
             phase,
+            follower_sway,
             1,
             Some(sun_angle),
+            preview_shoulder_contact,
         )
     }
 
@@ -115,10 +158,13 @@ impl BackHairLines {
         &mut self,
         guide_count: usize,
         points_at: impl Fn(usize) -> &'a [Vec3],
+        rest_at: impl Fn(usize) -> [f32; 2],
         project: impl Fn(usize, StrandPoint) -> Vec3,
         phase: f32,
+        follower_sway: f32,
         stride: usize,
         sun_angle: Option<SunAngle>,
+        shoulder_contact: impl Fn([Vec3; 4]) -> bool,
     ) -> [usize; 2] {
         self.strokes.clear();
         if guide_count == 0 {
@@ -141,15 +187,22 @@ impl BackHairLines {
             .iter()
             .map(|root| root.x.abs())
             .fold(0.0_f32, f32::max);
+        let band = sun_angle.map(|angle| {
+            let height = (0..guide_count)
+                .map(|index| bind_highlight_height(rest_at(index)))
+                .sum::<f32>()
+                / guide_count as f32;
+            (angle, height)
+        });
         let stride = stride.max(1);
         let mut counts = [0, 0];
         let mut strand = [StrandPoint::default(); MAX_SEGMENTS + 2];
         for (chunk, first) in (0..guide_count).step_by(stride).enumerate() {
             let index = first + chunk % stride.min(guide_count - first);
             let points = points_at(index);
-            let highlight_center = sun_angle.map(|angle| {
+            let highlight_center = band.map(|(angle, height)| {
                 let lateral = points[0].x / half_width.max(f32::EPSILON);
-                highlight_center(angle, lateral)
+                highlight_center(angle, lateral) + highlight_alignment(rest_at(index), height)
             });
             let color = if is_accent_guide(index) {
                 ACCENT_HAIR_SRGB
@@ -197,7 +250,7 @@ impl BackHairLines {
                 });
                 pieces
                     + if sun_angle.is_some() {
-                        round_shoulder_contact(&mut self.strokes, first)
+                        round_shoulder_contact(&mut self.strokes, first, &shoulder_contact)
                     } else {
                         0
                     }
@@ -224,6 +277,7 @@ impl BackHairLines {
                         points,
                         points_at(neighbor),
                         phase,
+                        follower_sway,
                         |start, end, from, to| {
                             if count == 0 {
                                 strand[0] = StrandPoint {
@@ -261,35 +315,47 @@ fn highlight_center(angle: SunAngle, lateral: f32) -> f32 {
     HIGHLIGHT_CENTER + height + lateral * (tilt + HIGHLIGHT_CURVE * lateral)
 }
 
-fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
+fn bind_highlight_height([launch_height, rest_length]: [f32; 2]) -> f32 {
+    launch_height - HIGHLIGHT_CENTER * rest_length
+}
+
+fn highlight_alignment(rest: [f32; 2], band_height: f32) -> f32 {
+    // Move the band farther down shorter or higher guides to keep the
+    // attachment layers from creating separate bands at rest.
+    (HIGHLIGHT_ALIGNMENT * (bind_highlight_height(rest) - band_height) / rest[1])
+        .clamp(-MAX_HIGHLIGHT_ALIGNMENT, MAX_HIGHLIGHT_ALIGNMENT)
+}
+
+fn preview_shoulder_contact([joint, entry, center, exit]: [Vec3; 4]) -> bool {
     const EDGE_MARGIN: f32 = HAIR_CLEARANCE + 0.012;
+    if !(1.12..=1.29).contains(&joint.y) {
+        return false;
+    }
+    let near_shoulder = [2, 3, 5, 8].into_iter().any(|index| {
+        let shape = BODY_OBSTACLES[index];
+        ((joint - shape.center) / (shape.radii + EDGE_MARGIN)).length_squared() <= 1.0
+    });
+    // Use only the part of the solver clearance where the two arcs remain clear.
+    near_shoulder
+        && !BODY_OBSTACLES
+            .iter()
+            .chain([&HEAD])
+            .any(|shape| shape.intersects(entry, center) || shape.intersects(center, exit))
+}
+
+fn round_shoulder_contact(
+    strokes: &mut Vec<HairLine>,
+    first: usize,
+    contact: impl Fn([Vec3; 4]) -> bool,
+) -> usize {
     let mut selected = None;
     let mut strongest = 0.0005_f32.powi(2);
     let mut consider = |index, inside_span, before, joint: Vec3, after| {
-        if !(1.12..=1.29).contains(&joint.y) {
-            return;
-        }
-        let near_shoulder = [2, 3, 5, 8].into_iter().any(|index| {
-            let shape = BODY_OBSTACLES[index];
-            ((joint - shape.center) / (shape.radii + EDGE_MARGIN)).length_squared() <= 1.0
-        });
-        if !near_shoulder {
-            return;
-        }
         let Some([entry, center, exit]) = shoulder_fillet(before, joint, after) else {
             return;
         };
         let bend = center.distance_squared(joint);
-        if bend <= strongest {
-            return;
-        }
-        // The solver leaves clearance around the proxies. Use some of that
-        // room only when both new chords clear the body and head.
-        if BODY_OBSTACLES
-            .iter()
-            .chain([&HEAD])
-            .any(|shape| shape.intersects(entry, center) || shape.intersects(center, exit))
-        {
+        if bend <= strongest || !contact([joint, entry, center, exit]) {
             return;
         }
         strongest = bend;
@@ -422,6 +488,35 @@ mod tests {
     use glam::Mat4;
 
     #[test]
+    fn sun_sweep_preserves_vertical_travel_with_less_tilt() {
+        for direction in [-1.0, 1.0] {
+            let sun = SunAngle::Sweep(direction);
+            let center = highlight_center(sun, 0.0);
+            assert!((center - HIGHLIGHT_CENTER - direction * 0.04).abs() < 1.0e-6);
+            let right = highlight_center(sun, 1.0);
+            let left = highlight_center(sun, -1.0);
+            assert!((right - left - direction * 2.0 * 0.065 * (2.0 / 3.0)).abs() < 1.0e-6);
+        }
+    }
+
+    #[test]
+    fn highlight_alignment_brings_short_and_long_attachment_layers_together() {
+        let side = [1.39, 0.46];
+        let middle = [1.35, 0.60];
+        let side_height = bind_highlight_height(side);
+        let middle_height = bind_highlight_height(middle);
+        let band_height = (side_height + middle_height) * 0.5;
+        let side_offset = highlight_alignment(side, band_height);
+        let middle_offset = highlight_alignment(middle, band_height);
+
+        assert!(side_offset > 0.0 && middle_offset < 0.0);
+        let corrected_side = side_height - side_offset * side[1];
+        let corrected_middle = middle_height - middle_offset * middle[1];
+        assert!(corrected_side > corrected_middle);
+        assert!(corrected_side - corrected_middle < (side_height - middle_height) * 0.4);
+    }
+
+    #[test]
     fn all_native_guide_families_emit_the_settled_strokes() {
         let hair = BackHair::new(Mat4::IDENTITY).unwrap();
         let mut pose: Vec<HairCurve> = Vec::new();
@@ -490,7 +585,10 @@ mod tests {
             .normalize()
             .dot((after - joint).normalize());
         let mut strokes = vec![line(before, joint, 1.0), line(joint, after, 0.915)];
-        assert_eq!(round_shoulder_contact(&mut strokes, 0), 2);
+        assert_eq!(
+            round_shoulder_contact(&mut strokes, 0, preview_shoulder_contact),
+            2
+        );
         assert_eq!(strokes[0].start, before);
         assert_eq!(strokes[3].end, after);
         assert!(
@@ -527,7 +625,10 @@ mod tests {
                 1.0,
             ),
         ];
-        assert_eq!(round_shoulder_contact(&mut unsafe_cut, 0), 0);
+        assert_eq!(
+            round_shoulder_contact(&mut unsafe_cut, 0, preview_shoulder_contact),
+            0
+        );
         assert_eq!(unsafe_cut[0].end, near_surface);
 
         // An outer strand from the rear-view preview: contact pushed its
@@ -541,7 +642,10 @@ mod tests {
                 1.0,
             )
         }];
-        assert_eq!(round_shoulder_contact(&mut strokes, 0), 2);
+        assert_eq!(
+            round_shoulder_contact(&mut strokes, 0, preview_shoulder_contact),
+            2
+        );
         assert_eq!(strokes.len(), 4);
         assert_eq!(strokes[0].highlight_offset[0], -0.15);
         assert_eq!(strokes[1].highlight_offset[2], -0.03);
@@ -579,8 +683,10 @@ mod tests {
         let counts = lines.rebuild_preview(
             curves.len(),
             |index| &curves[index],
+            |index| [curves[index][1].y, 0.5],
             0.0,
             SunAngle::Preset(0),
+            1.0,
         );
 
         assert!(counts[1] > 0);
@@ -592,8 +698,10 @@ mod tests {
         lines.rebuild_preview(
             curves.len(),
             |index| &curves[index],
+            |index| [curves[index][1].y, 0.5],
             0.0,
             SunAngle::Sweep(1.0),
+            1.0,
         );
         let tilted = lines.strokes[0];
         assert_ne!(tilted.highlight_offset, original.highlight_offset);
@@ -653,18 +761,23 @@ mod tests {
                 lines.rebuild_from(
                     roots.len(),
                     |index| &curves[index],
+                    |index| guides.rest_shape(index),
                     |_, p| p.position,
                     0.0,
+                    1.0,
                     1,
                     None,
+                    |_| false,
                 );
                 before[0] += crossings(&lines.strokes, false);
                 before[1] += crossings(&lines.strokes, true);
                 lines.rebuild_preview(
                     roots.len(),
                     |index| &curves[index],
+                    |index| guides.rest_shape(index),
                     0.0,
                     SunAngle::Preset(0),
+                    1.0,
                 );
                 after[0] += crossings(&lines.strokes, false);
                 after[1] += crossings(&lines.strokes, true);

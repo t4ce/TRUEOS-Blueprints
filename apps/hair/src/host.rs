@@ -10,7 +10,7 @@ use libloading::Library;
 
 use crate::{
     Controls, TILT_LIMIT,
-    hair_rope::{HairMotion, WIGGLE_DAMPING_LEVELS, WIND_HEADING_COUNT},
+    hair_rope::{HairMotion, WIND_HEADING_COUNT},
     scene::Scene,
     sky_light::{Key, MAX_KELVIN, MIN_KELVIN},
     spin_clip::SpinClip,
@@ -21,8 +21,7 @@ const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / TARGET_HZ);
 const HELP: &str =
     "Hold A/D to orbit · Mouse wheel zooms · Left-drag sideways to roll or vertically to tilt";
 const SPIN_KEYS: &str = "Hold J/K to spin the avatar · ramps from 45°/s to 112.5°/s";
-const ROD_KEYS: &str =
-    "1 wind strength · 2 wind direction · 5 wiggle damping · Shift reverses number steps";
+const ROD_KEYS: &str = "1 wind strength · 2 wind direction · Shift reverses number steps";
 const LIGHT_KEYS: &str =
     "4 sheen · 6 Kelvin +400 K · 7 sun angle or automatic sweep · Shift reverses number steps";
 const WATER_KEYS: &str = "I/K volume  J/L flow speed  U/O viscosity";
@@ -244,10 +243,8 @@ fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> Strin
             SunAngle::Sweep(_) => "Sweep",
         };
         format!(
-            "Hair guides{fps} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun {sun} (7) · {spin} · A/D orbit · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · Wind {}% toward {} (1/2)",
+            "Hair guides{fps} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun {sun} (7) · {spin} · A/D orbit · Root 3px · Taper from 50% · Wind {}% toward {} (1/2)",
             controls.light_levels.sheen,
-            controls.rod_tuning.damping_level,
-            WIGGLE_DAMPING_LEVELS.len() - 1,
             controls.rod_tuning.wind_strength_percent,
             controls.rod_tuning.wind_heading_label(),
         )
@@ -296,10 +293,6 @@ fn rod_key(controls: &mut Controls, scancode: i32, repeat: bool, modifiers: u16)
         KEY_4 => {
             let sheen = &mut controls.light_levels.sheen;
             *sheen = cycle_index(*sheen, MAX_SHEEN + 1, backward);
-        }
-        KEY_5 => {
-            let level = &mut controls.rod_tuning.damping_level;
-            *level = cycle_index(*level, WIGGLE_DAMPING_LEVELS.len() as u8, backward);
         }
         KEY_6 => {
             controls.light_kelvin = if backward {
@@ -370,7 +363,6 @@ const KEY_D: i32 = 7;
 const KEY_1: i32 = 30;
 const KEY_2: i32 = 31;
 const KEY_4: i32 = 33;
-const KEY_5: i32 = 34;
 const KEY_6: i32 = 35;
 const KEY_7: i32 = 36;
 const KEY_SPACE: i32 = 44;
@@ -849,7 +841,7 @@ mod tests {
     }
 
     #[test]
-    fn guide_title_reports_fixed_line_style_wiggle_damping_wind_and_orbit() {
+    fn guide_title_reports_fixed_line_style_wind_and_orbit() {
         let mut controls = Controls {
             hair_motion: Some(HairMotion::Rod),
             water: false,
@@ -857,13 +849,12 @@ mod tests {
         };
         assert_eq!(
             window_title(&controls, None, false),
-            "Hair guides · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · Wind 0% toward +X/+Z (1/2)"
+            "Hair guides · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
-        rod_key(&mut controls, KEY_5, false, 0);
         assert_eq!(
             window_title(&controls, Some(45.0), false),
-            "Hair guides · 45.0 FPS · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · Wind 10% toward +X/+Z (1/2)"
+            "Hair guides · 45.0 FPS · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wind 10% toward +X/+Z (1/2)"
         );
     }
 
@@ -893,23 +884,6 @@ mod tests {
         assert_eq!(controls.light_levels.sheen, 0);
         rod_key(&mut controls, KEY_4, false, MOD_SHIFT);
         assert_eq!(controls.light_levels.sheen, MAX_SHEEN);
-    }
-
-    #[test]
-    fn top_row_five_cycles_wiggle_damping_without_key_repeats() {
-        let mut controls = Controls {
-            hair_motion: Some(HairMotion::Rod),
-            water: false,
-            ..Controls::default()
-        };
-        assert_eq!(controls.rod_tuning.damping_level, 0);
-        for level in [1, 2, 3, 4, 0] {
-            rod_key(&mut controls, KEY_5, false, 0);
-            rod_key(&mut controls, KEY_5, true, 0);
-            assert_eq!(controls.rod_tuning.damping_level, level);
-        }
-        rod_key(&mut controls, KEY_5, false, MOD_SHIFT);
-        assert_eq!(controls.rod_tuning.damping_level, 4);
     }
 
     #[test]
@@ -968,9 +942,9 @@ mod tests {
         };
         let initial_tuning = controls.rod_tuning;
         let initial_lights = controls.light_levels;
-        const RETIRED_STYLE_KEYS: [i32; 10] = [
+        const RETIRED_STYLE_KEYS: [i32; 11] = [
             11, 12, 13, 14, 20, 29, // H/I/J/K/U/Z
-            32, 37, 38, 39, // 3/8/9/0
+            32, 34, 37, 38, 39, // 3/5/8/9/0
         ];
         const KEYPAD_FIVE: i32 = 93;
         const KEYPAD_SIX: i32 = 94;
@@ -998,7 +972,7 @@ mod tests {
         assert_eq!(controls.sun_angle, SunAngle::Preset(0));
 
         controls.water = true;
-        for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6, KEY_7] {
+        for scancode in [KEY_1, KEY_2, KEY_4, KEY_6, KEY_7] {
             rod_key(&mut controls, scancode, false, 0);
         }
         assert!(controls.rod_tuning == initial_tuning);
@@ -1007,7 +981,7 @@ mod tests {
         controls.water = false;
         for motion in [Some(HairMotion::Spring), Some(HairMotion::Rope), None] {
             controls.hair_motion = motion;
-            for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6, KEY_7] {
+            for scancode in [KEY_1, KEY_2, KEY_4, KEY_6, KEY_7] {
                 rod_key(&mut controls, scancode, false, 0);
             }
             assert!(controls.rod_tuning == initial_tuning);

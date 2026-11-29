@@ -118,6 +118,21 @@ impl BackHair {
         );
     }
 
+    /// Advance live hair by one physics tick and return the follower sway gain.
+    pub fn step_live_with_body(
+        &mut self,
+        head_from_bind: Mat4,
+        body_rotation: glam::Quat,
+        body_moving: bool,
+        elapsed_seconds: f64,
+        project: impl FnMut(Vec3) -> Vec3,
+    ) -> f32 {
+        let pose = GuidePose::from_head(head_from_bind).with_body_rotation(body_rotation);
+        self.guides
+            .advance_live(pose, body_moving, elapsed_seconds, project);
+        self.guides.follower_sway()
+    }
+
     fn step_sample(
         &mut self,
         pose: GuidePose,
@@ -174,7 +189,12 @@ impl BackHair {
 
     pub fn append_pose(&self, out: &mut Vec<HairCurve>) {
         self.guides.for_each_curve(|index, points| {
-            out.push(HairCurve::new(index, points, self.guides.pose));
+            out.push(HairCurve::new(
+                index,
+                points,
+                self.guides.pose,
+                self.guides.rest_shape(index),
+            ));
         });
     }
 
@@ -182,7 +202,12 @@ impl BackHair {
     pub fn append_frame_pose(&self, out: &mut Vec<HairCurve>) {
         let pose = self.guides.preview_pose();
         self.guides.for_each_preview_curve(|index, points| {
-            out.push(HairCurve::new(index, points, pose));
+            out.push(HairCurve::new(
+                index,
+                points,
+                pose,
+                self.guides.rest_shape(index),
+            ));
         });
     }
 
@@ -213,15 +238,17 @@ pub struct HairCurve {
     point_count: u8,
     index: usize,
     pose: GuidePose,
+    rest: [f32; 2],
 }
 
 impl HairCurve {
-    fn new(index: usize, points: &[Vec3], pose: GuidePose) -> Self {
+    fn new(index: usize, points: &[Vec3], pose: GuidePose, rest: [f32; 2]) -> Self {
         let mut curve = Self {
             points: [Vec3::ZERO; MAX_CURVE_POINTS],
             point_count: points.len() as u8,
             index,
             pose,
+            rest,
         };
         curve.points[..points.len()].copy_from_slice(points);
         curve

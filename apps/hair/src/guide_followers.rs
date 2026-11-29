@@ -23,6 +23,7 @@ pub(crate) fn for_each_follower_line(
     points: &[Vec3],
     neighbor: &[Vec3],
     phase: f32,
+    sway_scale: f32,
     mut emit: impl FnMut(Vec3, Vec3, f32, f32),
 ) -> usize {
     if points.len() < HEADBAND_LINK_COUNT + 4 || neighbor.len() < 4 {
@@ -55,15 +56,19 @@ pub(crate) fn for_each_follower_line(
     let end_progress = (last_rest + (rest_length - last_rest) * reach) / rest_length;
     let tip = blend_at(end_progress);
     let sway_start = TIP_START.max(previous_progress);
-    let tangent = (tip - blend_at(sway_start)).normalize_or(Vec3::NEG_Y);
-    let speed = if unit_hash(seed ^ 0x387a_0541) < 0.55 {
-        1.0
+    let sway = if sway_scale == 0.0 {
+        Vec3::ZERO
     } else {
-        2.0
+        let tangent = (tip - blend_at(sway_start)).normalize_or(Vec3::NEG_Y);
+        let speed = if unit_hash(seed ^ 0x387a_0541) < 0.55 {
+            1.0
+        } else {
+            2.0
+        };
+        let (sin, cos) = (speed * phase + TAU * unit_hash(seed ^ 0x39bf_54ad)).sin_cos();
+        let drift = (TIP_SWAY * sway_scale) * Vec3::new(cos, 0.0, 0.7 * sin);
+        drift - tangent * tangent.dot(drift)
     };
-    let (sin, cos) = (speed * phase + TAU * unit_hash(seed ^ 0x39bf_54ad)).sin_cos();
-    let drift = TIP_SWAY * Vec3::new(cos, 0.0, 0.7 * sin);
-    let sway = drift - tangent * tangent.dot(drift);
     let tip_length = (end_progress - sway_start).max(f32::EPSILON);
 
     let first_knot = (1..segments)
@@ -134,6 +139,7 @@ mod tests {
             source,
             neighbor,
             phase,
+            1.0,
             |start, end, start_progress, end_progress| {
                 if points.is_empty() {
                     points.push((start, start_progress));
@@ -216,5 +222,12 @@ mod tests {
             assert!(before.distance(after) <= 2.0 * TIP_SWAY + 1.0e-6);
         }
         assert!(first.last().unwrap().distance(*later.last().unwrap()) > 1.0e-5);
+
+        let still = |phase| {
+            let mut points = Vec::new();
+            for_each_follower_line(43, 0, &a, &b, phase, 0.0, |_, end, _, _| points.push(end));
+            points
+        };
+        assert_eq!(still(0.0), still(2.0));
     }
 }

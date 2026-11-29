@@ -180,7 +180,6 @@ impl SkyLight {
         })
     }
 
-    #[cfg(target_os = "linux")]
     pub(super) fn satin_highlight_colors(&self, colors: [[u8; 3]; 2]) -> [[u8; 3]; 2] {
         if self.sheen_strength == 0.0 {
             return colors;

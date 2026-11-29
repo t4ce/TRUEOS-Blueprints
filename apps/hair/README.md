@@ -38,7 +38,8 @@ The hair lines use the same sky lighting as EmoModel's skin with a subtle
 material response. Press `4` to step Sheen from 0 to 9. Press `6` to select
 Kelvin and step the temperature by 400 K. The interactive demo sweeps the
 highlight band between its highest counterclockwise and lowest clockwise
-settings, taking four seconds in each direction. Press `7` to cycle between
+settings, taking four seconds in each direction. The band follows the fixed
+attachment heights and authored strand lengths. Press `7` to cycle between
 the sweep and fixed Sun angles. Hold `Shift` to step backward.
 
 On Ubuntu, use `--spin-clip PATH` to play the hips turn from a local GLB or
@@ -71,10 +72,10 @@ Rod motion runs at 90% of the original speed.
   0% ambient wind and fades as the avatar comes to rest.
 - Physics runs at a fixed 10 Hz. Hairlines interpolate between solved guide
   poses at the 45 FPS render target with about 100 ms of display delay.
-- Top-row `5` cycles wiggle damping from `0/4` (the original tip settling) to
-  `4/4` (50% more angular damping for small residual motion near the tips).
-  The title shows the selected level. Hold `Shift` to cycle backward. Extra
-  damping fades out during larger motions, fast head movement, or strong wind.
+- Angular damping cycles through its five settings every seven seconds. The
+  extra damping fades during larger swings, fast head movement, or strong wind.
+- After 1.5 seconds of quiet, the solver holds the spread pressure and fades
+  follower sway to zero. Avatar motion or wind resumes live spread updates.
 - Strands start at 3 pixels wide, taper from halfway down, and finish at
   one pixel.
 - The hair uses two-tone grouping. Every other guide and its followers use

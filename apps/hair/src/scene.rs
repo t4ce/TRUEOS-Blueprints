@@ -327,8 +327,10 @@ impl Scene {
                 [drawn.hair_segments, drawn.follower_segments] = hair.lines.rebuild_preview(
                     hair.curves.len(),
                     |index| hair.curves[index].points(),
+                    |index| ropes.rest_shape(index),
                     hair.phase,
                     controls.sun_angle,
+                    ropes.follower_sway(),
                 );
                 hair.translucent_tips.clear();
                 for &line in &hair.lines.strokes {

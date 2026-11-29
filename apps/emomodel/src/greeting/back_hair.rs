@@ -18,7 +18,18 @@ pub(super) const SATIN_WIDTH: usize = 32;
 const PIECES_PER_GUIDE: usize = procedural_hair::MAX_LINE_PIECES_PER_GUIDE + 6;
 pub(super) const VERTICES_PER_GUIDE: usize = 4 * PIECES_PER_GUIDE;
 pub(super) const INDICES_PER_GUIDE: usize = 6 * PIECES_PER_GUIDE;
-const BODY_CLEARANCE: f32 = 0.009;
+// Each strand can add two shoulder pieces and six color transitions.
+const LIVE_PIECES_PER_GUIDE: usize = PIECES_PER_GUIDE + 3 * (2 + 6);
+pub(super) const LIVE_VERTICES_PER_GUIDE: usize = 4 * LIVE_PIECES_PER_GUIDE;
+pub(super) const LIVE_INDICES_PER_GUIDE: usize = 6 * LIVE_PIECES_PER_GUIDE;
+const COLOR_RAMP_STEPS: usize = 64;
+pub(super) const LIVE_PALETTE_WIDTH: usize = 2 * COLOR_RAMP_STEPS + 1;
+pub(super) const LIVE_PALETTE_HEIGHT: usize = LINE_COLORS.len();
+const ROOT_FADE: f32 = 0.05;
+const BAND_HALF_WIDTH: f32 = 0.10;
+const BAND_FADE: f32 = 0.05;
+const BAND_PLATEAU: f32 = BAND_HALF_WIDTH - BAND_FADE;
+pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
 
 pub(super) fn satin_ramp() -> [[u8; 4]; SATIN_WIDTH] {
@@ -82,16 +93,54 @@ pub(super) fn palette_uv(
     ]
 }
 
+pub(super) fn live_palette(
+    colors: [[u8; 3]; LIVE_PALETTE_HEIGHT],
+    highlights: [[u8; 3]; LIVE_PALETTE_HEIGHT],
+) -> [[[u8; 3]; LIVE_PALETTE_WIDTH]; LIVE_PALETTE_HEIGHT] {
+    let channels = |rgb: [u8; 3]| Vec3::from_array(rgb.map(f32::from));
+    let dark = channels(colors[0]);
+    std::array::from_fn(|tone| {
+        let base = channels(colors[tone]);
+        let highlight = channels(highlights[tone]);
+        std::array::from_fn(|column| {
+            let color = if column <= COLOR_RAMP_STEPS {
+                dark.lerp(base, column as f32 / COLOR_RAMP_STEPS as f32)
+            } else {
+                base.lerp(
+                    highlight,
+                    (column - COLOR_RAMP_STEPS) as f32 / COLOR_RAMP_STEPS as f32,
+                )
+            };
+            color.to_array().map(|channel| channel.round() as u8)
+        })
+    })
+}
+
+pub(super) fn live_palette_uv(
+    color: [u8; 3],
+    shade: f32,
+    width: usize,
+    height: usize,
+    x: usize,
+    y: usize,
+) -> [f32; 2] {
+    let row = y + usize::from(color == ACCENT_HAIR_SRGB);
+    [
+        (x as f32 + 0.5 + COLOR_RAMP_STEPS as f32 * shade) / width as f32,
+        (row as f32 + 0.5) / height as f32,
+    ]
+}
+
 pub(super) fn clip_strokes(
     strokes: &[HairLine],
     view: Mat4,
     viewport: (u32, u32),
     first_vertex: u32,
-    vertex: impl FnMut(Vec3, [u8; 3]),
+    vertex: impl FnMut(Vec3, [u8; 3], f32),
     indices: impl FnMut([u32; 6]),
 ) -> u32 {
     let half_viewport = 0.5 * Vec2::new(viewport.0.max(1) as f32, viewport.1.max(1) as f32);
-    expand_strokes(
+    expand_strokes::<true>(
         strokes,
         |point| view.transform_point3(point),
         |delta| {
@@ -112,35 +161,40 @@ pub(super) fn world_strokes(
     view_back: Vec3,
     units_per_pixel: f32,
     first_vertex: u32,
-    vertex: impl FnMut(Vec3, [u8; 3]),
+    mut vertex: impl FnMut(Vec3, [u8; 3]),
     indices: impl FnMut([u32; 6]),
 ) {
-    expand_strokes(
+    expand_strokes::<false>(
         strokes,
         |point| point,
         |delta| delta.cross(view_back).normalize_or_zero(),
         Vec3::splat(units_per_pixel * 0.5),
         first_vertex,
-        vertex,
+        |position, color, _| vertex(position, color),
         indices,
     );
 }
 
-fn expand_strokes(
+fn expand_strokes<const LIVE: bool>(
     strokes: &[HairLine],
     project: impl Fn(Vec3) -> Vec3,
     side: impl Fn(Vec3) -> Vec3,
     half_pixel: Vec3,
     mut next_vertex: u32,
-    mut vertex: impl FnMut(Vec3, [u8; 3]),
+    mut vertex: impl FnMut(Vec3, [u8; 3], f32),
     mut indices: impl FnMut([u32; 6]),
 ) -> u32 {
-    let mut pair = |point: Vec3, width: f32, normal: Vec3, stroke: &HairLine| {
+    let mut pair = |point: Vec3, width: f32, normal: Vec3, stroke: &HairLine, progress: f32| {
         // The native opaque depth pass uses fractional stroke coverage for
         // the five-link fade. Live MSAA resolves the subpixel edges.
         let offset = normal * half_pixel * width.clamp(1.0, ROOT_LINE_WIDTH_PX) * stroke.opacity;
-        vertex(point - offset, stroke.color);
-        vertex(point + offset, stroke.color);
+        let shade = if LIVE {
+            color_coordinate(progress, stroke.root_fade_start)
+        } else {
+            0.0
+        };
+        vertex(point - offset, stroke.color, shade);
+        vertex(point + offset, stroke.color, shade);
         let index = next_vertex;
         next_vertex += 2;
         index
@@ -150,6 +204,7 @@ fn expand_strokes(
         let start = project(stroke.start);
         let end = project(stroke.end);
         let midpoint = stroke.midpoint.map(&project);
+        let [start_offset, midpoint_offset, end_offset] = stroke.highlight_offset;
         let start_side = side(midpoint.unwrap_or(end) - start);
         let end_side = midpoint.map_or(start_side, |point| side(end - point));
         let joined = previous.filter(|(line, _, _)| line.end == stroke.start);
@@ -167,39 +222,105 @@ fn expand_strokes(
             && line.color == stroke.color
             && line.opacity == stroke.opacity
             && line.end_width_px == stroke.start_width_px
+            && (!LIVE
+                || (line.highlight_offset[2] == start_offset
+                    && line.root_fade_start == stroke.root_fade_start))
         {
             last
         } else {
-            pair(start, stroke.start_width_px, start_join, stroke)
+            pair(
+                start,
+                stroke.start_width_px,
+                start_join,
+                stroke,
+                start_offset,
+            )
         };
 
         let mut from = start;
         let mut from_width = stroke.start_width_px;
+        let mut from_offset = start_offset;
         let middle = midpoint.map(|point| {
             (
                 point,
                 stroke.midpoint_width_px,
                 join(start_side, end_side),
                 start_side,
+                midpoint_offset,
             )
         });
-        let last = (end, stroke.end_width_px, end_join, end_side);
-        for (to, to_width, normal, span_side) in middle.into_iter().chain([last]) {
-            for limit in [ROOT_LINE_WIDTH_PX, 1.0] {
-                if from_width > limit && limit > to_width {
-                    let progress = (from_width - limit) / (from_width - to_width);
-                    let split = pair(from.lerp(to, progress), limit, span_side, stroke);
-                    indices(quad_indices(first, split));
-                    first = split;
+        let last = (end, stroke.end_width_px, end_join, end_side, end_offset);
+        for (to, to_width, normal, span_side, to_offset) in middle.into_iter().chain([last]) {
+            let mut splits = [0.0; 8];
+            let count = chord_splits::<LIVE>(
+                [from_width, to_width],
+                [from_offset, to_offset],
+                stroke.root_fade_start,
+                &mut splits,
+            );
+            let mut previous_split = 0.0;
+            for progress in splits[..count].iter().copied() {
+                if progress == previous_split {
+                    continue;
                 }
+                let split = pair(
+                    from.lerp(to, progress),
+                    from_width + (to_width - from_width) * progress,
+                    span_side,
+                    stroke,
+                    from_offset + (to_offset - from_offset) * progress,
+                );
+                indices(quad_indices(first, split));
+                first = split;
+                previous_split = progress;
             }
-            let second = pair(to, to_width, normal, stroke);
+            let second = pair(to, to_width, normal, stroke, to_offset);
             indices(quad_indices(first, second));
-            (from, from_width, first) = (to, to_width, second);
+            (from, from_width, from_offset, first) = (to, to_width, to_offset, second);
         }
         previous = Some((stroke, end_side, first));
     }
     next_vertex
+}
+
+fn color_coordinate(offset: f32, root_start: f32) -> f32 {
+    // The dark root completes before the authored band begins, so both
+    // profiles fit in one ramp with the assigned tone between them.
+    let root = ((offset - root_start) / ROOT_FADE).clamp(0.0, 1.0);
+    let band = ((BAND_HALF_WIDTH - offset.abs()) / BAND_FADE).clamp(0.0, 1.0);
+    root + band
+}
+
+fn chord_splits<const LIVE: bool>(
+    [start_width, end_width]: [f32; 2],
+    [start_offset, end_offset]: [f32; 2],
+    root_start: f32,
+    splits: &mut [f32; 8],
+) -> usize {
+    let mut count = 0;
+    for limit in [ROOT_LINE_WIDTH_PX, 1.0] {
+        if start_width > limit && limit > end_width {
+            splits[count] = (start_width - limit) / (start_width - end_width);
+            count += 1;
+        }
+    }
+    if LIVE {
+        for limit in [
+            root_start,
+            root_start + ROOT_FADE,
+            -BAND_HALF_WIDTH,
+            -BAND_PLATEAU,
+            BAND_PLATEAU,
+            BAND_HALF_WIDTH,
+        ] {
+            if start_offset < limit && limit < end_offset {
+                splits[count] = (limit - start_offset) / (end_offset - start_offset);
+                count += 1;
+            }
+        }
+        splits[..count].sort_unstable_by(f32::total_cmp);
+    }
+    count
 }
 
 fn join(before: Vec3, after: Vec3) -> Vec3 {

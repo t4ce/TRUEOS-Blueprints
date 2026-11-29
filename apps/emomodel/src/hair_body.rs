@@ -109,6 +109,33 @@ impl BodyBack {
         point + self.frame.rear * (depth + clearance - local.z).max(0.0)
     }
 
+    pub(super) fn clears_segment(&self, start: Vec3, end: Vec3, clearance: f32) -> bool {
+        if self.triangles.is_empty() {
+            return true;
+        }
+        let start = self.frame.to_body(start);
+        let end = self.frame.to_body(end);
+        let low = start.min(end).truncate();
+        let high = start.max(end).truncate();
+        if high.cmplt(self.minimum).any() || low.cmpgt(self.maximum).any() {
+            return true;
+        }
+        let low_bin = self.bin(low);
+        let high_bin = self.bin(high);
+        for y in low_bin.y as usize..=high_bin.y as usize {
+            let row = y * BINS_PER_AXIS;
+            for bin in &self.bins[row + low_bin.x as usize..=row + high_bin.x as usize] {
+                if bin
+                    .iter()
+                    .any(|&index| self.triangles[index].crosses(start, end, clearance))
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     fn depth_at(&self, x: f32, y: f32) -> f32 {
         let point = Vec2::new(x, y);
         if self.triangles.is_empty()
@@ -149,19 +176,70 @@ impl ProjectedTriangle {
         })
     }
 
-    fn depth_at(&self, point: Vec2) -> Option<f32> {
+    fn barycentric(&self, point: Vec2) -> [f32; 3] {
         let offset = point - self.origin.truncate();
         let b = offset.perp_dot(self.edge_ac.truncate()) * self.inverse_area;
         let c = self.edge_ab.truncate().perp_dot(offset) * self.inverse_area;
-        let a = 1.0 - b - c;
+        [1.0 - b - c, b, c]
+    }
+
+    fn depth_at(&self, point: Vec2) -> Option<f32> {
+        let [a, b, c] = self.barycentric(point);
         (a.min(b).min(c) >= -1.0e-5)
             .then_some(self.origin.z + b * self.edge_ab.z + c * self.edge_ac.z)
+    }
+
+    fn crosses(&self, start: Vec3, end: Vec3, clearance: f32) -> bool {
+        let low = start.min(end).truncate();
+        let high = start.max(end).truncate();
+        if high.cmplt(self.minimum).any() || low.cmpgt(self.maximum).any() {
+            return false;
+        }
+        let from = self.barycentric(start.truncate());
+        let to = self.barycentric(end.truncate());
+        let mut entry = 0.0_f32;
+        let mut exit = 1.0_f32;
+        // Clip the projected chord to the triangle. On the surviving interval
+        // the gap to its plane is linear, so its endpoints bound the gap.
+        for (a, b) in from.into_iter().zip(to) {
+            const EDGE: f32 = -1e-5;
+            if a < EDGE && b < EDGE {
+                return false;
+            }
+            if a < EDGE {
+                entry = entry.max((EDGE - a) / (b - a));
+            } else if b < EDGE {
+                exit = exit.min((EDGE - a) / (b - a));
+            }
+        }
+        if entry > exit {
+            return false;
+        }
+        let gap = |point: Vec3, [_, b, c]: [f32; 3]| {
+            point.z - (self.origin.z + b * self.edge_ab.z + c * self.edge_ac.z)
+        };
+        let first = gap(start, from);
+        let delta = gap(end, to) - first;
+        (first + entry * delta).min(first + exit * delta) <= clearance
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shoulder_chord_checks_the_surface_between_clear_endpoints() {
+        let mut body = BodyBack::default();
+        let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
+        body.update(&triangle, &[0, 1, 2], Quat::IDENTITY);
+        let start = Vec3::new(-0.1, 0.2, 0.9);
+        let end = Vec3::new(0.9, 0.2, 0.9);
+        assert_eq!(body.project(start, 0.001), start);
+        assert_eq!(body.project(end, 0.001), end);
+        assert!(!body.clears_segment(start, end, 0.001));
+        assert!(body.clears_segment(start + 0.2 * Vec3::Z, end + 0.2 * Vec3::Z, 0.001));
+    }
 
     #[test]
     fn uses_the_rearmost_triangle_at_the_exact_query_position() {

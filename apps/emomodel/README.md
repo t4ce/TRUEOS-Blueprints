@@ -61,6 +61,11 @@ strand along the avatar's local X axis. Each rendered frame interpolates the
 solved shape on the current head pose. This smooths the 100 ms physics interval
 while the avatar keeps its 45 Hz render target. Off pauses sampling and skips
 the hair draw.
+The two tones share a dark first link, then fade to their assigned colors. A
+lavender band from the original atlas sweeps across the strands. Shoulder
+fillets use the skinned body's clearance. After 1.5 seconds of quiet the hair
+holds the spread pressure and fades out follower sway. Angular damping
+cycles through five levels at seven-second intervals.
 The body collision surface follows the animated hips' heading through spins.
 Rotation speed adds rearward airflow with slight lift. It angles the hair's
 launch rearward and reduces sideways lag during the turn.
