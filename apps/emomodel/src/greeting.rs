@@ -110,8 +110,6 @@ const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const TOP_ROW_5: u16 = 0x22;
 const SPACE: u16 = 0x2c;
-// Keep the optional animation modes dormant during the Greeting work.
-pub(super) const EXTRA_ANIMATIONS_ENABLED: bool = false;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
 
@@ -129,10 +127,47 @@ pub(super) enum Appearance<'a> {
     Butterfly,
 }
 
+pub(super) enum MotionSource<'a> {
+    Reel(&'a Path),
+    Opening(&'a Path),
+}
+
+impl MotionSource<'_> {
+    fn load(self, glb: &[u8], body_start: usize) -> Result<Option<reel::Reel>> {
+        let path = match self {
+            Self::Reel(path) => {
+                match reel::Reel::load(path, glb, &MATERIALS, body_start) {
+                    Ok(reel) => return Ok(reel),
+                    Err(error) if motion_not_found(&error) => {
+                        report(format_args!("avatar reel incomplete: {error}"));
+                    }
+                    Err(error) => return Err(error),
+                }
+                path
+            }
+            Self::Opening(path) => path,
+        };
+        match reel::Reel::load_opening(path, glb, &MATERIALS, body_start) {
+            Ok(reel) => Ok(Some(reel)),
+            Err(error) if motion_not_found(&error) => {
+                report(format_args!("avatar opening clip unavailable: {error}"));
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn motion_not_found(error: &anyhow::Error) -> bool {
+    error
+        .downcast_ref::<std::io::Error>()
+        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+}
+
 pub(super) async fn show(
     glb: &[u8],
     greeting_glb: Option<&[u8]>,
-    motions: Option<&Path>,
+    motions: Option<MotionSource<'_>>,
     appearance: Appearance<'_>,
     msaa_samples: u8,
     eyes: EyeStyle,
@@ -164,21 +199,11 @@ pub(super) async fn show(
                 glb,
                 mesh.material_vertices[1].end,
             )?)
-        } else if let Some(path) = motions {
-            let motion = match reel::Reel::load_opening(
-                path, glb, &MATERIALS, mesh.material_vertices[1].start,
-            ) {
-                Ok(reel) => reel_preview::Motion::Reel(reel),
-                Err(error)
-                    if error.downcast_ref::<std::io::Error>()
-                        .is_some_and(|error| error.kind() == std::io::ErrorKind::NotFound) =>
-                {
-                    report(format_args!("avatar opening clip unavailable: {error}"));
-                    reel_preview::Motion::Still(Animation::procedural(glb, &MATERIALS)?)
-                }
-                Err(error) => return Err(error),
-            };
-            Some(motion)
+        } else if let Some(source) = motions {
+            Some(match source.load(glb, mesh.material_vertices[1].start)? {
+                Some(reel) => reel_preview::Motion::Reel(reel),
+                None => reel_preview::Motion::Still(Animation::procedural(glb, &MATERIALS)?),
+            })
         } else {
             None
         };
@@ -1382,7 +1407,7 @@ async fn play(
                 controls = None;
             }
         }
-        if EXTRA_ANIMATIONS_ENABLED && matches!(playback, Playback::Reel(_)) {
+        if matches!(playback, Playback::Reel(_)) {
             // Let the shared graph observer and its asynchronous file requests run.
             tokio::task::yield_now().await;
         }
@@ -1402,8 +1427,8 @@ async fn play(
                         match event.key_code {
                             TOP_ROW_1 => portrait_requested = Some(false),
                             TOP_ROW_2 => portrait_requested = Some(true),
-                            TOP_ROW_3 if EXTRA_ANIMATIONS_ENABLED => butterfly_requested = true,
-                            TOP_ROW_5 if EXTRA_ANIMATIONS_ENABLED => {
+                            TOP_ROW_3 => butterfly_requested = true,
+                            TOP_ROW_5 => {
                                 saiyajin_requested = !saiyajin_requested;
                             }
                             SPACE => {

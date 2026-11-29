@@ -5,6 +5,13 @@ use std::ops::Range;
 
 #[path = "animation/greeting_knees.rs"]
 mod greeting_knees;
+#[cfg(not(target_os = "trueos"))]
+#[path = "animation/palette.rs"]
+#[allow(dead_code)]
+mod palette;
+#[cfg(not(target_os = "trueos"))]
+#[allow(unused_imports)]
+pub(super) use palette::Palette;
 
 use greeting_knees::GreetingKnees;
 

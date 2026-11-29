@@ -23,6 +23,7 @@ emomodel skin
 emomodel skin --eyes nebula
 emomodel reel
 emomodel greeting
+emomodel butterfly
 emomodel base-color
 emomodel status
 emomodel mesh
@@ -37,10 +38,10 @@ their rest pose through the built-in flat-color vGPU pipeline. The app redraws
 when UI4 delivers a final window extent. The avatar stays centered at its
 original pixel size, with any overflow clipped by the frame.
 
-Bare launch through `§§emomodel` opens the skin study. It plays Greeting once
-from the locally installed `motions/02.glb` and holds the landing pose. A clean
-install without the clip opens a still avatar. Butterfly, Saiyajin, and Lico
-dance are dormant during this preview.
+Bare launch through `§§emomodel` opens the skin study. It loops the motion reel
+when the seven retargeted files `motions/01.glb` through `motions/07.glb` are
+installed. With only `motions/02.glb` available, Greeting plays once and holds
+the landing pose. A clean install opens a still avatar.
 Roughness is fixed at 100%. The key azimuth and the baked 2K sky rotate with
 the observer camera. Sky diffuse and view-dependent sheen shade the skin
 through a 64 × 32 color lookup in the reel atlas. White is the default. Sunrise uses the Long path color
@@ -105,8 +106,10 @@ shades of yellow and the headband fixation eases to zero. The avatar rises
 into a V stance, curls both fists, then lowers her arms while hovering.
 The updraft pulses at 4 Hz from half strength to its 93.75 m/s² cap. Its
 direction snaps to a new random angle within 15° of vertical every half-second.
-As the avatar powers up, a yellow-white aura fades in behind her. One outline
-alternates large and small zigzags, and the yellow fades inward to a clear oval.
+As the avatar powers up, a yellow-white aura fades in behind her. The outline
+alternates large and small upward zigzags, with one extra tiny point on the
+right and every other large point 50% bigger. The yellow fades inward to a
+clear oval, and the two sides fade out separately near her feet.
 The aura plays at 6 fps from a single embedded 16-frame R8 sprite.
 Press `5` again to return to the previous playback and outfit.
 
@@ -162,21 +165,24 @@ when the leader leaves, and the lead from the next completed sketch takes over.
 Firefly uses the same moving mask as the study at 136% scale and 10% contrast,
 with a soft distance fade toward half strength.
 
-When graph-driven dance is enabled, running a patch in Lico switches EmoModel
-into that mode. Lico publishes a `DanceClueSnapshot` with the active DSP
-connections and scheduled cues. EmoModel uses that information to shape its
+Running a patch in Lico switches EmoModel into graph-driven dance. Lico
+publishes a `DanceClueSnapshot` with the active DSP connections and scheduled
+cues. EmoModel uses that information to shape its
 steps, weight shifts, and upper-body gestures. Lico Stop blends back to where
 the previous motion paused.
 
-`reel` and `greeting` play the same one-shot Greeting with a smooth diffuse key.
-The crouch aligns both feet and fingertips with the floor. The contact correction
-eases out during takeoff, and a smaller height adjustment settles the landing.
+`reel` loops Greeting, Nod, Squat, Spin, Model Pose, Show Full Body, Shoot, and
+Peace Sign with a smooth diffuse key. Two short steps lead back into Greeting.
+`greeting` plays the opening once with the same lighting. The crouch aligns
+both feet and fingertips with the floor. The contact correction eases out
+during takeoff, and a smaller height adjustment settles the landing.
 Knee support rounds the deep bend, and a calf inset ramps in over 15 degrees.
-Install the retargeted clip privately from VRMA_02 in the official VRMA Motion
-Pack under `motions/02.glb`, relative to `/apps/emomodel` or `--root`.
+Install the retargeted clips privately from the official VRMA Motion Pack
+under `motions/`, relative to `/apps/emomodel` or `--root`. Greeting uses
+`motions/02.glb` from VRMA_02.
 Animation credits to pixiv Inc.'s VRoid Project.
 
-When drawing is enabled, `butterfly` opens a front-on preview of the gesture. Top-row `3`
+`butterfly` opens a front-on preview of the gesture. Top-row `3`
 rolls one of the two `bfly` Key 5 wing shapes and traces it in the current
 camera view. The fingertip trail and live outline share the rolled color, with
 a white spark at the end of the active stroke. When drawing ends, the
@@ -269,8 +275,8 @@ use their original geometry with a matching root color. The authored ring on
 the front of the head shares the scalp's satin palette on the original face
 triangles. The original hair colors are still in the body atlas.
 
-Skin, Reel, and Butterfly render all guides live. Greeting and Base Color bake
-the motion at 45 Hz and draw a distributed sample of 29 guides to bound retained
+Skin, Reel, Greeting, and Butterfly render all guides live. Base Color bakes
+the motion at 45 Hz and draws a distributed sample of 29 guides to bound retained
 mesh memory. Reverse Greeting shares forward body poses, and idle wind frames
 share their settled body pose.
 
@@ -385,6 +391,21 @@ The old active manifest is only updated after a complete bundle succeeds.
 Downloads buffer one artifact at a time: allow memory for the largest weights
 file (about 129 MB for 32m), plus network/runtime overhead. This installer is
 short lived. It is not the resident inference footprint.
+
+## Local shader preview
+
+From the Blueprint repository, build a standalone WebGL 2 preview from your
+installed retargeted motions.
+
+```sh
+cargo run --release --manifest-path apps/emomodel/tools/animation-preview/Cargo.toml -- /path/to/motions /tmp/emomodel-animation-preview.html
+```
+
+Open the HTML in a browser. The shared mesh and joint palette upload once.
+The preview loops the reel, shows both drawing variants, and plays Saiyajin's
+orbit, power-up, and hover. The bake compares every pose with the app's CPU
+skinning. The generated HTML contains the motion data and stays local.
+TRUEOS uses the existing native playback renderer for these modes.
 
 ## Host verification
 

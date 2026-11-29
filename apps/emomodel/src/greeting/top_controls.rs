@@ -158,16 +158,9 @@ impl TopControls {
                     percentage(self.style.hem),
                 )
             }
-            None => {
-                let saiyajin = if super::EXTRA_ANIMATIONS_ENABLED {
-                    " · 5 Saiyajin"
-                } else {
-                    ""
-                };
-                format!(
-                    "{base}{sampling} · Space rolls an outfit{saiyajin} · Right-click for clothing"
-                )
-            }
+            None => format!(
+                "{base}{sampling} · Space rolls an outfit · 5 Saiyajin · Right-click for clothing"
+            ),
         }
     }
 }

@@ -333,7 +333,7 @@ async fn run() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "emomodel [--root PATH] [--msaa 1|2|4] [--eyes amethyst|nebula|doll] [show | skin | reel | greeting | base-color | status | setup [auto|8m|32m|4m] | mesh]\n\nBare launch on TRUEOS opens skin.\nskin uses 100% roughness and plays the locally installed Greeting once.\nreel and greeting play the same Greeting with a smooth diffuse key.\nInstall motions/02.glb under the asset root for the opening animation.\nRight-click in the animated preview to choose clothing or restore the original appearance.\nPress Space to step black bottoms from a minimal slip to a high waist and knee-length legs.\nskin and reel default to 4x MSAA on supported GPUs. Use --msaa 1 for single-sample rendering.\nAnimated previews select one random Lily eye style per launch. Use --eyes to select a style.\nButterfly, Saiyajin, and graph-driven dance are dormant in this preview.\nshow opens the static humanoid mesh in UI4.\nbase-color uses the original 4096-pixel face and body PNGs supplied in --root.\nHost launch defaults to status.\nmesh installs the embedded AvatarSample_B.glb offline.\nsetup also installs the mesh, then prepares the requested model bundle.\nsetup auto tries 8m, then 32m, then 4m.\n32m is the larger alternative; 4m is the smaller fallback, not claimed equally accurate.\nDownloads pinned weights, tokenizer, and config to /apps/emomodel.\nactive.json identifies the selected complete bundle; no inference service is started."
+                    "emomodel [--root PATH] [--msaa 1|2|4] [--eyes amethyst|nebula|doll] [show | skin | reel | greeting | butterfly | base-color | status | setup [auto|8m|32m|4m] | mesh]\n\nBare launch on TRUEOS opens skin.\nskin uses 100% roughness and loops the locally installed motion reel.\nreel plays the same loop with a smooth diffuse key. greeting plays only the opening.\nInstall motions/01.glb through motions/07.glb under the asset root for the full reel.\nInstall motions/02.glb for the opening alone.\nRight-click in the animated preview to choose clothing or restore the original appearance.\nPress Space to step black bottoms from a minimal slip to a high waist and knee-length legs.\nskin and reel default to 4x MSAA on supported GPUs. Use --msaa 1 for single-sample rendering.\nAnimated previews select one random Lily eye style per launch. Use --eyes to select a style.\nPress 3 to draw a Butterfly or 5 to toggle Saiyajin. Lico Run starts graph-driven dance.\nThe butterfly command opens the drawing preview directly.\nshow opens the static humanoid mesh in UI4.\nbase-color uses the original 4096-pixel face and body PNGs supplied in --root.\nHost launch defaults to status.\nmesh installs the embedded AvatarSample_B.glb offline.\nsetup also installs the mesh, then prepares the requested model bundle.\nsetup auto tries 8m, then 32m, then 4m.\n32m is the larger alternative; 4m is the smaller fallback, not claimed equally accurate.\nDownloads pinned weights, tokenizer, and config to /apps/emomodel.\nactive.json identifies the selected complete bundle; no inference service is started."
                 );
                 return Ok(());
             }
@@ -362,10 +362,7 @@ async fn run() -> Result<()> {
                 if command == "show" {
                     return preview::show(HUMANOID_GLB);
                 }
-                use greeting::Appearance;
-                if matches!(command, "butterfly" | "heart") && !greeting::EXTRA_ANIMATIONS_ENABLED {
-                    bail!("the drawing animation is dormant during the Greeting preview");
-                }
+                use greeting::{Appearance, MotionSource};
                 let appearance = match command {
                     "skin" => Appearance::SkinStudy,
                     "butterfly" | "heart" => Appearance::Butterfly,
@@ -381,13 +378,17 @@ async fn run() -> Result<()> {
                 } else {
                     None
                 };
-                let motions = matches!(command, "skin" | "reel" | "greeting")
-                    .then(|| root.join("motions"));
+                let motions_root = root.join("motions");
+                let motions = match command {
+                    "skin" | "reel" => Some(MotionSource::Reel(&motions_root)),
+                    "greeting" => Some(MotionSource::Opening(&motions_root)),
+                    _ => None,
+                };
                 let eyes = eyes.unwrap_or_else(EyeStyle::random);
                 return greeting::show(
                     HUMANOID_GLB,
                     data.as_deref(),
-                    motions.as_deref(),
+                    motions,
                     appearance,
                     msaa_samples,
                     eyes,
@@ -409,7 +410,7 @@ async fn run() -> Result<()> {
         }
         "setup" if positional.len() <= 2 => (),
         _ => bail!(
-            "use show, skin, reel, greeting, base-color, status, setup [auto|8m|32m|4m], or mesh"
+            "use show, skin, reel, greeting, butterfly, base-color, status, setup [auto|8m|32m|4m], or mesh"
         ),
     }
     let models = catalog()?;

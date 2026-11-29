@@ -11,6 +11,13 @@ const FINGERS: [(&str, [f32; 3]); 5] = [
     ("Little", [72.0, 83.0, 40.0]),
 ];
 const HOVER_HEIGHT: f32 = 0.19;
+pub(super) const HOVER_BOB_START: f32 = 1.9;
+pub(super) const HOVER_BOB_RATE: f32 = 2.2;
+pub(super) const HOVER_BOB_AMPLITUDE: f32 = 0.010;
+const ARM_LOWER_END: f32 = 4.25;
+const ARM_PHASE_DELAY: f32 = 0.09;
+#[cfg(not(target_os = "trueos"))]
+pub(super) const POWER_UP_SECONDS: f32 = ARM_LOWER_END + 2.0 * ARM_PHASE_DELAY;
 
 pub(super) struct SaiyajinPose {
     hips: usize,
@@ -88,11 +95,13 @@ impl SaiyajinPose {
 
     /// Take over from the captured preview pose. Zero seconds is the end of the orbit.
     pub(super) fn apply(&mut self, rig: &mut Animation, from: &RigPose, seconds: f32) {
-        let lift = ease(seconds, 0.0, 1.9);
+        let lift = ease(seconds, 0.0, HOVER_BOB_START);
         let release = ease(seconds, 2.55, 4.35);
         let tension = ease(seconds, 0.15, 1.85) * (1.0 - release);
-        let hover =
-            lift * HOVER_HEIGHT + ease(seconds, 1.9, 3.0) * ((seconds - 1.9) * 2.2).sin() * 0.010;
+        let hover = lift * HOVER_HEIGHT
+            + ease(seconds, HOVER_BOB_START, 3.0)
+                * ((seconds - HOVER_BOB_START) * HOVER_BOB_RATE).sin()
+                * HOVER_BOB_AMPLITUDE;
         self.rotations.clear();
         self.rotations.extend([
             (self.spine, pitch(-4.0 * tension)),
@@ -114,9 +123,9 @@ impl SaiyajinPose {
                 ),
             ]);
             for (index, joint) in side.arm.into_iter().enumerate() {
-                let delay = index as f32 * 0.09;
+                let delay = index as f32 * ARM_PHASE_DELAY;
                 let curl = ease(seconds, 0.1 + delay, 1.65 + delay);
-                let down = ease(seconds, 2.55 + delay, 4.25 + delay);
+                let down = ease(seconds, 2.55 + delay, ARM_LOWER_END + delay);
                 self.rotations.push((
                     joint,
                     side.ready[index]

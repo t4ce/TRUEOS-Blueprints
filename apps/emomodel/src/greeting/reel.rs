@@ -209,16 +209,9 @@ impl Reel {
         materials: &[&str],
         body_start: usize,
     ) -> Result<Self> {
-        let mut reel = Self::load_actions(root, &ACTIONS[..1], glb, materials, body_start)?;
-        let body_section = materials
-            .iter()
-            .position(|&material| material == BODY_MATERIAL)
-            .context("missing Greeting body material")?;
-        reel.clips[0].enable_greeting_knee_support(glb, body_section)?;
-        Ok(reel)
+        Self::load_actions(root, &ACTIONS[..1], glb, materials, body_start)
     }
 
-    #[allow(dead_code)]
     pub(super) fn load(
         root: &Path,
         glb: &[u8],
@@ -269,7 +262,13 @@ impl Reel {
             }
             clips.push(clip);
         }
-        Self::from_clips(clips, glb, body_start)
+        let mut reel = Self::from_clips(clips, glb, body_start)?;
+        let body_section = materials
+            .iter()
+            .position(|&material| material == BODY_MATERIAL)
+            .context("missing Greeting body material")?;
+        reel.clips[0].enable_greeting_knee_support(glb, body_section)?;
+        Ok(reel)
     }
 
     fn from_clips(mut clips: Vec<Animation>, glb: &[u8], body_start: usize) -> Result<Self> {
@@ -370,6 +369,14 @@ impl Reel {
             Part::Clip(index) => ACTIONS[index].title,
             Part::Bridge(index) => ACTIONS[index].transition,
         }
+    }
+
+    #[cfg(not(target_os = "trueos"))]
+    pub(super) fn corrects_knees(&self, frame: usize) -> bool {
+        matches!(
+            self.section(self.frame(frame)).part,
+            Part::Clip(0) | Part::Bridge(0)
+        )
     }
 
     #[cfg(target_os = "trueos")]

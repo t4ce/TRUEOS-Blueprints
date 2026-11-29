@@ -525,10 +525,10 @@ impl<'a> Preview<'a> {
         if let Some(seed) = sketch_seed {
             motion.select_butterfly(seed);
         }
-        let mut butterfly = (super::EXTRA_ANIMATIONS_ENABLED && !is_butterfly)
+        let mut butterfly = (!is_butterfly)
             .then(|| Motion::butterflies(glb, mesh.material_vertices[1].end))
             .transpose()?;
-        let mut dance = (super::EXTRA_ANIMATIONS_ENABLED && !is_butterfly)
+        let mut dance = (!is_butterfly)
             .then(|| Dance::new(glb, &super::MATERIALS))
             .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;

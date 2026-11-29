@@ -42,6 +42,67 @@ struct LegPose {
 }
 
 impl GreetingKnees {
+    #[cfg(not(target_os = "trueos"))]
+    pub(super) fn palette_weights(
+        &self,
+        vertices: &mut [Vertex],
+        first_helper: usize,
+    ) -> Result<()> {
+        for (side, leg) in self.legs.iter().enumerate() {
+            let midpoint = u16::try_from(first_helper + side * 2)?;
+            let inset = midpoint + 1;
+            for correction in &leg.vertices {
+                let vertex = &mut vertices[self.body_start + correction.index];
+                let shared = correction.midpoint_weight * 0.5;
+                for (joint, weight) in vertex.joints.into_iter().zip(&mut vertex.weights) {
+                    if *weight <= 0.0 {
+                        continue;
+                    }
+                    if usize::from(joint) == leg.upper_slot {
+                        *weight -= shared;
+                    } else if usize::from(joint) == leg.lower_slot {
+                        *weight -= shared + correction.inset_weight;
+                    }
+                }
+                for (joint, weight) in [
+                    (midpoint, correction.midpoint_weight),
+                    (inset, correction.inset_weight),
+                ] {
+                    if weight == 0.0 {
+                        continue;
+                    }
+                    let slot = vertex
+                        .weights
+                        .iter()
+                        .position(|&value| value <= 0.0)
+                        .context("Greeting knee needs another skin influence")?;
+                    vertex.joints[slot] = joint;
+                    vertex.weights[slot] = weight;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "trueos"))]
+    pub(super) fn palette_matrices(&self, matrices: &[Mat4], corrected: bool) -> [Mat4; 4] {
+        let mut helpers = [Mat4::IDENTITY; 4];
+        for (side, leg) in self.legs.iter().enumerate() {
+            let upper = matrices[leg.upper_slot];
+            let lower = matrices[leg.lower_slot];
+            let [midpoint, inset] = if corrected {
+                let pose = leg.pose(upper, lower);
+                [pose.midpoint, Mat4::from_translation(pose.inset) * lower]
+            } else {
+                // The same bind mesh also plays clips with linear knee skinning.
+                [(upper + lower) * 0.5, lower]
+            };
+            helpers[side * 2] = midpoint;
+            helpers[side * 2 + 1] = inset;
+        }
+        helpers
+    }
+
     pub(super) fn prepare(
         animation: &Animation,
         avatar_glb: &[u8],
