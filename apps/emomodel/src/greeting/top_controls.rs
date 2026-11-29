@@ -1,7 +1,9 @@
 use trueos::ui4_scene::{Error, Frame, MenuEntry};
 
 use crate::top::outfit_motion::OutfitMotion;
-use crate::top::{BottomStyle, OutfitAppearance, Pastel, Surface, TopStyle};
+use crate::top::{
+    BottomStyle, ClothingColor, OutfitAppearance, Surface, TopStyle, space_sock_length,
+};
 
 #[derive(Default)]
 pub(super) struct TopControls {
@@ -40,9 +42,28 @@ impl TopControls {
         Ok(())
     }
 
-    pub(super) fn roll_outfit(&mut self, current: OutfitAppearance, now_ns: u64) {
-        let mut style = rolled_top(trueos::rng::u64());
-        style.shoe_color = self.style.shoe_color;
+    pub(super) fn roll_full_outfit(&mut self, current: OutfitAppearance, now_ns: u64) {
+        let style = rolled_full_outfit(trueos::rng::u64(), self.style.shoe_color);
+        self.restore_outfit(current, style, now_ns);
+    }
+
+    pub(super) fn roll_saiyajin_outfit(&mut self, current: OutfitAppearance, now_ns: u64) {
+        let style = TopStyle {
+            color: Some(ClothingColor::SaiyajinOrange),
+            sock_color: Some(ClothingColor::SaiyajinNavy),
+            pants_color: Some(ClothingColor::SaiyajinOrange),
+            chest_emblem: true,
+            ..rolled_full_outfit(trueos::rng::u64(), self.style.shoe_color)
+        };
+        self.restore_outfit(current, style, now_ns);
+    }
+
+    pub(super) fn restore_outfit(
+        &mut self,
+        current: OutfitAppearance,
+        style: TopStyle,
+        now_ns: u64,
+    ) {
         self.style = style;
         self.motion = Some(OutfitMotion::new(current, style, now_ns));
     }
@@ -63,7 +84,7 @@ impl TopControls {
     pub(super) fn key(&mut self, key: char) {
         if matches!(key, 'b' | 'B') {
             self.style.shoe_color =
-                Some(next_pastel(self.style.shoe_color).unwrap_or(Pastel::ALL[0]));
+                Some(next_pastel(self.style.shoe_color).unwrap_or(ClothingColor::PASTELS[0]));
             return;
         }
         let prior = self.style;
@@ -138,7 +159,9 @@ impl TopControls {
                 )
             }
             None => {
-                format!("{base}{sampling} · Space rolls an outfit · Right-click for clothing")
+                format!(
+                    "{base}{sampling} · Space rolls an outfit · 5 Saiyajin · Right-click for clothing"
+                )
             }
         }
     }
@@ -153,7 +176,9 @@ fn with_entries<T>(
             let label = color.map_or_else(
                 || "Black".to_owned(),
                 |color| {
-                    let pants = if style.pants_color.is_some() {
+                    let pants = if style.chest_emblem {
+                        "Orange pants"
+                    } else if style.pants_color.is_some() {
                         "Dark pants"
                     } else {
                         "Black pants"
@@ -190,7 +215,7 @@ fn with_entries<T>(
     ) {
         entries.push(MenuEntry::new("Black bottoms and socks", select_bottoms));
     }
-    let choices: [fn(&mut TopStyle); Pastel::ALL.len()] = [
+    let choices: [fn(&mut TopStyle); ClothingColor::PASTELS.len()] = [
         select_color::<0>,
         select_color::<1>,
         select_color::<2>,
@@ -200,7 +225,7 @@ fn with_entries<T>(
         select_color::<6>,
         select_color::<7>,
     ];
-    for (color, select) in Pastel::ALL.into_iter().zip(choices) {
+    for (color, select) in ClothingColor::PASTELS.into_iter().zip(choices) {
         if style.bottoms.is_some() || style.color != Some(color) {
             entries.push(MenuEntry::new(color.name(), select));
         }
@@ -268,58 +293,80 @@ fn adjustment(label: &str, enabled: bool, action: fn(&mut TopStyle)) -> MenuEntr
 }
 
 fn select_color<const INDEX: usize>(style: &mut TopStyle) {
-    choose_pastel(style, Pastel::ALL[INDEX]);
+    choose_pastel(style, ClothingColor::PASTELS[INDEX]);
 }
 
-fn next_pastel(current: Option<Pastel>) -> Option<Pastel> {
+fn next_pastel(current: Option<ClothingColor>) -> Option<ClothingColor> {
     let index = current
-        .and_then(|color| Pastel::ALL.iter().position(|&entry| entry == color))
+        .and_then(|color| {
+            ClothingColor::PASTELS
+                .iter()
+                .position(|&entry| entry == color)
+        })
         .map_or(0, |index| index + 1);
-    Pastel::ALL.get(index).copied()
+    ClothingColor::PASTELS.get(index).copied()
 }
 
-fn choose_pastel(style: &mut TopStyle, color: Pastel) {
+fn choose_pastel(style: &mut TopStyle, color: ClothingColor) {
     if style.bottoms.take().is_some() {
         style.socks = None;
     }
     style.sock_color = None;
     style.pants_color = None;
     style.color = Some(color);
+    style.chest_emblem = false;
 }
 
 fn select_bottoms(style: &mut TopStyle) {
     let roll = trueos::rng::u64();
-    let colors = Pastel::ALL.len() as u64;
+    let colors = ClothingColor::PASTELS.len() as u64;
     let socks = style.socks.unwrap_or((roll / colors % 11) as f32 / 10.0);
     let sock_color = style
         .sock_color
         .or(style.color)
-        .unwrap_or(Pastel::ALL[(roll % colors) as usize]);
+        .unwrap_or(ClothingColor::PASTELS[(roll % colors) as usize]);
     style.color = None;
     style.socks = Some(socks);
     style.sock_color = Some(sock_color);
     style.pants_color = None;
     style.bottoms = Some(BottomStyle::default());
+    style.chest_emblem = false;
 }
 
 fn roll_pastel_outfit(style: &mut TopStyle) {
     *style = TopStyle {
         shoe_color: style.shoe_color,
-        ..rolled_top(trueos::rng::u64())
+        ..rolled_top(&mut trueos::rng::u64())
     };
 }
 
-fn rolled_top(mut roll: u64) -> TopStyle {
-    let colors = Pastel::ALL.len() as u64;
-    let color = Pastel::ALL[(roll % colors) as usize];
-    roll /= colors;
-    let sleeves = roll_length(&mut roll);
+fn rolled_full_outfit(mut roll: u64, shoe_color: Option<ClothingColor>) -> TopStyle {
+    let mut style = rolled_top(&mut roll);
+    let leg = roll_length(&mut roll);
+    let bottoms = BottomStyle {
+        left_leg: leg,
+        right_leg: leg,
+        waist: roll_length(&mut roll),
+    };
+    style.socks = style.socks.map(|length| space_sock_length(length, bottoms));
+    style.sock_color = style.color;
+    style.pants_color = if roll % 4 == 0 { style.color } else { None };
+    style.bottoms = Some(bottoms);
+    style.shoe_color = shoe_color;
+    style
+}
+
+fn rolled_top(roll: &mut u64) -> TopStyle {
+    let colors = ClothingColor::PASTELS.len() as u64;
+    let color = ClothingColor::PASTELS[(*roll % colors) as usize];
+    *roll /= colors;
+    let sleeves = roll_length(roll);
     TopStyle {
         color: Some(color),
         left_sleeve: sleeves,
         right_sleeve: sleeves,
-        hem: roll_length(&mut roll),
-        socks: Some(roll_length(&mut roll)),
+        hem: roll_length(roll),
+        socks: Some(roll_length(roll)),
         ..TopStyle::default()
     }
 }
@@ -336,6 +383,7 @@ fn clear_outfit(style: &mut TopStyle) {
     style.sock_color = None;
     style.pants_color = None;
     style.bottoms = None;
+    style.chest_emblem = false;
 }
 
 fn percentage(length: f32) -> i32 {

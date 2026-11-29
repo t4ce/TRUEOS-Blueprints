@@ -1,5 +1,5 @@
 use anyhow::{Context, Result, ensure};
-use glam::{Mat4, Quat, Vec3};
+use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::animation::{Interpolation, Property, util::ReadOutputs};
 use std::ops::Range;
 
@@ -723,6 +723,10 @@ impl Animation {
         self.world[node]
     }
 
+    pub(super) fn joint_transforms(&self) -> &[Mat4] {
+        &self.world
+    }
+
     pub(super) fn orient_joint(&mut self, joint: usize, rotation: Quat) {
         self.place_joint(joint, self.joint_position(joint), rotation);
     }
@@ -928,6 +932,29 @@ impl Animation {
             joint_world: &self.world,
         }
     }
+}
+
+/// Orient an arm from directions measured outward, upward and back from the chest.
+pub(super) fn mirrored_arm_rotations(
+    sign: f32,
+    [elbow, forearm]: [[f32; 3]; 2],
+    [wrist_yaw, wrist_bend]: [f32; 2],
+) -> [Quat; 3] {
+    let mirror = |[x, y, z]: [f32; 3]| Vec3::new(sign * x, y, z).normalize();
+    let upper = mirror(elbow);
+    let fore = mirror(forearm);
+    let y = sign * upper.cross(fore).normalize();
+    let orient = |direction: Vec3| {
+        let x = sign * direction;
+        Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize()
+    };
+    let upper = orient(upper);
+    [
+        upper,
+        upper.conjugate() * orient(fore),
+        Quat::from_rotation_y((sign * wrist_yaw).to_radians())
+            * Quat::from_rotation_z((sign * wrist_bend).to_radians()),
+    ]
 }
 
 pub(super) fn two_bone_positions(

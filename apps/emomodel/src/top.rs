@@ -3,10 +3,14 @@ use std::f32::consts::TAU;
 
 mod bottom;
 pub(super) mod chart;
+mod chest_emblem;
 pub(super) mod finish;
 pub(super) mod outfit_motion;
 mod shoe;
 pub(super) mod trim;
+
+#[cfg(target_os = "trueos")]
+pub(super) use bottom::space_sock_length;
 
 pub(super) const COVERAGE_ROWS: usize = 128;
 const OPENING_ROW: usize = 32;
@@ -40,6 +44,8 @@ pub(super) enum Surface {
     SockBand,
     Shirt,
     ShirtBand,
+    EmblemWhite,
+    EmblemInk,
     Shoe,
 }
 
@@ -57,7 +63,7 @@ impl Surface {
         Self::Outline,
     ];
 
-    pub(super) const ALL: [Self; 10] = [
+    pub(super) const ALL: [Self; 12] = [
         Self::Skin,
         Self::Fabric,
         Self::Band,
@@ -67,6 +73,8 @@ impl Surface {
         Self::SockBand,
         Self::Shirt,
         Self::ShirtBand,
+        Self::EmblemWhite,
+        Self::EmblemInk,
         Self::Shoe,
     ];
 
@@ -88,12 +96,13 @@ impl Surface {
             }
             Self::Thread => [178, 175, 181],
             Self::Outline => [53, 50, 58],
+            Self::EmblemWhite | Self::EmblemInk => fabric,
         }
     }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Pastel {
+pub(super) enum ClothingColor {
     Rose,
     Peach,
     Butter,
@@ -102,10 +111,12 @@ pub(super) enum Pastel {
     Lavender,
     Lilac,
     Aqua,
+    SaiyajinOrange,
+    SaiyajinNavy,
 }
 
-impl Pastel {
-    pub(super) const ALL: [Self; 8] = [
+impl ClothingColor {
+    pub(super) const PASTELS: [Self; 8] = [
         Self::Rose,
         Self::Peach,
         Self::Butter,
@@ -126,6 +137,8 @@ impl Pastel {
             Self::Lavender => ("Lavender", [186, 175, 242]),
             Self::Lilac => ("Lilac", [221, 180, 239]),
             Self::Aqua => ("Aqua", [157, 224, 227]),
+            Self::SaiyajinOrange => ("Saiyajin", [250, 115, 27]),
+            Self::SaiyajinNavy => ("Navy", [31, 49, 89]),
         }
     }
 
@@ -140,15 +153,16 @@ impl Pastel {
 
 #[derive(Clone, Copy, Default, PartialEq)]
 pub(super) struct TopStyle {
-    pub color: Option<Pastel>,
+    pub color: Option<ClothingColor>,
     pub left_sleeve: f32,
     pub right_sleeve: f32,
     pub hem: f32,
     pub socks: Option<f32>,
-    pub sock_color: Option<Pastel>,
+    pub sock_color: Option<ClothingColor>,
     pub bottoms: Option<BottomStyle>,
-    pub pants_color: Option<Pastel>,
-    pub shoe_color: Option<Pastel>,
+    pub pants_color: Option<ClothingColor>,
+    pub shoe_color: Option<ClothingColor>,
+    pub chest_emblem: bool,
 }
 
 impl TopStyle {
@@ -172,7 +186,7 @@ impl TopStyle {
                     .map(|channel| (f32::from(channel) * 0.82).round() as u8)
             }))
         } else {
-            self.color.map(Pastel::rgb)
+            self.color.map(ClothingColor::rgb)
         }
     }
 
@@ -194,15 +208,26 @@ impl TopStyle {
 
     pub(crate) fn albedo(self, surface: Surface) -> [u8; 3] {
         let fabric = self.fabric().unwrap_or(BLACK_FABRIC_SRGB);
+        let shirt = self.color.map_or(fabric, ClothingColor::rgb);
         match surface {
+            Surface::Band | Surface::ShirtBand
+                if self.color == Some(ClothingColor::SaiyajinOrange) =>
+            {
+                ClothingColor::SaiyajinNavy.rgb()
+            }
             Surface::Band if self.bottoms.is_some() => WHITE_RIBBON_SRGB,
-            Surface::Sock | Surface::SockBand => {
-                surface.albedo(self.sock_color.or(self.color).map_or(fabric, Pastel::rgb))
-            }
-            Surface::Shirt | Surface::ShirtBand => {
-                surface.albedo(self.color.map_or(fabric, Pastel::rgb))
-            }
-            Surface::Shoe => self.shoe_color.map_or(BLACK_FABRIC_SRGB, Pastel::rgb),
+            Surface::Sock | Surface::SockBand => surface.albedo(
+                self.sock_color
+                    .or(self.color)
+                    .map_or(fabric, ClothingColor::rgb),
+            ),
+            Surface::Shirt | Surface::ShirtBand => surface.albedo(shirt),
+            Surface::EmblemWhite if self.chest_emblem => [252, 244, 222],
+            Surface::EmblemInk if self.chest_emblem => [31, 27, 37],
+            Surface::EmblemWhite | Surface::EmblemInk => shirt,
+            Surface::Shoe => self
+                .shoe_color
+                .map_or(BLACK_FABRIC_SRGB, ClothingColor::rgb),
             _ => surface.albedo(fabric),
         }
     }
@@ -224,7 +249,7 @@ impl OutfitAppearance {
             nail_color: style
                 .color
                 .or(style.sock_color)
-                .map_or([255; 3], Pastel::rgb),
+                .map_or([255; 3], ClothingColor::rgb),
             opacity: 1.0,
         }
     }
@@ -487,7 +512,7 @@ mod tests {
     #[test]
     fn fit_covers_the_torso_and_adjusts_sleeves_and_hem_independently() {
         let short = TopStyle {
-            color: Some(Pastel::Lavender),
+            color: Some(ClothingColor::Lavender),
             ..TopStyle::default()
         };
         let long_left = TopStyle {
@@ -607,9 +632,9 @@ mod tests {
 
     #[test]
     fn pastel_palette_has_distinct_swatches() {
-        for (index, color) in Pastel::ALL.into_iter().enumerate() {
+        for (index, color) in ClothingColor::PASTELS.into_iter().enumerate() {
             assert!(color.rgb().into_iter().all(|channel| channel >= 128));
-            for earlier in &Pastel::ALL[..index] {
+            for earlier in &ClothingColor::PASTELS[..index] {
                 assert_ne!(color.name(), earlier.name());
                 assert_ne!(color.rgb(), earlier.rgb());
             }

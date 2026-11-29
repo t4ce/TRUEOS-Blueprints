@@ -21,6 +21,10 @@ const RECEDE_NS: u64 = 3_000_000_000;
 const DEPARTURE_ROOM: f32 = 0.25;
 const DEPARTURE_PULLBACK_NS: u64 = 900_000_000;
 const DEPARTURE_RETURN_NS: u64 = 1_650_000_000;
+pub(super) const SAIYAJIN_ORBIT_NS: u64 = 7_000_000_000;
+const SAIYAJIN_CAMERA_RETURN_NS: u64 = 900_000_000;
+const SAIYAJIN_HOVER_TARGET_Y: f32 = 1.10;
+pub(super) const SAIYAJIN_HOVER_HALF_SPAN: [f32; 2] = [0.78, 1.17];
 
 pub(super) fn camera_back(yaw: f32) -> Vec3 {
     Vec3::new(-yaw.sin(), 0.0, -yaw.cos())
@@ -103,6 +107,7 @@ pub(super) struct ObserverPose {
     portrait_amount: f32,
     portrait_target: Vec3,
     departure: f32,
+    flight: Option<CameraView>,
 }
 
 impl ObserverPose {
@@ -116,12 +121,53 @@ impl ObserverPose {
 
     #[cfg(target_os = "trueos")]
     pub(super) fn rendered_zoom(self) -> f32 {
-        self.framed_zoom() / self.departure_scale()
+        let (zoom, departure) = self.flight.map_or_else(
+            || (self.framed_zoom(), self.departure_scale()),
+            |view| (view.zoom, view.departure_scale),
+        );
+        zoom / departure
     }
 
     pub(super) fn rendered_distance(self) -> f32 {
-        self.distance * (1.0 - 0.28 * self.portrait_amount) * self.departure_scale()
+        self.flight.map_or_else(
+            || self.distance * (1.0 - 0.28 * self.portrait_amount) * self.departure_scale(),
+            |view| view.distance,
+        )
     }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct CameraView {
+    yaw: f32,
+    pitch: f32,
+    target: Vec3,
+    zoom: f32,
+    distance: f32,
+    departure_scale: f32,
+}
+
+impl CameraView {
+    fn blend(self, to: Self, t: f32) -> Self {
+        let mix = |from, to| from + (to - from) * t;
+        Self {
+            yaw: mix(self.yaw, to.yaw),
+            pitch: mix(self.pitch, to.pitch),
+            target: self.target.lerp(to.target, t),
+            zoom: mix(self.zoom, to.zoom),
+            distance: mix(self.distance, to.distance),
+            departure_scale: mix(self.departure_scale, to.departure_scale),
+        }
+    }
+}
+
+enum SaiyajinFlight {
+    Orbit { start_ns: u64, from: CameraView },
+    Return { start_ns: u64, from: CameraView },
+}
+
+fn wrapped_yaw(yaw: f32) -> f32 {
+    use std::f32::consts::{PI, TAU};
+    (yaw + PI).rem_euclid(TAU) - PI
 }
 
 struct ButterflyDeparture {
@@ -173,6 +219,7 @@ pub(super) struct Autobs {
     departure: Option<ButterflyDeparture>,
     portrait: PortraitGlide,
     portrait_focus: Option<(Vec3, u64)>,
+    flight: Option<SaiyajinFlight>,
 }
 
 impl Autobs {
@@ -197,6 +244,7 @@ impl Autobs {
             departure: None,
             portrait: PortraitGlide::default(),
             portrait_focus: None,
+            flight: None,
         }
     }
 
@@ -234,6 +282,7 @@ impl Autobs {
             departure: 0.0,
             portrait_amount: 0.0,
             portrait_target: Vec3::ZERO,
+            flight: None,
             ..from
         };
         let goal = self.fitted_pose(extent);
@@ -286,11 +335,93 @@ impl Autobs {
             .departure
             .as_ref()
             .map_or(0.0, |effect| effect.amount(now_ns));
-        ObserverPose {
+        let mut pose = ObserverPose {
             departure,
             portrait_amount: self.portrait.amount(now_ns),
             portrait_target: self.portrait_focus.map_or(Vec3::ZERO, |(target, _)| target),
             ..self.resize_pose(now_ns)
+        };
+        if let Some(flight) = &self.flight {
+            pose.flight = self.flight_view(flight, pose, now_ns);
+        }
+        pose
+    }
+
+    pub(super) fn start_saiyajin(&mut self, now_ns: u64) {
+        let pose = self.pose(now_ns);
+        let mut from = pose.flight.unwrap_or_else(|| self.view(pose));
+        from.yaw = wrapped_yaw(from.yaw);
+        self.flight = Some(SaiyajinFlight::Orbit {
+            start_ns: now_ns,
+            from,
+        });
+    }
+
+    pub(super) fn stop_saiyajin(&mut self, now_ns: u64) {
+        if let Some(from) = self.pose(now_ns).flight {
+            self.flight = Some(SaiyajinFlight::Return {
+                start_ns: now_ns,
+                from,
+            });
+        }
+    }
+
+    fn flight_view(
+        &self,
+        flight: &SaiyajinFlight,
+        pose: ObserverPose,
+        now_ns: u64,
+    ) -> Option<CameraView> {
+        match *flight {
+            SaiyajinFlight::Orbit { start_ns, from } => {
+                let elapsed = now_ns.saturating_sub(start_ns);
+                if elapsed == 0 {
+                    return Some(from);
+                }
+                let t = (elapsed as f32 / SAIYAJIN_ORBIT_NS as f32).min(1.0);
+                let sweep = ease(t);
+                let reveal = ease((t / 0.22).min(1.0));
+                let crest = (std::f32::consts::PI * t).sin().powi(2);
+                let float_room =
+                    ease((elapsed.saturating_sub(SAIYAJIN_ORBIT_NS) as f32 / 1.8e9).min(1.0));
+                let orbit_target_y = self.framing.target.y + 0.07;
+                let orbit_zoom = pose.zoom * 0.82;
+                let hover_zoom = orbit_zoom.min(fitted_zoom(
+                    self.extent,
+                    self.reference_pixels_per_unit,
+                    SAIYAJIN_HOVER_HALF_SPAN,
+                ));
+                let front = CameraView {
+                    yaw: std::f32::consts::TAU,
+                    pitch: -6.0_f32.to_radians(),
+                    target: Vec3::Y
+                        * (orbit_target_y
+                            + (SAIYAJIN_HOVER_TARGET_Y - orbit_target_y) * float_room),
+                    zoom: orbit_zoom + (hover_zoom - orbit_zoom) * float_room,
+                    distance: pose.distance * 1.12,
+                    departure_scale: 1.0,
+                };
+                let mut view = from.blend(front, reveal);
+                view.yaw = from.yaw + (front.yaw - from.yaw) * sweep;
+                view.pitch += crest
+                    * (30.0_f32.to_radians()
+                        + 9.0_f32.to_radians() * (std::f32::consts::TAU * t).sin());
+                view.zoom *= 1.0 + 0.17 * crest * (std::f32::consts::TAU * t).sin();
+                view.target.y += 0.11 * crest;
+                Some(view)
+            }
+            SaiyajinFlight::Return { start_ns, from } => {
+                let elapsed = now_ns.saturating_sub(start_ns);
+                if elapsed >= SAIYAJIN_CAMERA_RETURN_NS {
+                    return None;
+                }
+                let mut goal = self.view(pose);
+                goal.yaw = from.yaw + wrapped_yaw(goal.yaw - from.yaw);
+                Some(from.blend(
+                    goal,
+                    ease(elapsed as f32 / SAIYAJIN_CAMERA_RETURN_NS as f32),
+                ))
+            }
         }
     }
 
@@ -349,26 +480,34 @@ impl Autobs {
         }
     }
 
-    fn matrices(&self, pose: ObserverPose, extent: (u32, u32)) -> (Mat4, Mat4, Vec3, Vec3) {
+    fn view(&self, pose: ObserverPose) -> CameraView {
         let (yaw, pitch) = if self.framing.front_on {
             (0.0, 0.0)
         } else {
             (BASE_YAW + pose.yaw_offset, CAMERA_PITCH)
         };
         let amount = pose.portrait_amount;
-        let back = view_back_at(
-            yaw * (1.0 - amount),
-            pitch + (PORTRAIT_PITCH - pitch) * amount,
-        );
-        let target = self.framing.target.lerp(pose.portrait_target, amount);
-        let eye = target + back * pose.rendered_distance();
-        let view = look_at_mat4(eye, target, Vec3::Y);
+        CameraView {
+            yaw: yaw * (1.0 - amount),
+            pitch: pitch + (PORTRAIT_PITCH - pitch) * amount,
+            target: self.framing.target.lerp(pose.portrait_target, amount),
+            zoom: pose.framed_zoom(),
+            distance: pose.rendered_distance(),
+            departure_scale: pose.departure_scale(),
+        }
+    }
+
+    fn matrices(&self, pose: ObserverPose, extent: (u32, u32)) -> (Mat4, Mat4, Vec3, Vec3) {
+        let camera = pose.flight.unwrap_or_else(|| self.view(pose));
+        let back = view_back_at(camera.yaw, camera.pitch);
+        let eye = camera.target + back * camera.distance;
+        let view = look_at_mat4(eye, camera.target, Vec3::Y);
         // Keep the sampled pixel scale even when the backing extent changes.
-        let diameter_pixels_per_unit = 2.0 * self.reference_pixels_per_unit * pose.framed_zoom();
-        let half_width = extent.0.max(1) as f32 / diameter_pixels_per_unit * pose.departure_scale();
+        let diameter_pixels_per_unit = 2.0 * self.reference_pixels_per_unit * camera.zoom;
+        let half_width = extent.0.max(1) as f32 / diameter_pixels_per_unit * camera.departure_scale;
         let half_height = extent.1.max(1) as f32 / diameter_pixels_per_unit;
         // Grow the frame above its current bottom edge and keep it centered horizontally.
-        let top = half_height * (2.0 * pose.departure_scale() - 1.0);
+        let top = half_height * (2.0 * camera.departure_scale - 1.0);
         let projection = orthographic(-half_width, half_width, -half_height, top, NEAR, FAR);
         (view, projection, eye, -back)
     }
@@ -420,6 +559,7 @@ fn fitted_pose(
         portrait_amount: 0.0,
         portrait_target: Vec3::ZERO,
         departure: 0.0,
+        flight: None,
     }
 }
 
@@ -496,6 +636,47 @@ mod tests {
             observer.matrices(observer.pose(reversing + PORTRAIT_GLIDE_NS + 1), REFERENCE),
             default
         );
+    }
+
+    #[test]
+    fn saiyajin_orbit_sweeps_behind_then_holds_front_and_returns() {
+        let mut observer = observer();
+        let start = 50_000_000;
+        let original = observer.matrices(observer.pose(start), REFERENCE);
+        observer.start_saiyajin(start);
+        let opening = observer.matrices(observer.pose(start), REFERENCE);
+        assert!(opening.0.abs_diff_eq(original.0, 1e-5));
+        assert_eq!(opening.1, original.1);
+
+        let middle = observer.pose(start + SAIYAJIN_ORBIT_NS / 2);
+        let (_, _, _, behind) = observer.matrices(middle, REFERENCE);
+        assert!(behind.z < -0.8 && behind.y < -0.3);
+
+        let end = start + SAIYAJIN_ORBIT_NS;
+        let (_, _, _, front) = observer.matrices(observer.pose(end), REFERENCE);
+        assert!(front.x.abs() < 1e-6 && front.z > 0.99);
+        let hold = end + 3_000_000_000;
+        let before_return = observer.matrices(observer.pose(hold), REFERENCE);
+        assert_eq!(before_return.3, front);
+        let projection = before_return.1 * before_return.0;
+        for point in [Vec3::ZERO, Vec3::new(0.56, 2.20, 0.12)] {
+            assert!(
+                projection
+                    .project_point3(point)
+                    .truncate()
+                    .abs()
+                    .max_element()
+                    < 1.0
+            );
+        }
+
+        observer.stop_saiyajin(hold);
+        assert_eq!(
+            observer.matrices(observer.pose(hold), REFERENCE),
+            before_return
+        );
+        let after = observer.pose(hold + SAIYAJIN_CAMERA_RETURN_NS);
+        assert_eq!(observer.matrices(after, REFERENCE), original);
     }
 
     #[test]

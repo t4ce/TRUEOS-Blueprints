@@ -3,7 +3,7 @@ use glam::{Vec2, Vec3};
 use super::{
     COLLAR_ROW, COLLAR_TRIM_START, Fit, HALF_WIDTH_METERS, LowerFit, LowerStyle, OPENING_ROW,
     OPENING_ROWS_PER_METER, OPENING_TRIM_END, OPENING_WIDTH_METERS, Surface, TopStyle, bottom,
-    chart, leg_phase, shirt_hem_height, shoe, stitch_along, trim,
+    chart, chest_emblem, leg_phase, shirt_hem_height, shoe, stitch_along, trim,
 };
 
 pub(crate) const ATLAS_WIDTH: usize = 512;
@@ -12,6 +12,13 @@ const OPENING_TEXEL_METERS: f32 = 0.0011;
 const COLLAR_TEXEL_METERS: f32 = 0.0007;
 const SHOE_TEXEL_METERS: f32 = 0.0016;
 const MAX_FOOTPRINT_METERS: f32 = 0.004;
+const BASE_MATERIALS: u16 = (1 << Surface::Skin as usize)
+    | (1 << Surface::Fabric as usize)
+    | (1 << Surface::Sock as usize)
+    | (1 << Surface::Shirt as usize)
+    | (1 << Surface::EmblemWhite as usize)
+    | (1 << Surface::EmblemInk as usize)
+    | (1 << Surface::Shoe as usize);
 
 type IndexBytes = [[u8; 4]; 3];
 
@@ -34,6 +41,22 @@ struct Texel {
     material: [f32; Surface::ALL.len()],
     tilt: Vec2,
     tint: Vec3,
+    materials: u16,
+}
+
+impl Texel {
+    fn new(weights: Vec3, material: [f32; Surface::ALL.len()], tilt: Vec2, tint: Vec3) -> Self {
+        let materials = material.iter().enumerate().fold(0, |mask, (surface, weight)| {
+            mask | (u16::from(*weight != 0.0) << surface)
+        });
+        Self {
+            weights,
+            material,
+            tilt,
+            tint,
+            materials,
+        }
+    }
 }
 
 impl Finish {
@@ -136,12 +159,7 @@ impl Finish {
                         } else {
                             Vec3::ONE
                         };
-                        Texel {
-                            weights,
-                            material: sample.weights,
-                            tilt,
-                            tint,
-                        }
+                        Texel::new(weights, sample.weights, tilt, tint)
                     })
                     .collect();
                 Patch {
@@ -260,6 +278,8 @@ impl Finish {
                         } else if surface == Surface::Fabric as usize
                             || surface == Surface::Sock as usize
                             || surface == Surface::Shirt as usize
+                            || surface == Surface::EmblemWhite as usize
+                            || surface == Surface::EmblemInk as usize
                         {
                             rgb += pixel_rgb(ramp, flat) * weight;
                         } else {
@@ -267,6 +287,98 @@ impl Finish {
                             let a = pixel_rgb(ramp, column);
                             let b = pixel_rgb(ramp, (column + 1).min(last_column));
                             rgb += a.lerp(b, bumped.fract()) * weight;
+                        }
+                    }
+                    pixel[..3].copy_from_slice(&rgb.to_array().map(|value| value.round() as u8));
+                    pixel[3] = 255;
+                }
+            }
+        }
+    }
+
+    /// Keep the body and garment ramps live and paint ribbon pigments flat.
+    /// The stitch coverage and skin tint come from the existing chart data.
+    pub(crate) fn write_flat(
+        &self,
+        atlas: &mut [u8],
+        width: usize,
+        ramps: &[Vec<u8>; Surface::ALL.len()],
+        flat_colors: &[[u8; 3]; Surface::ALL.len()],
+        trim_opacity: f32,
+        light_column: impl Fn(usize) -> f32,
+    ) {
+        let ramps = ramps.each_ref().map(|ramp| ramp.as_chunks::<4>().0);
+        let skin = Surface::Skin as usize;
+        let last_column = ramps[skin].len() - 1;
+        let pigments = flat_colors.map(|[r, g, b]| [r, g, b, 255]);
+        // Build the small fade ramps once so a partial opacity uses the same
+        // live skin shade as the underlying body for each light column.
+        let fades = (trim_opacity < 1.0).then(|| {
+            Surface::ALL.map(|surface| {
+                let surface = surface as usize;
+                (BASE_MATERIALS & (1 << surface) == 0).then(|| {
+                    ramps[skin]
+                        .iter()
+                        .map(|base| {
+                            let rgb = std::array::from_fn::<_, 3, _>(|channel| {
+                                let base = f32::from(base[channel]);
+                                let pigment = f32::from(pigments[surface][channel]);
+                                (base + (pigment - base) * trim_opacity).round() as u8
+                            });
+                            [rgb[0], rgb[1], rgb[2], 255]
+                        })
+                        .collect::<Vec<_>>()
+                })
+            })
+        });
+        let live_materials = if fades.is_some() { u16::MAX } else { BASE_MATERIALS };
+        let live_ramps = Surface::ALL.map(|surface| {
+            let surface = surface as usize;
+            if BASE_MATERIALS & (1 << surface) != 0 {
+                Some(ramps[surface])
+            } else {
+                fades.as_ref().and_then(|fades| fades[surface].as_deref())
+            }
+        });
+        let rgba = |surface: usize, column: usize| {
+            live_ramps[surface].map_or(&pigments[surface], |ramp| &ramp[column])
+        };
+
+        for patch in &self.patches {
+            let columns = Vec3::from_array(patch.sources.map(&light_column));
+            let [left, top] = patch.chart.origin;
+            let chart_width = patch.chart.size[0];
+            for (row, texels) in patch.texels.chunks_exact(chart_width).enumerate() {
+                let start = ((top + row) * width + left) * 4;
+                let pixels = &mut atlas[start..start + chart_width * 4];
+                for (texel, pixel) in texels.iter().zip(pixels.chunks_exact_mut(4)) {
+                    let mut materials = texel.materials;
+                    let column = if materials & live_materials != 0 {
+                        (columns.dot(texel.weights) as usize).min(last_column)
+                    } else {
+                        0
+                    };
+                    if materials.is_power_of_two() {
+                        let surface = materials.trailing_zeros() as usize;
+                        if texel.material[surface] == 1.0
+                            && (surface != skin || texel.tint == Vec3::ONE)
+                        {
+                            pixel.copy_from_slice(rgba(surface, column));
+                            continue;
+                        }
+                    }
+
+                    let mut rgb = Vec3::ZERO;
+                    while materials != 0 {
+                        let surface = materials.trailing_zeros() as usize;
+                        materials &= materials - 1;
+                        let [r, g, b, _] = rgba(surface, column).map(f32::from);
+                        let color = Vec3::new(r, g, b);
+                        let weight = texel.material[surface];
+                        if surface == skin {
+                            rgb += color * (texel.tint * weight);
+                        } else {
+                            rgb += color * weight;
                         }
                     }
                     pixel[..3].copy_from_slice(&rgb.to_array().map(|value| value.round() as u8));
@@ -313,6 +425,9 @@ fn trim_overlap(min: f32, max: f32, start: usize, end: usize) -> bool {
 }
 
 fn texel_size([a, b, c]: [Vec3; 3], style: TopStyle, lower: Option<LowerStyle>) -> Option<f32> {
+    if style.chest_emblem && chest_emblem::overlaps([a, b, c]) {
+        return Some(COLLAR_TEXEL_METERS);
+    }
     let probes = [
         a,
         b,
@@ -455,11 +570,19 @@ fn outfit_sample(
 
 fn shirt_sample(point: Vec3, steps: [Vec3; 2], style: TopStyle) -> (trim::Sample, Vec2) {
     let row = Fit::at(point).shirt_row(style);
-    if near_trim(row, row) {
+    let (mut sample, tilt) = if near_trim(row, row) {
         trim_at(point, steps, style)
     } else {
         (trim::sample(row, 0.0, 0.0, 0.0), Vec2::ZERO)
+    };
+    let fabric = sample.weights[Surface::Fabric as usize];
+    if style.chest_emblem && fabric > 0.0 {
+        let [white, ink] = chest_emblem::coverage(point, steps).map(|weight| weight * fabric);
+        sample.weights[Surface::Fabric as usize] -= white + ink;
+        sample.weights[Surface::EmblemWhite as usize] = white;
+        sample.weights[Surface::EmblemInk as usize] = ink;
     }
+    (sample, tilt)
 }
 
 fn lower_sample(point: Vec3, steps: [Vec3; 2], lower: LowerStyle) -> (trim::Sample, Vec2) {
@@ -637,19 +760,86 @@ fn trim_at(point: Vec3, steps: [Vec3; 2], style: TopStyle) -> (trim::Sample, Vec
 
 #[cfg(test)]
 mod tests {
-    use super::super::{BottomStyle, Pastel, shirt_hem_height};
+    use super::super::{BottomStyle, ClothingColor, shirt_hem_height};
     use super::*;
+
+    #[test]
+    fn flat_ribbon_preserves_live_base_light_and_fades_from_it() {
+        let texel = |surfaces: &[(Surface, f32)], tint| {
+            let mut material = [0.0; Surface::ALL.len()];
+            for &(surface, weight) in surfaces {
+                material[surface as usize] = weight;
+            }
+            Texel::new(Vec3::new(0.5, 0.5, 0.0), material, Vec2::X, tint)
+        };
+        let finish = Finish {
+            rows: 1,
+            patches: vec![Patch {
+                chart: chart::Chart {
+                    id: 0,
+                    uv: [Vec2::ZERO; 3],
+                    origin: [0, 0],
+                    size: [5, 1],
+                    texel_meters: 1.0,
+                },
+                sources: [0, 1, 2],
+                per_texel: [Vec3::ZERO; 2],
+                original_indices: [[0; 4]; 3],
+                texels: vec![
+                    texel(&[(Surface::Fabric, 1.0)], Vec3::ONE),
+                    texel(&[(Surface::Skin, 1.0)], Vec3::splat(0.5)),
+                    texel(&[(Surface::Shoe, 1.0)], Vec3::ONE),
+                    texel(&[(Surface::Band, 1.0)], Vec3::ONE),
+                    texel(&[(Surface::Skin, 0.5), (Surface::Band, 0.5)], Vec3::ONE),
+                ],
+            }],
+        };
+        let mut ramps = Surface::ALL.map(|_| vec![40, 60, 80, 255, 80, 100, 120, 255]);
+        ramps[Surface::Fabric as usize] = vec![20, 40, 60, 255, 60, 80, 100, 255];
+        ramps[Surface::Shoe as usize] = vec![10, 20, 30, 255, 30, 40, 50, 255];
+        let mut pigments = [[0; 3]; Surface::ALL.len()];
+        pigments[Surface::Band as usize] = [200, 150, 100];
+        let render = |corner, opacity| {
+            let mut atlas = [0; 5 * 4];
+            finish.write_flat(&mut atlas, 5, &ramps, &pigments, opacity, |index| {
+                if index == 1 { corner } else { 0.0 }
+            });
+            *atlas.as_chunks::<4>().0.first_chunk::<5>().unwrap()
+        };
+        assert_eq!(
+            render(0.0, 1.0),
+            [
+                [20, 40, 60, 255],
+                [20, 30, 40, 255],
+                [10, 20, 30, 255],
+                [200, 150, 100, 255],
+                [120, 105, 90, 255],
+            ],
+        );
+        assert_eq!(
+            render(2.0, 1.0),
+            [
+                [60, 80, 100, 255],
+                [40, 50, 60, 255],
+                [30, 40, 50, 255],
+                [200, 150, 100, 255],
+                [140, 125, 110, 255],
+            ],
+        );
+        assert_eq!(render(2.0, 0.5)[3..], [[140, 125, 110, 255], [110, 113, 115, 255]]);
+        assert_eq!(render(2.0, 0.0)[3..], [[80, 100, 120, 255]; 2]);
+    }
 
     #[test]
     fn flats_cover_the_toes_and_sole_with_relief_at_the_opening() {
         let flats = TopStyle {
-            shoe_color: Some(Pastel::Rose),
+            shoe_color: Some(ClothingColor::Rose),
             ..TopStyle::default()
         };
         let covered_socks = TopStyle {
             bottoms: Some(BottomStyle::default()),
             socks: Some(0.0),
-            sock_color: Some(Pastel::Mint),
+            sock_color: Some(ClothingColor::Mint),
             ..flats
         };
         let steps = [Vec3::X * 0.001, Vec3::Y * 0.001];
@@ -692,8 +882,8 @@ mod tests {
         };
         let separated = TopStyle {
             bottoms: Some(bottoms),
-            color: Some(Pastel::Mint),
-            sock_color: Some(Pastel::Mint),
+            color: Some(ClothingColor::Mint),
+            sock_color: Some(ClothingColor::Mint),
             hem: 0.1,
             socks: Some(0.3),
             ..TopStyle::default()
@@ -923,7 +1113,7 @@ mod tests {
             .flat_map(|index| index.to_le_bytes())
             .collect();
         let style = TopStyle {
-            color: Some(super::super::Pastel::Lavender),
+            color: Some(super::super::ClothingColor::Lavender),
             left_sleeve: 1.0,
             hem: 1.0,
             ..TopStyle::default()
@@ -966,5 +1156,33 @@ mod tests {
         assert_ne!(atlas, flipped);
         finish.restore_indices(&mut remapped);
         assert_eq!(remapped, original);
+
+        let saiyajin = TopStyle {
+            color: Some(ClothingColor::SaiyajinOrange),
+            right_sleeve: 1.0,
+            hem: 0.2,
+            socks: Some(0.15),
+            sock_color: Some(ClothingColor::SaiyajinNavy),
+            pants_color: Some(ClothingColor::SaiyajinOrange),
+            bottoms: Some(BottomStyle {
+                left_leg: 1.0,
+                right_leg: 1.0,
+                waist: 0.5,
+            }),
+            chest_emblem: true,
+            ..style
+        };
+        let badge = Finish::build(saiyajin, &fits, 0, 0..triangles.len(), triangles, |_| {
+            |_| Vec3::ONE
+        })
+        .unwrap();
+        for surface in [Surface::EmblemWhite, Surface::EmblemInk] {
+            assert!(badge.patches.iter().any(|patch| {
+                patch
+                    .texels
+                    .iter()
+                    .any(|texel| texel.material[surface as usize] == 1.0)
+            }));
+        }
     }
 }

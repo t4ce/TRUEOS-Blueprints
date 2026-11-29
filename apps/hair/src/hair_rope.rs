@@ -131,6 +131,7 @@ pub(crate) struct GuidePose {
     rotation: Quat,
     offset: Vec3,
     body_rotation: Quat,
+    headband_release: f32,
 }
 
 impl GuidePose {
@@ -141,6 +142,7 @@ impl GuidePose {
             rotation: avatar_to_world.conjugate(),
             offset: head_from_bind.transform_point3(HEAD_CENTER) - HEAD_CENTER,
             body_rotation: avatar_to_world,
+            headband_release: 0.0,
         }
     }
 
@@ -150,11 +152,18 @@ impl GuidePose {
         self
     }
 
+    #[allow(dead_code)] // Used by the live avatar through the library.
+    pub(crate) fn with_headband_release(mut self, release: f32) -> Self {
+        self.headband_release = release.clamp(0.0, 1.0);
+        self
+    }
+
     fn preview(rotation: Quat) -> Self {
         Self {
             rotation,
             offset: Vec3::ZERO,
             body_rotation: rotation.conjugate(),
+            headband_release: 0.0,
         }
     }
 
@@ -163,6 +172,8 @@ impl GuidePose {
             rotation: self.rotation.slerp(next.rotation, blend),
             offset: self.offset.lerp(next.offset, blend),
             body_rotation: self.body_rotation.slerp(next.body_rotation, blend),
+            headband_release: self.headband_release
+                + blend * (next.headband_release - self.headband_release),
         }
     }
 
@@ -555,13 +566,14 @@ impl RopeGuides {
         &mut self,
         pose: GuidePose,
         body_moving: bool,
+        wind: Vec3,
         elapsed_seconds: f64,
         mut project: impl FnMut(Vec3) -> Vec3,
     ) {
-        self.update_idle_wiggle(pose, Vec3::ZERO, body_moving, 1.0 / f32::from(PHYSICS_HZ));
+        self.update_idle_wiggle(pose, wind, body_moving, 1.0 / f32::from(PHYSICS_HZ));
         self.advance_frame(
             pose,
-            Vec3::ZERO,
+            wind,
             GUIDE_SPREAD_PERCENT,
             PREVIEW_PHYSICS_FRAMES,
             wiggle_damping(elapsed_seconds),
@@ -699,7 +711,9 @@ impl RopeGuides {
                 .pose
                 .interpolate(next_pose, step as f32 / SUBSTEPS as f32);
             let spawn_direction = pose.direction_to_world(Vec3::NEG_Y);
-            let fixation = HeadbandFixation::new(fixation_percent_for(spawn_direction) / 100.0);
+            let fixation = HeadbandFixation::new(
+                fixation_percent_for(spawn_direction) * (1.0 - pose.headband_release) / 100.0,
+            );
             let rear = pose.body_rotation * Vec3::Z;
             let turn_wind = self.turn_wind * (rear + TURN_WIND_LIFT * Vec3::Y);
             let turn_flow = (self.turn_wind > 1.0e-4).then(|| TurnFlow {

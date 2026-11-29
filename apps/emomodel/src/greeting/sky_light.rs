@@ -12,6 +12,8 @@ pub(super) const MAX_KELVIN: u16 = 9000;
 pub(super) const DEFAULT_KELVIN: u16 = 6500;
 const KELVIN_STEP: u16 = 400;
 pub(super) const SATIN_ROUGHNESS: f32 = 0.60;
+// Pale fringe stripe in AvatarSample_B-body-base-color-4096.png at (2291, 994).
+pub(super) const HAIR_BAND_SRGB: [u8; 3] = [216, 202, 233];
 const HAIR_AMBIENT: f32 = 0.80;
 const HAIR_SHEEN_GAIN: f32 = 1.8;
 const HAIR_SKY_RESPONSE: f32 = 0.15;
@@ -180,12 +182,15 @@ impl SkyLight {
         })
     }
 
-    pub(super) fn satin_highlight_colors(&self, colors: [[u8; 3]; 2]) -> [[u8; 3]; 2] {
+    pub(super) fn satin_highlight_colors(
+        &self,
+        colors: [[u8; 3]; 2],
+        band: [u8; 3],
+    ) -> [[u8; 3]; 2] {
         if self.sheen_strength == 0.0 {
             return colors;
         }
-        // Pale fringe stripe in AvatarSample_B-body-base-color-4096.png at (2291, 994).
-        let sample = linear_rgb([216, 202, 233]);
+        let sample = linear_rgb(band);
         let highlight = self.key_light(sample, sample, HAIR_AMBIENT);
         let amount = (self.sheen_strength * 1.8).min(1.0);
         colors.map(|color| encode_rgb(linear_rgb(color).lerp(highlight, amount)))
@@ -337,7 +342,10 @@ mod tests {
     fn highlight_band_reaches_the_authored_fringe_swatch() {
         let colors = [[42, 32, 61], [92, 78, 111]];
         let light = SkyLight::new(Vec3::Z, Levels::default());
-        assert_eq!(light.satin_highlight_colors(colors), [[216, 202, 233]; 2]);
+        assert_eq!(
+            light.satin_highlight_colors(colors, HAIR_BAND_SRGB),
+            [HAIR_BAND_SRGB; 2]
+        );
         let unlit = SkyLight::new(
             Vec3::Z,
             Levels {
@@ -345,7 +353,7 @@ mod tests {
                 ..Levels::default()
             },
         );
-        assert_eq!(unlit.satin_highlight_colors(colors), colors);
+        assert_eq!(unlit.satin_highlight_colors(colors, HAIR_BAND_SRGB), colors);
     }
 
     #[test]

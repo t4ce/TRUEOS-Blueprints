@@ -1,5 +1,5 @@
 use anyhow::{Context, Result};
-use glam::{EulerRot, Mat3, Quat, Vec2, Vec3};
+use glam::{EulerRot, Quat, Vec2, Vec3};
 use lico_graph::Graph;
 
 #[path = "dance_graph.rs"]
@@ -10,7 +10,10 @@ use dance_graph::Choreography;
 #[cfg(target_os = "trueos")]
 use super::pupil::Stage;
 use super::reel::PlacedPose;
-use crate::{animation::Animation, mesh::BODY_MATERIAL};
+use crate::{
+    animation::{Animation, mirrored_arm_rotations},
+    mesh::BODY_MATERIAL,
+};
 
 const SOLE_CLEARANCE: f32 = 0.004;
 const STEPS_PER_PHRASE: usize = 3;
@@ -162,22 +165,8 @@ impl Arm {
                 8.0,
             ),
         };
-        let mirror = |[x, y, z]: [f32; 3]| Vec3::new(sign * x, y, z).normalize();
-        let upper = mirror(elbow);
-        let fore = mirror(forearm);
-        let y = sign * upper.cross(fore).normalize();
-        let orient = |direction: Vec3| {
-            let x = sign * direction;
-            Quat::from_mat3(&Mat3::from_cols(x, y, x.cross(y))).normalize()
-        };
-        let upper = orient(upper);
         ArmShape {
-            rotations: [
-                upper,
-                upper.conjugate() * orient(fore),
-                Quat::from_rotation_y(radians(sign * wrist[0]))
-                    * Quat::from_rotation_z(radians(sign * wrist[1])),
-            ],
+            rotations: mirrored_arm_rotations(sign, [elbow, forearm], wrist),
             curl,
         }
     }

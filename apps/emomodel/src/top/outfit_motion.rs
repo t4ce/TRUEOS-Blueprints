@@ -11,13 +11,7 @@ pub(crate) struct OutfitMotion {
 }
 
 impl OutfitMotion {
-    pub(crate) fn new(mut from: OutfitAppearance, target: TopStyle, now_ns: u64) -> Self {
-        if target.bottoms.is_none() && from.style.bottoms.take().is_some() {
-            from.style.pants_color = None;
-            // Without pants, the shirt and socks use the shared fabric ramp.
-            from.colors[Surface::Fabric as usize] = from.colors[Surface::Shirt as usize];
-            from.colors[Surface::Band as usize] = from.colors[Surface::ShirtBand as usize];
-        }
+    pub(crate) fn new(from: OutfitAppearance, target: TopStyle, now_ns: u64) -> Self {
         Self {
             from,
             target: OutfitAppearance::from_style(target),
@@ -35,16 +29,44 @@ impl OutfitMotion {
             return self.target;
         }
 
+        let has_clothing = |style: TopStyle| style.color.is_some() || style.bottoms.is_some();
+        let shrink = || {
+            let progress = smooth(elapsed as f32 / SHRINK_NS as f32);
+            interpolate_fit(self.from.style, minimal(self.from.style), progress)
+        };
+        if !has_clothing(self.target.style) {
+            if !has_clothing(self.from.style) {
+                return self.target;
+            }
+            let fade =
+                smooth(elapsed.saturating_sub(SHRINK_NS) as f32 / (FINISH_NS - SHRINK_NS) as f32);
+            return OutfitAppearance {
+                style: shrink(),
+                nail_color: blend_color(self.from.nail_color, self.target.nail_color, fade),
+                opacity: self.from.opacity * (1.0 - fade),
+                ..self.from
+            };
+        }
+
         let mut middle = OutfitAppearance {
-            style: minimal(self.target.style),
+            style: minimal(TopStyle {
+                chest_emblem: self.target.style.chest_emblem
+                    || (self.from.style.chest_emblem && self.target.style.color.is_some()),
+                ..self.target.style
+            }),
             ..self.from
         };
-        let intro = (self.from.style.color.is_none() && self.from.style.bottoms.is_none())
-            || self.from.opacity == 0.0;
+        let skin = self.from.colors[Surface::Skin as usize];
+        let intro = !has_clothing(self.from.style) || self.from.opacity == 0.0;
         let grow_start = if intro {
             middle.colors = self.target.colors;
-            let skin = self.from.colors[Surface::Skin as usize];
-            for fabric in [Surface::Fabric, Surface::Sock, Surface::Shirt] {
+            for fabric in [
+                Surface::Fabric,
+                Surface::Sock,
+                Surface::Shirt,
+                Surface::EmblemWhite,
+                Surface::EmblemInk,
+            ] {
                 middle.colors[fabric as usize] = skin;
             }
             if elapsed < FADE_NS {
@@ -55,51 +77,55 @@ impl OutfitMotion {
             FADE_NS
         } else {
             if elapsed < SHRINK_NS {
-                let progress = smooth(elapsed as f32 / SHRINK_NS as f32);
                 return OutfitAppearance {
-                    style: interpolate_fit(self.from.style, minimal(self.from.style), progress),
+                    style: shrink(),
                     ..self.from
                 };
             }
-            let skin = self.from.colors[Surface::Skin as usize];
-            let had_fabric = if self.target.style.bottoms.is_some() {
-                self.from.style.bottoms.is_some()
-            } else {
-                self.from.style.color.is_some()
-            };
+            let had_top = self.from.style.color.is_some();
+            let had_pants = self.from.style.bottoms.is_some();
+            let wants_pants = self.target.style.bottoms.is_some();
+            if had_pants && !wants_pants {
+                middle.colors[Surface::Fabric as usize] = self.from.colors[Surface::Shirt as usize];
+                middle.colors[Surface::Band as usize] =
+                    self.from.colors[Surface::ShirtBand as usize];
+            }
             for (was_present, fabric, band) in [
-                (had_fabric, Surface::Fabric, Surface::Band),
+                (
+                    if wants_pants { had_pants } else { had_top },
+                    Surface::Fabric,
+                    Surface::Band,
+                ),
                 (
                     self.from.style.socks.is_some(),
                     Surface::Sock,
                     Surface::SockBand,
                 ),
-                (
-                    self.from.style.color.is_some(),
-                    Surface::Shirt,
-                    Surface::ShirtBand,
-                ),
+                (had_top, Surface::Shirt, Surface::ShirtBand),
             ] {
                 if !was_present {
                     middle.colors[fabric as usize] = skin;
                     middle.colors[band as usize] = self.target.colors[band as usize];
                 }
             }
+            if !had_top {
+                middle.colors[Surface::EmblemWhite as usize] = skin;
+                middle.colors[Surface::EmblemInk as usize] = skin;
+            }
             SHRINK_NS
         };
 
         let progress = smooth((elapsed - grow_start) as f32 / (FINISH_NS - grow_start) as f32);
-        let blend_color = |start: [u8; 3], end: [u8; 3]| {
-            std::array::from_fn(|channel| {
-                mix(f32::from(start[channel]), f32::from(end[channel]), progress).round() as u8
-            })
-        };
         OutfitAppearance {
             style: interpolate_fit(middle.style, self.target.style, progress),
             colors: std::array::from_fn(|surface| {
-                blend_color(middle.colors[surface], self.target.colors[surface])
+                blend_color(
+                    middle.colors[surface],
+                    self.target.colors[surface],
+                    progress,
+                )
             }),
-            nail_color: blend_color(middle.nail_color, self.target.nail_color),
+            nail_color: blend_color(middle.nail_color, self.target.nail_color, progress),
             opacity: mix(middle.opacity, self.target.opacity, progress),
         }
     }
@@ -131,16 +157,22 @@ fn interpolate_fit(from: TopStyle, to: TopStyle, progress: f32) -> TopStyle {
     }
 }
 
+fn blend_color(start: [u8; 3], end: [u8; 3], progress: f32) -> [u8; 3] {
+    std::array::from_fn(|channel| {
+        mix(f32::from(start[channel]), f32::from(end[channel]), progress).round() as u8
+    })
+}
+
 fn mix(from: f32, to: f32, progress: f32) -> f32 {
     from + (to - from) * progress
 }
 
 #[cfg(test)]
 mod tests {
-    use super::super::Pastel;
+    use super::super::ClothingColor;
     use super::*;
 
-    fn outfit(color: Pastel) -> TopStyle {
+    fn outfit(color: ClothingColor) -> TopStyle {
         TopStyle {
             color: Some(color),
             sock_color: Some(color),
@@ -150,6 +182,7 @@ mod tests {
             right_sleeve: 0.8,
             hem: 0.6,
             socks: Some(0.8),
+            chest_emblem: false,
             bottoms: Some(BottomStyle {
                 left_leg: 0.6,
                 right_leg: 0.6,
@@ -161,7 +194,7 @@ mod tests {
     #[test]
     fn first_outfit_fades_in_at_minimal_fit_then_grows_in_color() {
         let skin = OutfitAppearance::from_style(TopStyle::default());
-        let target = OutfitAppearance::from_style(outfit(Pastel::Lavender));
+        let target = OutfitAppearance::from_style(outfit(ClothingColor::Lavender));
         let motion = OutfitMotion::new(skin, target.style, 20);
 
         let start = motion.sample(20);
@@ -197,10 +230,10 @@ mod tests {
     #[test]
     fn reroll_retargets_from_current_fit_opacity_and_palette_before_growing() {
         let skin = OutfitAppearance::from_style(TopStyle::default());
-        let rose = OutfitMotion::new(skin, outfit(Pastel::Rose), 0);
+        let rose = OutfitMotion::new(skin, outfit(ClothingColor::Rose), 0);
         let sample_time = FADE_NS / 2;
         let current = rose.sample(sample_time);
-        let target = OutfitAppearance::from_style(outfit(Pastel::Mint));
+        let target = OutfitAppearance::from_style(outfit(ClothingColor::Mint));
         let motion = OutfitMotion::new(current, target.style, sample_time);
 
         let start = motion.sample(sample_time);
@@ -233,39 +266,28 @@ mod tests {
         assert_eq!(shrinking.nail_color, moving.nail_color);
         assert_eq!(
             motion.sample(moving_time + FINISH_NS).nail_color,
-            Pastel::Mint.rgb()
+            ClothingColor::Mint.rgb()
         );
     }
 
     #[test]
-    fn rolling_a_shirt_and_socks_drops_pants_and_keeps_the_shirt_color_through_shrink() {
-        let old_style = outfit(Pastel::Rose);
-        let target = TopStyle {
-            bottoms: None,
-            pants_color: None,
-            ..outfit(Pastel::Mint)
+    fn returning_from_saiyajin_shrinks_and_fades_to_the_original_appearance() {
+        let style = TopStyle {
+            chest_emblem: true,
+            ..outfit(ClothingColor::SaiyajinOrange)
         };
-        for bottoms in [old_style.bottoms, None] {
-            let old_style = TopStyle {
-                bottoms,
-                ..old_style
-            };
-            let motion = OutfitMotion::new(OutfitAppearance::from_style(old_style), target, 0);
+        let current = OutfitAppearance::from_style(style);
+        let original = TopStyle::default();
+        let motion = OutfitMotion::new(current, original, 0);
 
-            for elapsed in [0, SHRINK_NS - 1, SHRINK_NS, FINISH_NS / 2, FINISH_NS] {
-                assert!(motion.sample(elapsed).style.bottoms.is_none());
-            }
-            let before = motion.sample(SHRINK_NS - 1);
-            let after = motion.sample(SHRINK_NS);
-            let expected = TopStyle {
-                bottoms: None,
-                ..old_style
-            };
-            for surface in [Surface::Fabric, Surface::Band] {
-                assert_eq!(before.colors[surface as usize], expected.albedo(surface));
-                assert_eq!(after.colors[surface as usize], expected.albedo(surface));
-            }
-            assert!(motion.sample(FINISH_NS).style == target);
-        }
+        assert!(motion.sample(0) == current);
+        let shrunk = motion.sample(SHRINK_NS);
+        assert!(shrunk.style == minimal(style));
+        assert_eq!(shrunk.opacity, 1.0);
+        let fading = motion.sample((SHRINK_NS + FINISH_NS) / 2);
+        assert!(fading.style.chest_emblem);
+        assert_eq!(fading.opacity, 0.5);
+        assert_ne!(fading.nail_color, current.nail_color);
+        assert!(motion.sample(FINISH_NS) == OutfitAppearance::from_style(original));
     }
 }

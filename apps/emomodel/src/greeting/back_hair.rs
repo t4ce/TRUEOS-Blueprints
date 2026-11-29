@@ -6,8 +6,10 @@ use procedural_hair::{
 use crate::hair_body::BodyBack;
 
 use super::{
+    SECOND_NS,
+    floor_material::HAIR_SRGB,
     skin_study::Lighting,
-    sky_light::{SATIN_ROUGHNESS, encode_rgb, linear_rgb},
+    sky_light::{HAIR_BAND_SRGB, SATIN_ROUGHNESS, encode_rgb, linear_rgb},
 };
 
 pub(super) const LINE_COLORS: [[u8; 3]; 2] = [ROOT_SRGB, ACCENT_HAIR_SRGB];
@@ -31,12 +33,81 @@ const BAND_FADE: f32 = 0.05;
 const BAND_PLATEAU: f32 = BAND_HALF_WIDTH - BAND_FADE;
 pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
+const SAIYAJIN_COLORS: [[u8; 3]; 2] = [[221, 169, 34], [255, 227, 71]];
+const SAIYAJIN_HIGHLIGHT: [u8; 3] = [255, 245, 146];
+const SAIYAJIN_UPDRAFT_CAP: f32 = 93.75;
+// Live back hair samples the wind at 10 Hz. A 4 Hz pulse stays below Nyquist.
+const SAIYAJIN_PULSE_NS: u64 = SECOND_NS / 4;
+const SAIYAJIN_HEADING_NS: u64 = SECOND_NS / 2;
+
+pub(super) struct SaiyajinWind {
+    pub(super) started_ns: u64,
+    direction: Vec3,
+    heading_interval: u64,
+}
+
+impl SaiyajinWind {
+    pub(super) fn new(started_ns: u64) -> Self {
+        Self {
+            started_ns,
+            direction: roll_wind_direction(),
+            heading_interval: 0,
+        }
+    }
+
+    pub(super) fn sample(&mut self, now_ns: u64) -> Vec3 {
+        let elapsed = now_ns.saturating_sub(self.started_ns);
+        let interval = elapsed / SAIYAJIN_HEADING_NS;
+        if interval != self.heading_interval {
+            self.direction = roll_wind_direction();
+            self.heading_interval = interval;
+        }
+        let phase = (elapsed % SAIYAJIN_PULSE_NS) as f32 / SAIYAJIN_PULSE_NS as f32;
+        let strength = 0.75 + 0.25 * (std::f32::consts::TAU * phase).cos();
+        self.direction * (SAIYAJIN_UPDRAFT_CAP * strength)
+    }
+}
+
+fn roll_wind_direction() -> Vec3 {
+    let roll = f32::from(trueos::rng::u16()) / f32::from(u16::MAX);
+    let (sideways, up) = (30.0 * roll - 15.0).to_radians().sin_cos();
+    Vec3::new(-sideways, up, 0.0)
+}
+
+pub(super) fn saiyajin_colors(power: f32) -> [[u8; 3]; 2] {
+    std::array::from_fn(|tone| blend_rgb(LINE_COLORS[tone], SAIYAJIN_COLORS[tone], power))
+}
+
+pub(super) fn saiyajin_highlight(power: f32) -> [u8; 3] {
+    blend_rgb(HAIR_BAND_SRGB, SAIYAJIN_HIGHLIGHT, power)
+}
+
+pub(super) fn saiyajin_short_ramp(power: f32) -> [[u8; 4]; SATIN_WIDTH] {
+    let [dark, bright] = SAIYAJIN_COLORS.map(|color| blend_rgb(HAIR_SRGB, color, power));
+    std::array::from_fn(|column| {
+        let light = column as f32 / (SATIN_WIDTH - 1) as f32;
+        let [r, g, b] = blend_rgb(dark, bright, light);
+        [r, g, b, 255]
+    })
+}
+
+fn blend_rgb(from: [u8; 3], to: [u8; 3], mix: f32) -> [u8; 3] {
+    let from = Vec3::from_array(from.map(f32::from));
+    let to = Vec3::from_array(to.map(f32::from));
+    from.lerp(to, mix)
+        .to_array()
+        .map(|value| value.round() as u8)
+}
 
 pub(super) fn satin_ramp() -> [[u8; 4]; SATIN_WIDTH] {
-    let root = linear_rgb(ROOT_SRGB);
+    satin_ramp_for(ROOT_SRGB)
+}
+
+pub(super) fn satin_ramp_for(root_srgb: [u8; 3]) -> [[u8; 4]; SATIN_WIDTH] {
+    let root = linear_rgb(root_srgb);
     std::array::from_fn(|column| {
         let [r, g, b] = if column == SATIN_ROOT_COLUMN {
-            ROOT_SRGB
+            root_srgb
         } else {
             let projection = column as f32 / SATIN_ROOT_COLUMN as f32;
             let diffuse = root * (0.84 + 0.16 * projection.min(1.0));

@@ -17,12 +17,12 @@ BAND_SIZE = (215, 268)
 CLIP_CROP = (0, 1632, 312, 1940)
 CLIP_ORIGIN = (BAND_SIZE[0], 0)
 ATLAS_SIZE = (BAND_SIZE[0] + (CLIP_CROP[2] - CLIP_CROP[0]) // 2, BAND_SIZE[1])
-# The band and the 47 faces of the Blender accessory split share the Hair image.
+REPLACED_STAR_TEXELS = ((217, 45, 270, 108), (160, 25, 213, 88))
+# The band and the remaining clips share the Blender Hair image.
 # Each half-resolution patch records its source crop and packed atlas origin.
 PATCHES = (
     (range(154, 322), (754, 1514), (0, 0)),
-    (range(337, 345), (0, 1672), (158, 0)),
-    (range(1, 34), CLIP_CROP[:2], CLIP_ORIGIN),
+    (range(18, 34), CLIP_CROP[:2], CLIP_ORIGIN),
     (range(130, 154), CLIP_CROP[:2], CLIP_ORIGIN),
 )
 
@@ -132,7 +132,7 @@ def build(positions, source_uv, triangles, mask):
         for i in vertices
     }
     selected = [triangle for triangle in triangles if all(i in packed for i in triangle)]
-    if len(selected) != 260 or set(packed) != {i for triangle in selected for i in triangle}:
+    if len(selected) != 241 or set(packed) != {i for triangle in selected for i in triangle}:
         raise ValueError("unexpected hair accessory topology")
     if any(
         any(i in packed for i in triangle) and not all(i in packed for i in triangle)
@@ -219,9 +219,10 @@ def main():
             atlas = pack_clips(atlas, source)
     if atlas.size != ATLAS_SIZE:
         raise ValueError("accessory atlas is missing the clip crop")
+    for rect in REPLACED_STAR_TEXELS:
+        atlas.paste((0, 0, 0, 0), rect)
     vertices, indices = build(positions, uv, triangles, atlas.getchannel("A"))
-    if args.source_hair:
-        atlas.save(atlas_path, optimize=True)
+    atlas.save(atlas_path, optimize=True)
     payload = bytearray(struct.pack("<II", len(vertices), len(indices)))
     for vertex in vertices:
         payload.extend(struct.pack("<IIIffff", *vertex))

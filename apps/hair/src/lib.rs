@@ -129,9 +129,34 @@ impl BackHair {
         elapsed_seconds: f64,
         project: impl FnMut(Vec3) -> Vec3,
     ) -> f32 {
-        let pose = GuidePose::from_head(head_from_bind).with_body_rotation(body_rotation);
+        self.step_live_with_wind(
+            head_from_bind,
+            body_rotation,
+            body_moving,
+            Vec3::ZERO,
+            0.0,
+            elapsed_seconds,
+            project,
+        )
+    }
+
+    /// Advance live hair with external world-space wind acceleration.
+    /// A headband release of 1 gives the same zero fixation as an inverted head.
+    pub fn step_live_with_wind(
+        &mut self,
+        head_from_bind: Mat4,
+        body_rotation: glam::Quat,
+        body_moving: bool,
+        wind: Vec3,
+        headband_release: f32,
+        elapsed_seconds: f64,
+        project: impl FnMut(Vec3) -> Vec3,
+    ) -> f32 {
+        let pose = GuidePose::from_head(head_from_bind)
+            .with_body_rotation(body_rotation)
+            .with_headband_release(headband_release);
         self.guides
-            .advance_live(pose, body_moving, elapsed_seconds, project);
+            .advance_live(pose, body_moving, wind, elapsed_seconds, project);
         self.guides.follower_sway()
     }
 

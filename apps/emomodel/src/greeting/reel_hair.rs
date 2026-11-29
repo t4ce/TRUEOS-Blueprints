@@ -31,6 +31,8 @@ impl Solver {
         head: Mat4,
         body_yaw: Quat,
         loop_blend: f32,
+        wind: Vec3,
+        headband_release: f32,
         reset: Option<Reset>,
         seconds: f64,
         mut body: BodyBack,
@@ -45,11 +47,15 @@ impl Solver {
         }
         let body_moving = self.body_moved(positions);
         body.update(positions, &self.indices, body_yaw);
-        let sway = self
-            .hair
-            .step_live_with_body(head, body_yaw, body_moving, seconds, |point| {
-                body.project(point, back_hair::BODY_CLEARANCE)
-            });
+        let sway = self.hair.step_live_with_wind(
+            head,
+            body_yaw,
+            body_moving,
+            wind,
+            headband_release,
+            seconds,
+            |point| body.project(point, back_hair::BODY_CLEARANCE),
+        );
         let mut curves = Vec::with_capacity(self.hair.guide_count());
         self.hair
             .append_loop_pose(&self.opening_drape, loop_blend, &mut curves);
@@ -170,6 +176,8 @@ impl LiveHair {
         head: Mat4,
         body_yaw: Quat,
         loop_blend: f32,
+        wind: Vec3,
+        headband_release: f32,
         drape: &mut Vec<HairCurve>,
     ) -> Result<()> {
         self.head_y = head.transform_point3(Vec3::new(0.0, 1.42, -0.015)).y;
@@ -203,10 +211,17 @@ impl LiveHair {
             let body = std::mem::take(&mut self.spare_body);
             let seconds = now_ns as f64 / SECOND_NS as f64;
             match worker::spawn_with_preference(CorePreference::PreferPerformance, move || {
-                let mut sample = solver
-                    .lock()
-                    .expect("live hair solver lock")
-                    .sample(&snapshot, head, body_yaw, loop_blend, reset, seconds, body)?;
+                let mut sample = solver.lock().expect("live hair solver lock").sample(
+                    &snapshot,
+                    head,
+                    body_yaw,
+                    loop_blend,
+                    wind,
+                    headband_release,
+                    reset,
+                    seconds,
+                    body,
+                )?;
                 sample.placement = worker::placement();
                 Ok(sample)
             }) {
@@ -223,6 +238,8 @@ impl LiveHair {
                         head,
                         body_yaw,
                         loop_blend,
+                        wind,
+                        headband_release,
                         reset,
                         seconds,
                         std::mem::take(&mut self.spare_body),

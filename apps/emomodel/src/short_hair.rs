@@ -11,8 +11,6 @@ const GROUPS: &[u8] = include_bytes!("../assets/AvatarSample_B-hair-flex.bin");
 const CURL_COUNT: u8 = 8;
 const RIBBON_END: u8 = 12;
 const LAST_GROUP: u8 = 27;
-// The accessory cutout uses these same skinned source vertices for the star.
-const PENDANT: Range<usize> = 337..345;
 const MAX_FRAME_SECONDS: f32 = 0.25;
 
 struct FlexVertex {
@@ -55,9 +53,7 @@ impl ShortHair {
             .context("short hair has no triangle indices")?
             .into_u32();
         ensure!(
-            bind.len() == range.len()
-                && PENDANT.end <= bind.len()
-                && indices.len() == GROUPS.len() * 3,
+            bind.len() == range.len() && indices.len() == GROUPS.len() * 3,
             "flex groups do not match the native hair mesh"
         );
         let mut group_at = vec![None; bind.len()];
@@ -72,10 +68,6 @@ impl ShortHair {
             );
             *slot = Some(group);
         }
-        ensure!(
-            group_at[PENDANT].iter().all(|group| *group == Some(0)),
-            "pendant vertices overlap flex groups"
-        );
         let static_positions: HashSet<_> = bind
             .iter()
             .zip(&group_at)
@@ -166,10 +158,6 @@ impl ShortHair {
                     .to_array();
             }
         }
-        let pendant = head.transform_vector3(self.motion.pendant_offset());
-        for vertex in &mut self.positions[PENDANT] {
-            *vertex = (Vec3::from_array(*vertex) + pendant).to_array();
-        }
     }
 
     pub(super) fn position_at(&self, index: usize, skinned: &[[f32; 3]]) -> [f32; 3] {
@@ -199,7 +187,7 @@ mod tests {
     use crate::{HUMANOID_GLB, animation::Animation, mesh::PREVIEW_MATERIALS};
 
     #[test]
-    fn native_pose_flexes_every_group_and_moves_the_pendant_as_a_unit() {
+    fn native_pose_flexes_every_group() {
         let rig = Animation::procedural(HUMANOID_GLB, &PREVIEW_MATERIALS).unwrap();
         let start = rig.bind_positions(0).len() + rig.bind_positions(1).len();
         let range = start..start + rig.bind_positions(2).len();
@@ -231,15 +219,6 @@ mod tests {
                 assert!(Vec3::from_array(hair.normal_at(index, &normals)).is_normalized());
             }
             assert!(moved && anchored, "flex group {}", group + 1);
-        }
-        let first = start + PENDANT.start;
-        let pendant_offset =
-            Vec3::from_array(hair.position_at(first, &posed)) - Vec3::from_array(posed[first]);
-        assert!(pendant_offset.length() > 0.0001);
-        for index in PENDANT.map(|index| start + index) {
-            let position = Vec3::from_array(hair.position_at(index, &posed));
-            assert!(position.abs_diff_eq(Vec3::from_array(posed[index]) + pendant_offset, 1e-6));
-            assert_eq!(hair.normal_at(index, &normals), normals[index]);
         }
         assert_eq!(hair.position_at(start - 1, &posed), posed[start - 1]);
 

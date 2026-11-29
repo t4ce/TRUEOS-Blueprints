@@ -59,27 +59,11 @@ struct PieceLayout {
     target: [usize; 2],
 }
 
-const STAR: [usize; 2] = [217, 45];
-const STAR_SIZE: [usize; 2] = [53, 63];
 const PINS: [usize; 2] = [329, 21];
 const PIN_SIZE: [usize; 2] = [39, 121];
-// The two stars and three pin assemblies reuse texels. The spare tiles give
-// each piece its own lighting without changing the atlas extent or draw count.
-const PIECES: [PieceLayout; 6] = [
-    PieceLayout {
-        vertices: 1..10,
-        finish: METAL,
-        source: STAR,
-        size: STAR_SIZE,
-        target: STAR,
-    },
-    PieceLayout {
-        vertices: 10..18,
-        finish: METAL,
-        source: STAR,
-        size: STAR_SIZE,
-        target: [215, 155],
-    },
+// The three pin assemblies reuse texels. The spare tiles give each piece
+// its own lighting in the same atlas.
+const PIECES: [PieceLayout; 3] = [
     PieceLayout {
         vertices: 18..34,
         finish: PLASTIC,
@@ -100,13 +84,6 @@ const PIECES: [PieceLayout; 6] = [
         source: PINS,
         size: PIN_SIZE,
         target: [312, 145],
-    },
-    PieceLayout {
-        vertices: 337..345,
-        finish: METAL,
-        source: [160, 25],
-        size: [53, 63],
-        target: [160, 25],
     },
 ];
 const CLASP_VERTICES: [usize; 5] = [249, 251, 258, 263, 270];
@@ -400,7 +377,7 @@ mod tests {
         let after: Vec<_> = band.vertices(avatar.skin().positions).collect();
 
         assert_eq!(before.len(), band.len());
-        assert!(band.indices().len() > 260 * 3);
+        assert!(band.indices().len() > crate::mesh::HAIR_ACCESSORY_TRIANGLES * 3);
         assert!(before.iter().any(|&(_, [u, _])| u * WIDTH as f32 > 215.0));
         assert!(
             before

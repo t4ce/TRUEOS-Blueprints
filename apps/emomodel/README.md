@@ -88,16 +88,35 @@ uses a pink plastic finish with 0.55 roughness in the existing atlas draw.
 The same draw includes a polished gold wire heart made from the authored
 Blender curve and rigidly mounted to the posed waistband.
 
-Press `Space` in `skin`, `butterfly`, or `reel` to roll a pastel shirt and
-matching socks. The roll picks a sleeve length, hem height, and sock length.
-The first roll fades in the smallest outfit using skin-tone fabric and the
-rolled ribbon colors, then grows and colors the fabric over the rest of the
-1.75-second transition. Later rolls shrink the shirt and socks before growing
-into the next fit and palette. Pressing Space also clears any selected pants.
+Press `Space` in `skin`, `butterfly`, or `reel` to roll a matching pastel shirt
+and socks with black pants. One in four rolls uses a darker shade of the same
+pastel for the pants. The roll picks one sleeve length, one pant leg length,
+and a separate waist height. The first roll fades in the smallest outfit using
+skin-tone fabric and the rolled ribbon colors, then grows and colors the
+fabric over the rest of the 1.75-second transition. Later rolls shrink the
+current outfit before growing into the next fit and palette.
 
-From the original appearance, right-click and choose **Black bottoms and
-socks** to try the pants. Use `[` and `]` for the left leg, `{` and `}` for
-the right leg, and `-` and `=` to lower or raise the waist.
+Press number-row `5` in the avatar window for **Saiyajin** mode. The observer
+sweeps around the avatar for seven seconds, rising behind her before settling
+front-on. Two seconds into the flight, the Space transition rolls an orange
+outfit with navy trim and a small lightning badge. At 4.5 seconds, the opaque
+display backdrop starts fading from its current color to sky blue. The blue
+stays after the flight until the display color is changed again. After the
+orbit and outfit change finish, an updraft lifts the hair as it turns two
+shades of yellow and the headband fixation eases to zero. The avatar rises
+into a V stance, curls both fists, then lowers her arms while hovering.
+The updraft pulses at 4 Hz from half strength to its 93.75 m/s² cap. Its
+direction snaps to a new random angle within 15° of vertical every half-second.
+As the avatar powers up, a yellow-white aura fades in behind her. The jagged
+edges and rising streaks play at 6 fps from 16 embedded 128 × 192 R8 masks.
+Press `5` again to return to the previous playback and outfit.
+
+The sock roll adds a 20% margin on each side of the partial-overlap range.
+The cuffs slide together as they meet. The waistband fades as the pants
+extend under the shirt hem. Separated pant cuffs and the waistband use
+half-width off-white ribbons with dark edges and staggered gray stitches.
+Use `[` and `]` for the left leg, `{` and `}` for the right leg, and `-` and
+`=` to lower or raise the waist.
 
 Press `B` to add low ballet flats and cycle their pastel color. The same
 toe cap, heel wrap, and open instep follow the foot mesh in every color.
@@ -113,11 +132,11 @@ dark edges and two staggered rows of gray stitch dashes. The neckline trim is
 half as wide as the sleeve and hem trim. A shallow procedural bump makes the
 ribbons catch the light as the avatar moves.
 
-Use **Trim light** in Shell3, or press `r` in that terminal, to freeze the
-garment trim lighting. It defaults to On. Off reuses the last lit trim texture
-and refreshes it when the outfit fit or colors change. The trim still follows
-the body and uses the same atlas upload. Switch between Off and On after the
-outfit settles to compare the CPU frame time and presented FPS.
+Use **Trim light** in Shell3, or press `r` in that terminal, to switch between
+lit relief and flat ribbon colors. It defaults to On. Off keeps the stitching
+and outlines in flat colors while the skin and fabric in the same texture
+patches continue to follow the current light. Switch between Off and On after
+the outfit settles to compare CPU frame time and presented FPS.
 
 The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
@@ -194,8 +213,11 @@ generated 64 × 64 lookup that refreshes with the camera and sky levels. Two
 Startup decodes them to RGBA8 and samples them at the original skin UVs in
 bind space. Playback skins the adjusted vertex normals through the existing
 diffuse pass. The hair strands and mouth geometry sample solid palette colors.
-The headband, star clips, and crossed pins sample the packed accessory atlas.
-Their cutouts follow the skinned hair vertices during animation.
+The headband and crossed pins sample the packed accessory atlas. Their cutouts
+follow the skinned hair vertices during animation. The three star clips use
+the authored [wire curves](assets/hair-star-curves.bin) with the same metal
+shading as the skirt heart and a silver base color. The two front clips follow
+the short lock beneath them. Star3 follows the outer ribbon at its attachment.
 
 The animated previews use the irises from [the Lily sprite atlas](assets/lily-eyes.png)
 with AvatarSample_B's sclera and eye decorations. The crossed and uncrossed
@@ -250,8 +272,9 @@ The 225 bending-rod guides start at the authored anchor surface, follow the
 animated head, and settle under gravity against the posed body. Crossed strips
 carry the atlas-derived purple palette and taper into one- and two-pixel tip
 strokes with staggered lengths and an extra high offshoot. The scalp and bangs
-use their original geometry with a matching root color. The original hair
-colors are still in the body atlas.
+use their original geometry with a matching root color. The authored ring on
+the front of the head shares the scalp's satin palette on the original face
+triangles. The original hair colors are still in the body atlas.
 
 Skin, Reel, and Butterfly render all guides live. Greeting and Base Color bake
 the motion at 45 Hz and draw a distributed sample of 29 guides to bound retained

@@ -20,7 +20,7 @@ use trueos::{
 use crate::{
     EyeStyle,
     animation::{ARM_RECOVERY_SECONDS, Animation, SAMPLE_HZ as HZ},
-    autobs::{Autobs, BASE_YAW, Bounds, Framing, ObserverPose},
+    autobs::{Autobs, BASE_YAW, Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
     greeting_motion::{MotionPhase, MotionSample, Timeline},
     hair_body::BodyBack,
     idle_wind::{IDLE_FRAMES, WIND_FRAMES, breeze},
@@ -51,12 +51,14 @@ mod fire_light;
 mod floor;
 mod floor_material;
 mod foot_contact;
+mod hair_stars;
 mod hairband;
 mod hand_contact;
 mod heart_arm;
 mod idle;
 mod lico_graph;
 mod live_butterfly;
+mod metal_wire;
 mod normal_detail;
 mod pelvis_detail;
 mod pupil;
@@ -64,6 +66,8 @@ mod reel;
 mod reel_draw;
 mod reel_hair;
 mod reel_preview;
+mod saiyajin_aura;
+mod saiyajin_pose;
 mod skin_study;
 mod skirt_heart;
 mod sky_controls;
@@ -93,6 +97,8 @@ const SKIN_NORMAL_MAPS: [&[u8]; LIT_MATERIALS] = [
 const QUAD_VERTEX_COUNT: u32 = 4;
 const HAIRBAND_COLUMN: usize = eye_sprite::SIZE + 1;
 const BACK_HAIR_SKIN_COLUMN: usize = back_hair::PALETTE_WIDTH + 1;
+const STAR_METAL_COLUMN: usize = (floor_material::WHITE_NAIL_SLOT + 1) * 4;
+const STAR_METAL_ROW: usize = 1;
 const _: () = assert!(HAIRBAND_COLUMN + hairband::WIDTH <= 512);
 const _: () = assert!(BACK_HAIR_SKIN_COLUMN + back_hair::SATIN_WIDTH <= eye_sprite::SIZE);
 const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::HEIGHT);
@@ -102,7 +108,10 @@ const UI4_SURFACE_GONE: i32 = -3;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
+const TOP_ROW_5: u16 = 0x22;
 const SPACE: u16 = 0x2c;
+const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
+const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
 
 const SHADER_BYTES: &[u8] = include_bytes!("../shaders/retained-unlit.bundle");
 #[used]
@@ -507,6 +516,10 @@ impl AvatarRenderer {
         let eye = eye_detail::EyeDetail::load(glb).await?;
         let iris = eye_sprite::EyeSprite::load(eyes).await?;
         let hairband = hairband::Hairband::load(glb, mesh).await?;
+        let hair_stars = hair_stars::HairStars::new(
+            sequence.nod.bind_positions(2),
+            mesh.material_vertices[2].start,
+        )?;
         let greeting_duration = sequence.greeting.as_ref().map(Animation::duration);
         let nod_duration = sequence.nod.duration();
         let timeline = Timeline::new(greeting_duration, nod_duration);
@@ -605,6 +618,11 @@ impl AvatarRenderer {
             palette.set(column, hair_row, color);
         }
         let sky = SkyLight::new(back, Levels::default());
+        let metal_key = sky.key_direction();
+        let metal_half = (metal_key + back).normalize_or_zero();
+        for (column, [r, g, b, _]) in metal_wire::ramp(hair_stars::SILVER).into_iter().enumerate() {
+            palette.set(STAR_METAL_COLUMN + column, STAR_METAL_ROW, [r, g, b]);
+        }
         let satin_lighting = skin_study::Lighting::with_key(sky.key_direction(), back);
         if satin_start < nail_start {
             for (column, [r, g, b, _]) in back_hair::satin_ramp().into_iter().enumerate() {
@@ -661,7 +679,8 @@ impl AvatarRenderer {
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT;
         let hairband_base = detail_base + u32::try_from(eye.len())?;
-        let first_strand_vertex = hairband_base + u32::try_from(hairband.len())?;
+        let star_base = hairband_base + u32::try_from(hairband.len())?;
+        let first_strand_vertex = star_base + u32::try_from(hair_stars.vertex_count())?;
         // Keep the planar iris and authored details visible on both sides of
         // the retained camera arc. Depth still resolves the face and lids.
         let eye_details = eye
@@ -681,6 +700,7 @@ impl AvatarRenderer {
             .chain(eye_details)
             .chain(hairband_triangles)
             .flat_map(|[a, b, c]| [a, b, c, a, c, b])
+            .chain(hair_stars.indices().iter().map(|index| star_base + index))
             .collect();
         let [hair_vertex_count, hair_index_count] = RetainedHair::capacity(strand_count);
         let mut retained_hair = RetainedHair {
@@ -711,7 +731,7 @@ impl AvatarRenderer {
         } else {
             let mut sections: [Vec<Range<usize>>; DRAW_GROUPS] = Default::default();
             for triangle in 0..mesh.skin_triangle_count {
-                let ranges = &mut sections[usize::from(mesh.uses_authored_body_material(triangle))];
+                let ranges = &mut sections[usize::from(mesh.uses_authored_skin_material(triangle))];
                 if let Some(range) = ranges.last_mut().filter(|range| range.end == triangle) {
                     range.end += 1;
                 } else {
@@ -825,6 +845,19 @@ impl AvatarRenderer {
                 }
                 for (position, uv) in hairband.vertices(sample.positions) {
                     append_vertex(position, Vec3::NEG_Z.to_array(), hairband_uv(uv));
+                }
+                for (position, normal) in
+                    hair_stars.vertices(|index| Vec3::from_array(sample.positions[index]))?
+                {
+                    let column = metal_wire::column(normal, metal_key, metal_half, back);
+                    append_vertex(
+                        position.to_array(),
+                        normal.to_array(),
+                        [
+                            (STAR_METAL_COLUMN as f32 + column) / palette_width,
+                            (STAR_METAL_ROW as f32 + 0.5) / palette_height,
+                        ],
+                    );
                 }
                 // Reverse playback shares the body pose. The hair was simulated in
                 // playback order, so the same head pose can have different strands.
@@ -1185,6 +1218,39 @@ impl ObserverSample {
     }
 }
 
+enum DisplayBackdrop {
+    Butterfly(Backdrop),
+    Saiyajin {
+        from: [u8; 3],
+        start_ns: u64,
+        end_ns: u64,
+    },
+}
+
+impl DisplayBackdrop {
+    fn sample(&self, now_ns: u64) -> ([u8; 3], bool) {
+        match self {
+            Self::Butterfly(backdrop) => backdrop.sample_entry_at(now_ns),
+            Self::Saiyajin {
+                from,
+                start_ns,
+                end_ns,
+            } => {
+                if now_ns >= *end_ns {
+                    return (SAIYAJIN_BLUE, true);
+                }
+                let t = now_ns.saturating_sub(*start_ns) as f32 / (*end_ns - *start_ns) as f32;
+                let eased = t * t * (3.0 - 2.0 * t);
+                let rgb = std::array::from_fn(|channel| {
+                    let start = f32::from(from[channel]);
+                    (start + (f32::from(SAIYAJIN_BLUE[channel]) - start) * eased).round() as u8
+                });
+                (rgb, false)
+            }
+        }
+    }
+}
+
 async fn play(
     frame: &mut Frame,
     device: Device,
@@ -1205,7 +1271,8 @@ async fn play(
     let mut last_camera_pose = observer.pose(clock::monotonic_nanos());
     let mut resize_trace = None;
     let mut previous_phase = None;
-    let mut display_backdrop = None::<(Backdrop, [u8; 3])>;
+    let mut display_backdrop = None::<(DisplayBackdrop, [u8; 3])>;
+    let mut saiyajin_blue_cue = None;
     let mut levels = Levels::default();
     let mut hair_enabled = true;
     let mut presented_levels = None;
@@ -1242,6 +1309,8 @@ async fn play(
     let mut previous_top = None;
     let mut portrait_requested = None;
     let mut butterfly_requested = false;
+    let mut saiyajin_requested = false;
+    let mut outfit_before_saiyajin = None;
     if msaa2_available {
         report(format_args!("avatar 2x MSAA available, press M to toggle"));
     } else if msaa4_available {
@@ -1327,9 +1396,10 @@ async fn play(
                             TOP_ROW_1 => portrait_requested = Some(false),
                             TOP_ROW_2 => portrait_requested = Some(true),
                             TOP_ROW_3 => butterfly_requested = true,
+                            TOP_ROW_5 => saiyajin_requested = !saiyajin_requested,
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
-                                    tops.roll_outfit(
+                                    tops.roll_full_outfit(
                                         preview.outfit_appearance(),
                                         clock::monotonic_nanos(),
                                     );
@@ -1403,8 +1473,74 @@ async fn play(
             continue;
         }
         let extent = (frame.width(), frame.height());
+        let samples = if vgpu::indexed_msaa_extent_supported(extent.0, extent.1) {
+            requested_samples
+        } else {
+            1
+        };
+        if let Some(tops) = &mut tops {
+            if let Playback::Reel(preview) = &mut *playback {
+                let now = clock::monotonic_nanos();
+                if saiyajin_requested && let Some(epoch) = epoch {
+                    let elapsed = now - epoch;
+                    if preview.saiyajin_active() {
+                        preview.stop_saiyajin(now, elapsed);
+                        observer.stop_saiyajin(now);
+                        saiyajin_blue_cue = None;
+                        if let Some(style) = outfit_before_saiyajin.take() {
+                            tops.restore_outfit(preview.outfit_appearance(), style, now);
+                        }
+                        saiyajin_requested = false;
+                    } else if preview.start_saiyajin(now, elapsed) {
+                        observer.start_saiyajin(now);
+                        saiyajin_blue_cue = Some(now + SAIYAJIN_BLUE_CUE_NS);
+                        saiyajin_requested = false;
+                    }
+                }
+                if preview.cue_saiyajin_outfit(now) {
+                    outfit_before_saiyajin = Some(tops.style);
+                    tops.roll_saiyajin_outfit(preview.outfit_appearance(), now);
+                }
+                let (appearance, moving) = tops.appearance(now);
+                preview.set_top(appearance, moving, now)?;
+                preview.advance_saiyajin(now, moving);
+            }
+            if samples != previous_samples || Some(tops.style) != previous_top {
+                match frame.set_title(&tops.title(title, samples)) {
+                    Ok(()) => (),
+                    Err(Error::NotFound) => return Ok(()),
+                    Err(error) => return Err(ui_error(error)),
+                }
+                previous_top = Some(tops.style);
+            }
+        }
+        if let Some(cue) = saiyajin_blue_cue
+            && wait_start >= cue
+        {
+            match frame.display_bottom_color() {
+                Ok(from) => {
+                    display_backdrop = Some((
+                        DisplayBackdrop::Saiyajin {
+                            from,
+                            start_ns: wait_start,
+                            end_ns: cue + (SAIYAJIN_ORBIT_NS - SAIYAJIN_BLUE_CUE_NS),
+                        },
+                        from,
+                    ));
+                    saiyajin_blue_cue = None;
+                }
+                Err(Error::Busy) => (),
+                Err(Error::NotFound) => return Ok(()),
+                Err(error) => {
+                    report(format_args!(
+                        "avatar read display bottom color failed: {error:?}"
+                    ));
+                    saiyajin_blue_cue = None;
+                }
+            }
+        }
         if let Some((backdrop, applied)) = &mut display_backdrop {
-            let (rgb, settled) = backdrop.sample_entry_at(wait_start);
+            let (rgb, settled) = backdrop.sample(wait_start);
             let result = if rgb == *applied {
                 Ok(())
             } else {
@@ -1425,26 +1561,6 @@ async fn play(
                     ));
                     display_backdrop = None;
                 }
-            }
-        }
-        let samples = if vgpu::indexed_msaa_extent_supported(extent.0, extent.1) {
-            requested_samples
-        } else {
-            1
-        };
-        if let Some(tops) = &tops {
-            if samples != previous_samples || Some(tops.style) != previous_top {
-                match frame.set_title(&tops.title(title, samples)) {
-                    Ok(()) => (),
-                    Err(Error::NotFound) => return Ok(()),
-                    Err(error) => return Err(ui_error(error)),
-                }
-                previous_top = Some(tops.style);
-            }
-            if let Playback::Reel(preview) = &mut *playback {
-                let now = clock::monotonic_nanos();
-                let (appearance, moving) = tops.appearance(now);
-                preview.set_top(appearance, moving, now)?;
             }
         }
         if samples != previous_samples {
@@ -1579,7 +1695,10 @@ async fn play(
                 );
                 if first {
                     match frame.display_bottom_color() {
-                        Ok(rgb) => display_backdrop = Some((Backdrop::new(rgb, finished), rgb)),
+                        Ok(rgb) => {
+                            let backdrop = DisplayBackdrop::Butterfly(Backdrop::new(rgb, finished));
+                            display_backdrop = Some((backdrop, rgb));
+                        }
                         Err(Error::NotFound) => return Ok(()),
                         Err(error) => report(format_args!(
                             "avatar read display bottom color failed: {error:?}"

@@ -46,8 +46,12 @@ impl FaceTint {
 
         let mut texels: Vec<Option<Texel>> = (0..FACE_WIDTH * FACE_HEIGHT).map(|_| None).collect();
         let mut distances = vec![f32::INFINITY; texels.len()];
-        for &triangle in &mesh.indices.as_chunks::<3>().0[mesh.material_triangles[0].clone()] {
-            let sources = triangle.map(|index| index as usize);
+        let triangles = mesh.indices.as_chunks::<3>().0;
+        for index in mesh.material_triangles[0].clone() {
+            if mesh.is_back_hair_skin_triangle(index) {
+                continue;
+            }
+            let sources = triangles[index].map(|index| index as usize);
             let [a, b, c] = sources.map(|index| uv[index - vertices.start]);
             let low = a.min(b).min(c);
             let high = a.max(b).max(c);

@@ -31,13 +31,17 @@ mod greeting {
     mod dress;
     mod fire_light;
     mod foot_contact;
+    mod hair_stars;
     mod hairband;
     mod hand_contact;
     mod heart_arm;
     mod live_butterfly;
+    mod metal_wire;
     mod normal_detail;
     mod pupil;
     mod reel;
+    mod saiyajin_aura;
+    mod saiyajin_pose;
     mod skirt_heart;
     pub(super) mod sky_light;
 }
