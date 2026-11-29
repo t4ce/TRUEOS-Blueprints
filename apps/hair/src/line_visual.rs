@@ -18,10 +18,28 @@ pub const ACCENT_HAIR_SRGB: [u8; 3] = [92, 78, 111];
 const TAPER_START: f32 = 0.5;
 const ROOT_TAPER_LINKS: f32 = 4.0;
 const ROOT_TAPER_MAX_PROGRESS: f32 = 0.55;
+const DARK_ROOT_LINKS: usize = 1;
 const TIP_ALPHA_LINKS: usize = 5;
 const PENULTIMATE_TIP_ALPHA: f32 = 0.66;
 const FINAL_TIP_ALPHA: f32 = 0.50;
-const BEND_HIGHLIGHT_FRACTION: f32 = 0.08;
+const HIGHLIGHT_CENTER: f32 = 0.567;
+const HIGHLIGHT_CURVE: f32 = 0.025;
+const SUN_HEIGHT_RANGE: f32 = 0.04;
+const SUN_TILT_RANGE: f32 = 0.065;
+const SUN_ANGLES: [[f32; 2]; 5] = [
+    [0.0, 0.0],
+    [-SUN_HEIGHT_RANGE, 0.0],
+    [0.0, SUN_TILT_RANGE],
+    [SUN_HEIGHT_RANGE, 0.0],
+    [0.0, -SUN_TILT_RANGE],
+];
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SunAngle {
+    Preset(u8),
+    /// Position along the sweep from high and counterclockwise to low and clockwise.
+    Sweep(f32),
+}
 
 /// A strand span and its optional curvature sample. Clamp widths to 1–3 px
 /// after interpolating them along the span.
@@ -35,18 +53,11 @@ pub struct HairLine {
     pub midpoint_width_px: f32,
     pub color: [u8; 3],
     pub opacity: f32,
-    /// Signed ramp values at the start, midpoint, and end. Clamp at the pixel
-    /// so the highlight can start or end partway through a long span.
-    pub bend_light: [f32; 3],
-}
-
-impl HairLine {
-    fn chord_lengths(&self) -> [f32; 2] {
-        self.midpoint.map_or_else(
-            || [0.5 * self.start.distance(self.end); 2],
-            |middle| [self.start.distance(middle), middle.distance(self.end)],
-        )
-    }
+    /// Rest-length offsets from the highlight center at the start, midpoint,
+    /// and end. Interpolate the offset to locate the band within each span.
+    pub highlight_offset: [f32; 3],
+    /// Where the dark root starts fading, in the same coordinates as the band.
+    pub root_fade_start: f32,
 }
 
 #[derive(Default)]
@@ -69,7 +80,7 @@ impl BackHairLines {
             |index, point| curves[index].pose.point_to_world(point.position),
             phase,
             stride,
-            false,
+            None,
         );
     }
 
@@ -80,6 +91,7 @@ impl BackHairLines {
         guide_count: usize,
         points_at: impl Fn(usize) -> &'a [Vec3],
         phase: f32,
+        sun_angle: SunAngle,
     ) -> [usize; 2] {
         self.rebuild_from(
             guide_count,
@@ -95,7 +107,7 @@ impl BackHairLines {
             },
             phase,
             1,
-            true,
+            Some(sun_angle),
         )
     }
 
@@ -106,7 +118,7 @@ impl BackHairLines {
         project: impl Fn(usize, StrandPoint) -> Vec3,
         phase: f32,
         stride: usize,
-        round_shoulders: bool,
+        sun_angle: Option<SunAngle>,
     ) -> [usize; 2] {
         self.strokes.clear();
         if guide_count == 0 {
@@ -124,12 +136,21 @@ impl BackHairLines {
             self.neighbors = Some(GuideNeighbors::new(&self.roots));
         }
         let neighbors = self.neighbors.as_ref().unwrap();
+        let half_width = self
+            .roots
+            .iter()
+            .map(|root| root.x.abs())
+            .fold(0.0_f32, f32::max);
         let stride = stride.max(1);
         let mut counts = [0, 0];
         let mut strand = [StrandPoint::default(); MAX_SEGMENTS + 2];
         for (chunk, first) in (0..guide_count).step_by(stride).enumerate() {
             let index = first + chunk % stride.min(guide_count - first);
             let points = points_at(index);
+            let highlight_center = sun_angle.map(|angle| {
+                let lateral = points[0].x / half_width.max(f32::EPSILON);
+                highlight_center(angle, lateral)
+            });
             let color = if is_accent_guide(index) {
                 ACCENT_HAIR_SRGB
             } else {
@@ -137,6 +158,10 @@ impl BackHairLines {
             };
             let rod_segments = points.len() - 2;
             let rest_scale = rod_rest_units(rod_segments, rod_segments).recip();
+            let root_fade_start = highlight_center.map_or(0.0, |center| {
+                rod_rest_units(DARK_ROOT_LINKS.min(rod_segments), rod_segments) * rest_scale
+                    - center
+            });
             let split_start = rod_rest_units(rod_segments - 2, rod_segments) * rest_scale;
             let taper_scale = (ROOT_TAPER_LINKS * rest_scale)
                 .min(ROOT_TAPER_MAX_PROGRESS)
@@ -149,22 +174,29 @@ impl BackHairLines {
             let mut draw_strand = |points: &[StrandPoint], root| {
                 let first = self.strokes.len();
                 let pieces = for_each_rounded_span(points, root, |from, to, mid, tip_link| {
+                    let midpoint_progress =
+                        mid.map_or((from.progress + to.progress) * 0.5, |p| p.progress);
                     self.strokes.push(HairLine {
                         start: project(index, from),
                         end: project(index, to),
                         midpoint: mid.map(|point| project(index, point)),
                         start_width_px: width(from.progress),
                         end_width_px: width(to.progress),
-                        midpoint_width_px: width(
-                            mid.map_or((from.progress + to.progress) * 0.5, |p| p.progress),
-                        ),
+                        midpoint_width_px: width(midpoint_progress),
                         color,
                         opacity: tip_opacity(tip_link),
-                        bend_light: [0.0; 3],
+                        highlight_offset: highlight_center.map_or([1.0; 3], |center| {
+                            [
+                                from.progress - center,
+                                midpoint_progress - center,
+                                to.progress - center,
+                            ]
+                        }),
+                        root_fade_start,
                     });
                 });
                 pieces
-                    + if round_shoulders {
+                    + if sun_angle.is_some() {
                         round_shoulder_contact(&mut self.strokes, first)
                     } else {
                         0
@@ -213,6 +245,20 @@ impl BackHairLines {
         }
         counts
     }
+}
+
+fn highlight_center(angle: SunAngle, lateral: f32) -> f32 {
+    let [height, tilt] = match angle {
+        SunAngle::Preset(index) => SUN_ANGLES
+            .get(usize::from(index))
+            .copied()
+            .unwrap_or_default(),
+        SunAngle::Sweep(position) => {
+            let position = position.clamp(-1.0, 1.0);
+            [SUN_HEIGHT_RANGE * position, SUN_TILT_RANGE * position]
+        }
+    };
+    HIGHLIGHT_CENTER + height + lateral * (tilt + HIGHLIGHT_CURVE * lateral)
 }
 
 fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
@@ -270,17 +316,20 @@ fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
     let line = strokes[index];
     let (incoming, outgoing) = if inside_span {
         let midpoint = line.midpoint.unwrap();
+        let [start, middle, end] = line.highlight_offset;
         (
             HairLine {
                 end: midpoint,
                 end_width_px: line.midpoint_width_px,
                 midpoint: None,
+                highlight_offset: [start, start.midpoint(middle), middle],
                 ..line
             },
             HairLine {
                 start: midpoint,
                 start_width_px: line.midpoint_width_px,
                 midpoint: None,
+                highlight_offset: [middle, middle.midpoint(end), end],
                 ..line
             },
         )
@@ -296,12 +345,16 @@ fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
     let outgoing_width = outgoing
         .midpoint
         .map_or(outgoing.end_width_px, |_| outgoing.midpoint_width_px);
-    let entry_width = incoming.end_width_px
-        + (incoming_width - incoming.end_width_px)
-            * (entry.distance(joint) / before.distance(joint));
-    let exit_width = outgoing.start_width_px
-        + (outgoing_width - outgoing.start_width_px)
-            * (exit.distance(joint) / after.distance(joint));
+    let enter = entry.distance(joint) / before.distance(joint);
+    let leave = exit.distance(joint) / after.distance(joint);
+    let entry_width = incoming.end_width_px + (incoming_width - incoming.end_width_px) * enter;
+    let exit_width = outgoing.start_width_px + (outgoing_width - outgoing.start_width_px) * leave;
+    let [start, middle_in, joint_in] = incoming.highlight_offset;
+    let [joint_out, middle_out, end] = outgoing.highlight_offset;
+    let offset_before = incoming.midpoint.map_or(start, |_| middle_in);
+    let offset_after = outgoing.midpoint.map_or(end, |_| middle_out);
+    let entry_offset = joint_in + (offset_before - joint_in) * enter;
+    let exit_offset = joint_out + (offset_after - joint_out) * leave;
     let replaced = if inside_span { 1 } else { 2 };
     strokes.splice(
         index..index + replaced,
@@ -309,6 +362,13 @@ fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
             HairLine {
                 end: entry,
                 end_width_px: entry_width,
+                highlight_offset: [
+                    start,
+                    incoming
+                        .midpoint
+                        .map_or(start.midpoint(entry_offset), |_| middle_in),
+                    entry_offset,
+                ],
                 ..incoming
             },
             HairLine {
@@ -316,6 +376,7 @@ fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
                 end: center,
                 midpoint: None,
                 start_width_px: entry_width,
+                highlight_offset: [entry_offset, entry_offset.midpoint(joint_in), joint_in],
                 ..incoming
             },
             HairLine {
@@ -323,52 +384,24 @@ fn round_shoulder_contact(strokes: &mut Vec<HairLine>, first: usize) -> usize {
                 end: exit,
                 midpoint: None,
                 end_width_px: exit_width,
+                highlight_offset: [joint_out, joint_out.midpoint(exit_offset), exit_offset],
                 ..outgoing
             },
             HairLine {
                 start: exit,
                 start_width_px: exit_width,
+                highlight_offset: [
+                    exit_offset,
+                    outgoing
+                        .midpoint
+                        .map_or(exit_offset.midpoint(end), |_| middle_out),
+                    end,
+                ],
                 ..outgoing
             },
         ],
     );
-    paint_bend_highlight(&mut strokes[first..], index + 2 - first);
     2
-}
-
-fn paint_bend_highlight(strokes: &mut [HairLine], center: usize) {
-    let length: f32 = strokes.iter().flat_map(HairLine::chord_lengths).sum();
-    let radius = 0.5 * BEND_HIGHLIGHT_FRACTION * length;
-    let (before, after) = strokes.split_at_mut(center);
-    write_highlight_weights(before.iter_mut().rev(), radius, true);
-    write_highlight_weights(after.iter_mut(), radius, false);
-}
-
-fn write_highlight_weights<'a>(
-    strokes: impl Iterator<Item = &'a mut HairLine>,
-    radius: f32,
-    reverse: bool,
-) {
-    let mut distance = 0.0;
-    for stroke in strokes {
-        if distance >= radius {
-            break;
-        }
-        let mut lengths = stroke.chord_lengths();
-        if reverse {
-            lengths.reverse();
-        }
-        let start = 1.0 - distance / radius;
-        distance += lengths[0];
-        let middle = 1.0 - distance / radius;
-        distance += lengths[1];
-        let end = 1.0 - distance / radius;
-        stroke.bend_light = if reverse {
-            [end, middle, start]
-        } else {
-            [start, middle, end]
-        };
-    }
 }
 
 fn tip_opacity(links_from_tip: usize) -> f32 {
@@ -450,7 +483,8 @@ mod tests {
             midpoint_width_px: 2.0,
             color: ROOT_SRGB,
             opacity,
-            bend_light: [0.0; 3],
+            highlight_offset: [1.0; 3],
+            root_fade_start: 0.0,
         };
         let corner_dot = (joint - before)
             .normalize()
@@ -500,6 +534,7 @@ mod tests {
         // existing render midpoint sideways into the visible shoulder corner.
         let mut strokes = vec![HairLine {
             midpoint: Some(Vec3::new(-0.13679, 1.21425, 0.08467)),
+            highlight_offset: [-0.15, -0.03, 0.05],
             ..line(
                 Vec3::new(-0.10512, 1.25345, 0.07317),
                 Vec3::new(-0.12878, 1.17714, 0.07817),
@@ -508,14 +543,13 @@ mod tests {
         }];
         assert_eq!(round_shoulder_contact(&mut strokes, 0), 2);
         assert_eq!(strokes.len(), 4);
-        let strand_length: f32 = strokes.iter().flat_map(HairLine::chord_lengths).sum();
-        assert_eq!(strokes[0].bend_light, [0.0; 3]);
-        assert_eq!(strokes[1].bend_light[2], 1.0);
-        assert_eq!(strokes[2].bend_light[0], 1.0);
-        assert_eq!(strokes[3].bend_light, [0.0; 3]);
-        let rise = strokes[1].start.distance(strokes[1].end) / (1.0 - strokes[1].bend_light[0]);
-        let fall = strokes[2].start.distance(strokes[2].end) / (1.0 - strokes[2].bend_light[2]);
-        assert!((rise + fall - BEND_HIGHLIGHT_FRACTION * strand_length).abs() < 1e-6);
+        assert_eq!(strokes[0].highlight_offset[0], -0.15);
+        assert_eq!(strokes[1].highlight_offset[2], -0.03);
+        assert_eq!(strokes[3].highlight_offset[2], 0.05);
+        for pair in strokes.windows(2) {
+            assert_eq!(pair[0].highlight_offset[2], pair[1].highlight_offset[0]);
+            assert!(pair[0].highlight_offset[0] < pair[0].highlight_offset[2]);
+        }
     }
 
     #[test]
@@ -542,11 +576,28 @@ mod tests {
         let neighbor = guide.map(|point| point + 0.01 * Vec3::X);
         let curves = [guide, neighbor];
         let mut lines = BackHairLines::default();
-        let counts = lines.rebuild_preview(curves.len(), |index| &curves[index], 0.0);
+        let counts = lines.rebuild_preview(
+            curves.len(),
+            |index| &curves[index],
+            0.0,
+            SunAngle::Preset(0),
+        );
 
         assert!(counts[1] > 0);
         assert_eq!(lines.strokes[0].start, root);
         assert_eq!(lines.strokes[0].end, launch);
+        let original = lines.strokes[0];
+        // This guide has four rest-length units, with one in the dark root.
+        assert!((original.highlight_offset[0] - original.root_fade_start + 0.25).abs() < 1e-6);
+        lines.rebuild_preview(
+            curves.len(),
+            |index| &curves[index],
+            0.0,
+            SunAngle::Sweep(1.0),
+        );
+        let tilted = lines.strokes[0];
+        assert_ne!(tilted.highlight_offset, original.highlight_offset);
+        assert!((tilted.highlight_offset[0] - tilted.root_fade_start + 0.25).abs() < 1e-6);
         for line in lines.strokes {
             for point in [line.start, line.end].into_iter().chain(line.midpoint) {
                 assert!(!torso.contains(point));
@@ -605,11 +656,16 @@ mod tests {
                     |_, p| p.position,
                     0.0,
                     1,
-                    false,
+                    None,
                 );
                 before[0] += crossings(&lines.strokes, false);
                 before[1] += crossings(&lines.strokes, true);
-                lines.rebuild_preview(roots.len(), |index| &curves[index], 0.0);
+                lines.rebuild_preview(
+                    roots.len(),
+                    |index| &curves[index],
+                    0.0,
+                    SunAngle::Preset(0),
+                );
                 after[0] += crossings(&lines.strokes, false);
                 after[1] += crossings(&lines.strokes, true);
             }

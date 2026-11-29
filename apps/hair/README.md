@@ -36,7 +36,10 @@ to exit.
 
 The hair lines use the same sky lighting as EmoModel's skin with a subtle
 material response. Press `4` to step Sheen from 0 to 9. Press `6` to select
-Kelvin and step the temperature by 400 K. Hold `Shift` to step backward.
+Kelvin and step the temperature by 400 K. The interactive demo sweeps the
+highlight band between its highest counterclockwise and lowest clockwise
+settings, taking four seconds in each direction. Press `7` to cycle between
+the sweep and fixed Sun angles. Hold `Shift` to step backward.
 
 On Ubuntu, use `--spin-clip PATH` to play the hips turn from a local GLB or
 VRMA clip once at its authored timing. The preview applies the rotation to
@@ -76,7 +79,9 @@ Rod motion runs at 90% of the original speed.
   one pixel.
 - The hair uses two-tone grouping. Every other guide and its followers use
   `#5C4E6F`, sampled from the visible midtones of the authored side locks,
-  alongside the base `#2A203D`. Same-color guides rank as half as far away
+  alongside the base `#2A203D`. The preview keeps both tones dark through the
+  first guide link, then fades to the assigned tone over 5% of the
+  strand. Same-color guides rank as half as far away
   when selecting neighbors by scalp position. Follower blend weights
   increase by 25% up to a cap below the midpoint between guides.
 - The tip fade spans the last five links. Opacity falls gradually toward the
@@ -89,9 +94,10 @@ Rod motion runs at 90% of the original speed.
 - The line renderer uses up to three extra points to round each guide's
   launch turn at the scalp. Follower roots and tips use subtle midpoint
   rounding. The local preview also rounds the sharpest shoulder contact on
-  each strand with two short pieces when they clear the collision shapes. The
-  pale fringe swatch from the original atlas fades in and out across 8% of the
-  strand around that bend. Sheen controls the peak color.
+  each strand with two short pieces when they clear the collision shapes.
+- The pale fringe swatch from the original atlas forms a gently curved band
+  about 57% down the strands. The band covers 20% of strand length,
+  including a 5% fade on each side. Sheen controls the peak color.
 
 The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter

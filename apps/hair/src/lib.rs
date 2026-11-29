@@ -27,7 +27,7 @@ pub use hair_rope::PHYSICS_HZ;
 use hair_rope::{FRAME_SECONDS, GuidePose, MAX_SEGMENTS, RopeGuides};
 pub use line_visual::{
     ACCENT_HAIR_SRGB, BackHairLines, FOLLOWER_DRIFT_HZ, HairLine, MAX_LINE_PIECES_PER_GUIDE,
-    ROOT_LINE_WIDTH_PX,
+    ROOT_LINE_WIDTH_PX, SunAngle,
 };
 use obstacle::HEAD_CENTER;
 

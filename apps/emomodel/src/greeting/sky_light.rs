@@ -181,7 +181,7 @@ impl SkyLight {
     }
 
     #[cfg(target_os = "linux")]
-    pub(super) fn satin_bend_colors(&self, colors: [[u8; 3]; 2]) -> [[u8; 3]; 2] {
+    pub(super) fn satin_highlight_colors(&self, colors: [[u8; 3]; 2]) -> [[u8; 3]; 2] {
         if self.sheen_strength == 0.0 {
             return colors;
         }
@@ -335,10 +335,10 @@ mod tests {
 
     #[test]
     #[cfg(target_os = "linux")]
-    fn bend_highlight_reaches_the_authored_fringe_swatch() {
+    fn highlight_band_reaches_the_authored_fringe_swatch() {
         let colors = [[42, 32, 61], [92, 78, 111]];
         let light = SkyLight::new(Vec3::Z, Levels::default());
-        assert_eq!(light.satin_bend_colors(colors), [[216, 202, 233]; 2]);
+        assert_eq!(light.satin_highlight_colors(colors), [[216, 202, 233]; 2]);
         let unlit = SkyLight::new(
             Vec3::Z,
             Levels {
@@ -346,7 +346,7 @@ mod tests {
                 ..Levels::default()
             },
         );
-        assert_eq!(unlit.satin_bend_colors(colors), colors);
+        assert_eq!(unlit.satin_highlight_colors(colors), colors);
     }
 
     #[test]

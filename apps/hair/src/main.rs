@@ -81,6 +81,7 @@ pub(crate) struct Controls {
     pub(crate) light_levels: sky_light::Levels,
     #[cfg(target_os = "linux")]
     pub(crate) light_kelvin: u16,
+    pub(crate) sun_angle: hair::SunAngle,
     #[cfg(target_os = "trueos")]
     pub(crate) paused: bool,
     pub(crate) speed_color: bool,
@@ -122,6 +123,7 @@ impl Default for Controls {
             light_levels: sky_light::Levels::default(),
             #[cfg(target_os = "linux")]
             light_kelvin: sky_light::DEFAULT_KELVIN,
+            sun_angle: hair::SunAngle::Preset(0),
             #[cfg(target_os = "trueos")]
             paused: false,
             speed_color: false,
@@ -221,7 +223,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--spin-clip PATH] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis, ramping up to 112.5 degrees per second. Hold A or D to orbit the camera. Left-drag to roll or tilt the avatar. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 4 adjusts sheen, 5 cycles wiggle damping, and 6 adjusts Kelvin. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit.\n\nUse --spin-clip PATH to play the authored hip turn from a local GLB or VRMA once in the rod preview. Space replays the turn."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--spin-clip PATH] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis, ramping up to 112.5 degrees per second. Hold A or D to orbit the camera. Left-drag to roll or tilt the avatar. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 4 adjusts sheen, 5 cycles wiggle damping, 6 adjusts Kelvin, and 7 cycles between the Sun sweep and fixed angles. The highlight sweeps automatically at startup. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit.\n\nUse --spin-clip PATH to play the authored hip turn from a local GLB or VRMA once in the rod preview. Space replays the turn."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");

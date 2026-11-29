@@ -85,6 +85,7 @@ pub(crate) struct HairWidths {
 pub(crate) struct HairColors {
     colors: [[u8; 3]; 2],
     band_offsets: Option<[f32; 3]>,
+    root: Option<([u8; 3], [f32; 3])>,
 }
 
 impl From<[u8; 3]> for HairColors {
@@ -98,6 +99,7 @@ impl From<[[u8; 3]; 2]> for HairColors {
         Self {
             colors,
             band_offsets: None,
+            root: None,
         }
     }
 }
@@ -105,6 +107,17 @@ impl From<[[u8; 3]; 2]> for HairColors {
 impl HairColors {
     const BAND_HALF_WIDTH: f32 = 0.10;
     const BAND_FADE_WIDTH: f32 = 0.05;
+    const ROOT_FADE_WIDTH: f32 = 0.05;
+
+    pub(crate) fn strand(
+        dark: [u8; 3],
+        base: [u8; 3],
+        highlight: [u8; 3],
+        root_offsets: [f32; 3],
+        band_offsets: [f32; 3],
+    ) -> Self {
+        Self::highlight_band(base, highlight, band_offsets).with_root(dark, root_offsets)
+    }
 
     pub(crate) fn highlight_band(base: [u8; 3], highlight: [u8; 3], offsets: [f32; 3]) -> Self {
         if base == highlight {
@@ -123,30 +136,65 @@ impl HairColors {
         Self {
             colors: [base, highlight],
             band_offsets: Some(offsets),
+            root: None,
         }
+    }
+
+    fn with_root(self, dark: [u8; 3], offsets: [f32; 3]) -> Self {
+        let [first, middle, last] = offsets;
+        if first.max(middle).max(last) <= 0.0 {
+            return Self::from(dark);
+        }
+        if first.min(middle).min(last) >= Self::ROOT_FADE_WIDTH || self.flat_color() == Some(dark) {
+            return self;
+        }
+        Self {
+            root: Some((dark, offsets)),
+            ..self
+        }
+    }
+
+    fn flat_color(self) -> Option<[u8; 3]> {
+        let [first, last] = self.colors;
+        (first == last && self.root.is_none()).then_some(first)
+    }
+
+    fn split_offsets([first, middle, last]: [f32; 3]) -> [[f32; 3]; 2] {
+        [
+            [first, first.midpoint(middle), middle],
+            [middle, middle.midpoint(last), last],
+        ]
     }
 
     pub(crate) fn split(self) -> [Self; 2] {
         let [start, end] = self.colors;
-        if let Some([first, middle, last]) = self.band_offsets {
-            return [
-                Self::highlight_band(start, end, [first, first.midpoint(middle), middle]),
-                Self::highlight_band(start, end, [middle, middle.midpoint(last), last]),
-            ];
+        let [first, second] = if let Some(offsets) = self.band_offsets {
+            Self::split_offsets(offsets).map(|offsets| Self::highlight_band(start, end, offsets))
+        } else {
+            let middle = std::array::from_fn(|channel| start[channel].midpoint(end[channel]));
+            [Self::from([start, middle]), Self::from([middle, end])]
+        };
+        if let Some((dark, offsets)) = self.root {
+            let [left, right] = Self::split_offsets(offsets);
+            [first.with_root(dark, left), second.with_root(dark, right)]
+        } else {
+            [first, second]
         }
-        let middle = std::array::from_fn(|channel| start[channel].midpoint(end[channel]));
-        [Self::from([start, middle]), Self::from([middle, end])]
     }
 
     fn sample(self, normalized: bool) -> impl Fn(f32) -> Vec3 {
-        let [base, highlight] = self.colors.map(|color| {
+        let channels = |color: [u8; 3]| {
             let color = Vec3::from_array(color.map(f32::from));
             if normalized { color / 255.0 } else { color }
-        });
+        };
+        let [base, highlight] = self.colors.map(channels);
         let varying = base != highlight;
         let band = self.band_offsets;
+        let root = self
+            .root
+            .map(|(dark, [start, _, end])| (channels(dark), start, end));
         move |progress| {
-            if varying {
+            let lit = if varying {
                 let amount = match band {
                     Some([start, _, end]) => {
                         let offset = start + (end - start) * progress;
@@ -158,6 +206,12 @@ impl HairColors {
                 base.lerp(highlight, amount)
             } else {
                 base
+            };
+            if let Some((dark, start, end)) = root {
+                let offset = start + (end - start) * progress;
+                dark.lerp(lit, (offset / Self::ROOT_FADE_WIDTH).clamp(0.0, 1.0))
+            } else {
+                lit
             }
         }
     }
@@ -647,9 +701,9 @@ impl<'a> Surface<'a> {
         color: impl Into<HairColors>,
     ) {
         let color = color.into();
-        let [first, last] = color.colors;
+        let flat = color.flat_color();
         if root_width <= 1.0 || (start_width <= 1.0 && end_width <= 1.0) {
-            if first == last {
+            if let Some(first) = flat {
                 self.hair_line(camera, start, end, first);
             } else {
                 self.line::<true>(
@@ -674,9 +728,9 @@ impl<'a> Surface<'a> {
             end: end_width,
             cap: root_width.clamp(1.0, f32::from(MAX_ROOT_LINE_WIDTH)),
         };
-        let [r, g, b] = first;
+        let [r, g, b] = flat.unwrap_or(color.colors[0]);
         let solid = [r, g, b, 255];
-        let gradient = (first != last).then(|| color.sample(false));
+        let gradient = flat.is_none().then(|| color.sample(false));
 
         // Sample once per row or column so a stroke never exceeds four pixels
         // across its dominant axis, even when the centerline crosses a pixel edge.
@@ -1177,8 +1231,9 @@ mod tests {
     }
 
     #[test]
-    fn signed_bend_weights_keep_the_chord_unlit_until_the_ramp_starts() {
-        const SIZE: usize = 9;
+    fn highlight_band_has_flat_flanks_and_plateau_within_a_single_chord() {
+        const SIZE: usize = 17;
+        const ROW: usize = 8 * SIZE;
         let camera = Camera {
             right: Vec3::X,
             up: Vec3::Y,
@@ -1188,9 +1243,9 @@ mod tests {
             offset: Vec2::ZERO,
             scale: 1.0,
         };
-        let start = Vec3::new(0.5, -4.5, 0.5);
-        let middle = Vec3::new(4.5, -4.5, 0.5);
-        let end = Vec3::new(8.5, -4.5, 0.5);
+        let start = Vec3::new(0.5, -8.5, 0.5);
+        let middle = Vec3::new(8.5, -8.5, 0.5);
+        let end = Vec3::new(16.5, -8.5, 0.5);
         let base = [10, 20, 30];
         let highlight = [90, 100, 110];
         let mut pixels = [0; SIZE * SIZE * 4];
@@ -1199,24 +1254,77 @@ mod tests {
 
         for width in [1.0, 3.0] {
             surface.clear();
-            let ramp = HairColors::bend(base, highlight, [-1.0, 0.0, 1.0]);
+            let ramp = HairColors::highlight_band(base, highlight, [-0.2, 0.0, 0.2]);
             surface.tapered_hair_line(camera, start, end, width, width, width, ramp);
-            let row = &surface.pixels.as_chunks::<4>().0[4 * SIZE..5 * SIZE];
+            let row = &surface.pixels.as_chunks::<4>().0[ROW..ROW + SIZE];
             assert_eq!(&row[..5], &[[10, 20, 30, 255]; 5]);
-            assert_eq!(row[5], [30, 40, 50, 255]);
-            assert_eq!(row[8], [90, 100, 110, 255]);
+            assert_eq!(row[5], [50, 60, 70, 255]);
+            assert_eq!(&row[6..11], &[[90, 100, 110, 255]; 5]);
+            assert_eq!(row[11], [50, 60, 70, 255]);
+            assert_eq!(&row[12..], &[[10, 20, 30, 255]; 5]);
         }
 
         surface.clear();
-        let ramp = HairColors::bend(base, highlight, [-1.0, 0.25, 1.0]);
+        let ramp = HairColors::highlight_band(base, highlight, [-0.2, 0.075, 0.2]);
         surface.tip_hair_line(camera, start, end, Some(middle), ramp, 0.5, THIN_HAIR);
-        for (x, rgb) in [(0, base), (2, base), (4, [30, 40, 50]), (8, highlight)] {
+        for (x, rgb) in [(0, base), (6, highlight), (8, [50, 60, 70]), (16, base)] {
             let mut expected = BACKGROUND;
             for (dst, src) in expected.iter_mut().zip(rgb) {
                 *dst = ((f32::from(*dst) + f32::from(src)) * 0.5).round() as u8;
             }
-            assert_eq!(surface.pixels.as_chunks::<4>().0[4 * SIZE + x], expected);
+            assert_eq!(surface.pixels.as_chunks::<4>().0[ROW + x], expected);
         }
+    }
+
+    #[test]
+    fn dark_root_fades_into_the_highlighted_tone_across_shared_chords() {
+        const SIZE: usize = 17;
+        const ROW: usize = 8 * SIZE;
+        let camera = Camera {
+            right: Vec3::X,
+            up: Vec3::Y,
+            toward: Vec3::Z,
+            light: Vec3::Z,
+            center: Vec3::ZERO,
+            offset: Vec2::ZERO,
+            scale: 1.0,
+        };
+        let start = Vec3::new(0.5, -8.5, 0.5);
+        let middle = Vec3::new(8.5, -8.5, 0.5);
+        let end = Vec3::new(16.5, -8.5, 0.5);
+        let dark = [8, 20, 32];
+        let base = [48, 68, 88];
+        let highlight = [148, 168, 188];
+        let band = [-0.2, 0.0, 0.2];
+        let mut pixels = [0; SIZE * SIZE * 4];
+        let mut depth = [0.0; SIZE * SIZE];
+        let mut surface = Surface::new(SIZE as u32, SIZE as u32, &mut pixels, &mut depth);
+
+        for width in [1.0, 3.0] {
+            surface.clear();
+            let color = HairColors::strand(dark, base, highlight, [-0.025, 0.025, 0.075], band);
+            surface.tapered_hair_line(camera, start, end, width, width, width, color);
+            for (x, rgb) in [
+                (0, dark),
+                (4, dark),
+                (6, [43, 57, 71]),
+                (8, [78, 94, 110]),
+                (16, base),
+            ] {
+                let [r, g, b] = rgb;
+                assert_eq!(surface.pixels.as_chunks::<4>().0[ROW + x], [r, g, b, 255]);
+            }
+        }
+
+        surface.clear();
+        let color = HairColors::strand(dark, base, highlight, [-0.025, 0.0125, 0.075], band);
+        surface.tip_hair_line(camera, start, end, Some(middle), color, 0.5, THIN_HAIR);
+        let mut expected = BACKGROUND;
+        for (dst, src) in expected.iter_mut().zip([43_u8, 57, 71]) {
+            *dst = ((f32::from(*dst) + f32::from(src)) * 0.5).round() as u8;
+        }
+        assert_eq!(surface.pixels.as_chunks::<4>().0[ROW + 8], expected);
+        assert_eq!(surface.depth[ROW + 8], f32::NEG_INFINITY);
     }
 
     #[test]

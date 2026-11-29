@@ -298,23 +298,26 @@ impl Scene {
             if rod_hair && let (Some(ropes), Some(hair)) = (&self.ropes, &mut self.preview_hair) {
                 let line_colors = [hair::ROOT_SRGB, hair::ACCENT_HAIR_SRGB];
                 #[cfg(not(target_os = "linux"))]
-                let bend_colors = line_colors;
+                let highlight_colors = line_colors;
                 #[cfg(target_os = "linux")]
-                let (line_colors, bend_colors) = {
+                let (line_colors, highlight_colors) = {
                     let avatar_to_world = world_to_avatar(controls).conjugate();
                     let view_back =
                         avatar_to_world * (camera_rotation * Camera::view_direction(controls.yaw));
                     let light = crate::sky_light::SkyLight::new(view_back, controls.light_levels);
                     let colors = light.satin_line_colors(line_colors, avatar_to_world * Vec3::Z);
-                    (colors, light.satin_bend_colors(colors))
+                    (colors, light.satin_highlight_colors(colors))
                 };
                 let lit_color = |line: HairLine| {
                     let index = usize::from(line.color == hair::ACCENT_HAIR_SRGB);
-                    let base = line_colors[index];
-                    if line.bend_light == [0.0; 3] {
-                        return HairColors::from(base);
-                    }
-                    HairColors::bend(base, bend_colors[index], line.bend_light)
+                    HairColors::strand(
+                        line_colors[0],
+                        line_colors[index],
+                        highlight_colors[index],
+                        line.highlight_offset
+                            .map(|offset| offset - line.root_fade_start),
+                        line.highlight_offset,
+                    )
                 };
                 ropes.for_each_preview_curve(|index, points| {
                     let curve = &mut hair.curves[index];
@@ -325,6 +328,7 @@ impl Scene {
                     hair.curves.len(),
                     |index| hair.curves[index].points(),
                     hair.phase,
+                    controls.sun_angle,
                 );
                 hair.translucent_tips.clear();
                 for &line in &hair.lines.strokes {
@@ -662,6 +666,18 @@ mod tests {
                 scene.draw(lit_controls, &mut lit_pixels);
                 assert_ne!(previous, lit_pixels);
             }
+
+            let centered_pixels = lit_pixels.clone();
+            lit_controls.sun_angle = hair::SunAngle::Sweep(-1.0);
+            let tilted = scene.draw(lit_controls, &mut lit_pixels);
+            assert_ne!(centered_pixels, lit_pixels);
+            assert_eq!(tilted.hair_segments, drawn.hair_segments);
+            assert_eq!(tilted.follower_segments, drawn.follower_segments);
+
+            let high_sun_pixels = lit_pixels.clone();
+            lit_controls.sun_angle = hair::SunAngle::Sweep(1.0);
+            scene.draw(lit_controls, &mut lit_pixels);
+            assert_ne!(high_sun_pixels, lit_pixels);
         }
 
         controls.layers.guides = true;

@@ -5,6 +5,7 @@ use std::{
 };
 
 use anyhow::{Context, Result, bail, ensure};
+use hair::SunAngle;
 use libloading::Library;
 
 use crate::{
@@ -22,7 +23,8 @@ const HELP: &str =
 const SPIN_KEYS: &str = "Hold J/K to spin the avatar · ramps from 45°/s to 112.5°/s";
 const ROD_KEYS: &str =
     "1 wind strength · 2 wind direction · 5 wiggle damping · Shift reverses number steps";
-const LIGHT_KEYS: &str = "4 sheen · 6 Kelvin +400 K · Shift reverses number steps";
+const LIGHT_KEYS: &str =
+    "4 sheen · 6 Kelvin +400 K · 7 sun angle or automatic sweep · Shift reverses number steps";
 const WATER_KEYS: &str = "I/K volume  J/L flow speed  U/O viscosity";
 const RADIANS_PER_PIXEL: f32 = 0.008;
 const TURN_RADIANS_PER_SECOND: f32 = std::f32::consts::FRAC_PI_4;
@@ -34,6 +36,9 @@ const WIND_STRENGTH_MAX: u8 = 100;
 const WIND_STRENGTH_STEP: u8 = 10;
 const MAX_SHEEN: u8 = 9;
 const KELVIN_STEP: u16 = 400;
+const SUN_ANGLES: [&str; 5] = ["Centered", "High", "Clockwise", "Low", "Counterclockwise"];
+const SUN_SWEEP_START: SunAngle = SunAngle::Sweep(-1.0);
+const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
 
 #[derive(Default)]
 struct TurnKeys {
@@ -109,6 +114,9 @@ pub(crate) fn run(
             "SDL selected a headless video driver. Use --frames for a smoke test or --snapshot for a still image."
         );
     }
+    if frames.is_none() && rod_controls_active(&controls) {
+        controls.sun_angle = SUN_SWEEP_START;
+    }
 
     eprintln!("Hair · {HELP}");
     if controls.water {
@@ -133,6 +141,7 @@ pub(crate) fn run(
     let mut report_start = Instant::now();
     let mut previous_frame = report_start;
     let mut spin_start = report_start;
+    let mut sun_sweep_started = report_start;
     let mut last_spin_frame = None;
     let spin_intervals = spin_clip
         .as_ref()
@@ -141,6 +150,7 @@ pub(crate) fn run(
         let now = Instant::now();
         let previous_tuning = controls.rod_tuning;
         let previous_lights = controls.light_levels;
+        let previous_sun_angle = controls.sun_angle;
         if !video.poll(&mut controls, &mut turns) {
             break;
         }
@@ -179,6 +189,12 @@ pub(crate) fn run(
         } else {
             scene.advance(posed);
         }
+        if matches!(controls.sun_angle, SunAngle::Sweep(_)) {
+            if !matches!(previous_sun_angle, SunAngle::Sweep(_)) {
+                sun_sweep_started = now;
+            }
+            posed.sun_angle = SunAngle::Sweep(sun_sweep_position(now - sun_sweep_started));
+        }
         scene.draw(posed, &mut pixels);
         video.present(&pixels, pitch)?;
         shown += 1;
@@ -193,6 +209,7 @@ pub(crate) fn run(
         if report_due
             || previous_tuning != controls.rod_tuning
             || previous_lights != controls.light_levels
+            || previous_sun_angle != controls.sun_angle
         {
             video.set_title(&window_title(&controls, fps, spin_clip.is_some()));
         }
@@ -222,8 +239,12 @@ fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> Strin
             Key::Sunrise => "Sunrise".to_owned(),
             Key::Kelvin(temperature) => format!("Kelvin {temperature} K (6)"),
         };
+        let sun = match controls.sun_angle {
+            SunAngle::Preset(index) => SUN_ANGLES[usize::from(index)],
+            SunAngle::Sweep(_) => "Sweep",
+        };
         format!(
-            "Hair guides{fps} · {light} · Sheen {}/{MAX_SHEEN} (4) · {spin} · A/D orbit · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · Wind {}% toward {} (1/2)",
+            "Hair guides{fps} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun {sun} (7) · {spin} · A/D orbit · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · Wind {}% toward {} (1/2)",
             controls.light_levels.sheen,
             controls.rod_tuning.damping_level,
             WIGGLE_DAMPING_LEVELS.len() - 1,
@@ -239,6 +260,11 @@ fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> Strin
 
 fn rod_controls_active(controls: &Controls) -> bool {
     !controls.water && controls.hair_motion == Some(HairMotion::Rod)
+}
+
+fn sun_sweep_position(elapsed: Duration) -> f32 {
+    let phase = (elapsed.as_secs_f64() / SUN_SWEEP_TRAVERSE_SECONDS) % 2.0;
+    (1.0 - 2.0 * (phase - 1.0).abs()) as f32
 }
 
 fn cycle_index(value: u8, count: u8, backward: bool) -> u8 {
@@ -289,6 +315,19 @@ fn rod_key(controls: &mut Controls, scancode: i32, repeat: bool, modifiers: u16)
             };
             controls.light_levels.key = Key::Kelvin(controls.light_kelvin);
         }
+        KEY_7 => {
+            let sweep_index = SUN_ANGLES.len() as u8;
+            let index = match controls.sun_angle {
+                SunAngle::Preset(index) => index,
+                SunAngle::Sweep(_) => sweep_index,
+            };
+            let next = cycle_index(index, sweep_index + 1, backward);
+            controls.sun_angle = if next == sweep_index {
+                SUN_SWEEP_START
+            } else {
+                SunAngle::Preset(next)
+            };
+        }
         _ => (),
     }
 }
@@ -333,6 +372,7 @@ const KEY_2: i32 = 31;
 const KEY_4: i32 = 33;
 const KEY_5: i32 = 34;
 const KEY_6: i32 = 35;
+const KEY_7: i32 = 36;
 const KEY_SPACE: i32 = 44;
 const KEY_I: i32 = 12;
 const KEY_J: i32 = 13;
@@ -817,13 +857,13 @@ mod tests {
         };
         assert_eq!(
             window_title(&controls, None, false),
-            "Hair guides · White · Sheen 5/9 (4) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · Wind 0% toward +X/+Z (1/2)"
+            "Hair guides · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
         rod_key(&mut controls, KEY_5, false, 0);
         assert_eq!(
             window_title(&controls, Some(45.0), false),
-            "Hair guides · 45.0 FPS · White · Sheen 5/9 (4) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · Wind 10% toward +X/+Z (1/2)"
+            "Hair guides · 45.0 FPS · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · Wind 10% toward +X/+Z (1/2)"
         );
     }
 
@@ -873,6 +913,53 @@ mod tests {
     }
 
     #[test]
+    fn top_row_seven_cycles_sun_angle_without_key_repeats() {
+        let mut controls = Controls {
+            hair_motion: Some(HairMotion::Rod),
+            water: false,
+            ..Controls::default()
+        };
+        assert_eq!(controls.sun_angle, SunAngle::Preset(0));
+        for (angle, label) in [
+            (SunAngle::Preset(1), "High"),
+            (SunAngle::Preset(2), "Clockwise"),
+            (SunAngle::Preset(3), "Low"),
+            (SunAngle::Preset(4), "Counterclockwise"),
+            (SUN_SWEEP_START, "Sweep"),
+            (SunAngle::Preset(0), "Centered"),
+        ] {
+            rod_key(&mut controls, KEY_7, false, 0);
+            rod_key(&mut controls, KEY_7, true, 0);
+            assert_eq!(controls.sun_angle, angle);
+            assert!(window_title(&controls, None, false).contains(&format!("Sun {label} (7)")));
+        }
+        rod_key(&mut controls, KEY_7, false, MOD_SHIFT);
+        assert_eq!(controls.sun_angle, SUN_SWEEP_START);
+        rod_key(&mut controls, KEY_7, false, MOD_SHIFT);
+        assert_eq!(controls.sun_angle, SunAngle::Preset(4));
+    }
+
+    #[test]
+    fn sun_sweep_reverses_at_each_end_and_loops_at_constant_speed() {
+        for (seconds, position) in [
+            (0.0, -1.0),
+            (1.0, -0.5),
+            (2.0, 0.0),
+            (3.0, 0.5),
+            (4.0, 1.0),
+            (4.5, 0.75),
+            (6.0, 0.0),
+            (8.0, -1.0),
+            (9.0, -0.5),
+        ] {
+            assert_eq!(
+                sun_sweep_position(Duration::from_secs_f64(seconds)),
+                position
+            );
+        }
+    }
+
+    #[test]
     fn rod_tuning_ignores_other_keys_and_modes() {
         let mut controls = Controls {
             hair_motion: Some(HairMotion::Rod),
@@ -881,9 +968,9 @@ mod tests {
         };
         let initial_tuning = controls.rod_tuning;
         let initial_lights = controls.light_levels;
-        const RETIRED_STYLE_KEYS: [i32; 11] = [
+        const RETIRED_STYLE_KEYS: [i32; 10] = [
             11, 12, 13, 14, 20, 29, // H/I/J/K/U/Z
-            32, 36, 37, 38, 39, // 3/7/8/9/0
+            32, 37, 38, 39, // 3/8/9/0
         ];
         const KEYPAD_FIVE: i32 = 93;
         const KEYPAD_SIX: i32 = 94;
@@ -908,21 +995,24 @@ mod tests {
         }
         assert!(controls.rod_tuning == initial_tuning);
         assert_eq!(controls.light_levels, initial_lights);
+        assert_eq!(controls.sun_angle, SunAngle::Preset(0));
 
         controls.water = true;
-        for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6] {
+        for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6, KEY_7] {
             rod_key(&mut controls, scancode, false, 0);
         }
         assert!(controls.rod_tuning == initial_tuning);
         assert_eq!(controls.light_levels, initial_lights);
+        assert_eq!(controls.sun_angle, SunAngle::Preset(0));
         controls.water = false;
         for motion in [Some(HairMotion::Spring), Some(HairMotion::Rope), None] {
             controls.hair_motion = motion;
-            for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6] {
+            for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6, KEY_7] {
                 rod_key(&mut controls, scancode, false, 0);
             }
             assert!(controls.rod_tuning == initial_tuning);
             assert_eq!(controls.light_levels, initial_lights);
+            assert_eq!(controls.sun_angle, SunAngle::Preset(0));
         }
     }
 }

@@ -76,6 +76,7 @@ const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1;
 const FACE_TINT_ORIGIN: [usize; 2] = [SATIN_COLUMN, HAIR_PALETTE_ROW + 2];
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
+const DRESS_ALPHA: u8 = 230; // 90% opacity in RGBA8.
 const DRESS_ROUGHNESS: f32 = 0.55;
 const DRESS_PROJECTION_PEAK: f32 = 1.12;
 const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
@@ -507,6 +508,11 @@ impl<'a> Preview<'a> {
         .await?;
         let hairband = Hairband::load(glb, mesh).await?;
         let dress = Dress::load().await?;
+        let mut dress_ramp = light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK);
+        for rgba in dress_ramp.as_chunks_mut::<4>().0 {
+            rgba[3] = DRESS_ALPHA;
+            *rgba = premultiplied(*rgba);
+        }
         let (mut source_vertices, mut compact_indices, [satin_start, nail_start]) =
             mesh.compact_vertices(true);
         let nail_outlines = mesh.white_nail_outlines()?;
@@ -671,7 +677,7 @@ impl<'a> Preview<'a> {
             skin_materials,
             sky_palette: sky_palette::Palette::new(Key::Neutral),
             dress,
-            dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
+            dress_ramp,
             heart_metal_ramp: skirt_heart::gold_ramp(),
             dress_visible: false,
             top_appearance: OutfitAppearance::from_style(TopStyle::default()),
@@ -1630,9 +1636,13 @@ fn paint_spark_tile(texture: &mut [u8], stride: usize, color: [u8; 4]) {
     }
 }
 
-fn set_swatch(texture: &mut [u8], stride: usize, slot: usize, [r, g, b, a]: [u8; 4]) {
+fn premultiplied([r, g, b, a]: [u8; 4]) -> [u8; 4] {
     let premultiply = |channel| ((u16::from(channel) * u16::from(a) + 127) / 255) as u8;
-    let rgba = [premultiply(r), premultiply(g), premultiply(b), a];
+    [premultiply(r), premultiply(g), premultiply(b), a]
+}
+
+fn set_swatch(texture: &mut [u8], stride: usize, slot: usize, rgba: [u8; 4]) {
+    let rgba = premultiplied(rgba);
     for y in 0..floor_material::SWATCH_ROWS {
         for x in slot * 4..(slot + 1) * 4 {
             let start = y * stride + 4 * x;
