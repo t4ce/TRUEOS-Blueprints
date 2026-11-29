@@ -8,7 +8,7 @@ use super::pupil::Stage;
 use super::{foot_contact::FootProbe, hand_contact::HandProbe};
 use crate::{
     animation::{Animation, SAMPLE_HZ},
-    mesh::BODY_MATERIAL,
+    mesh::{BODY_MATERIAL, body_contact_index_count},
 };
 
 pub(super) const GROUND_Y: f32 = 0.0;
@@ -570,6 +570,7 @@ fn reference_vertices(
         .read_indices()
         .context("missing reel body indices")?
         .into_u32()
+        .take(body_contact_index_count(glb))
         .map(|index| index as usize)
     {
         let position = bind.get(index).context("invalid reel body index")?;

@@ -104,13 +104,16 @@ stays after the flight until the display color is changed again. After the
 orbit and outfit change finish, an updraft lifts the hair as it turns two
 shades of yellow and the headband fixation eases to zero. The avatar rises
 into a V stance, curls both fists, then lowers her arms while hovering.
-The updraft pulses at 4 Hz from half strength to its 93.75 m/s² cap. Its
-direction snaps to a new random angle within 15° of vertical every half-second.
+In the idle hover, both arms ease 5° farther out, opening to 10° with each gust.
+The updraft gives three 4 Hz pulses up to 62.5 m/s², followed by 1.25 seconds
+with zero wind input. Its direction snaps to a new random angle within 15° of
+vertical every half-second.
 As the avatar powers up, a yellow-white aura fades in behind her. The outline
 alternates large and small upward zigzags, with one extra tiny point on the
-right and every other large point 50% bigger. The yellow fades inward to a
-clear oval, and the two sides fade out separately near her feet.
-The aura plays at 6 fps from a single embedded 16-frame R8 sprite.
+right and every other large point 50% bigger. Tapered dry-brush marks reach
+past the rim and into the inner yellow fade. The center forms a clear oval,
+and the two sides fade out separately near her feet.
+The aura plays at 30 fps from a single embedded 80-frame 128 × 192 R8 sprite.
 Press `5` again to return to the previous playback and outfit.
 
 The sock roll adds a 20% margin on each side of the partial-overlap range.
@@ -317,7 +320,7 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,667 triangles in three meshes and seven material sections.
+The GLB contains 22,907 triangles in three meshes and seven material sections.
 The `Short Hair` object and its separated front locks contribute 1,155 authored
 triangles with the positions, corner normals, and UVs from the Blender
 reference. Their skin weights come from the preceding hair mesh at the authored
@@ -329,11 +332,13 @@ compacts the vertices referenced by each draw. The 54 humanoid node mappings
 are in `extras.humanoidBones`. The GLB uses plain materials and contains
 zero textures, facial morph targets, or animation clips. The source VRM
 contains a joint hierarchy and bind data for posing but no glTF animation
-tracks. The body and face sections total 13,372 triangles and can be selected
-for a body-only preview. Ten authored `SurfCircle` outlines fill in opaque
-white and follow their respective fingertip joints. The right-hand outlines
-are F1 through F5, and the left-hand outlines are F1/12a, F2/12b, F3/12c,
-F4/12d, and F5/12e.
+tracks. The body and face sections total 13,612 triangles and can be selected
+for a body-only preview. The twenty authored `SurfCircle` outlines fill in
+opaque white. The fingernails follow their fingertip joints, and the toenails
+follow their foot's ToeBase joint. The toe outlines are `F1/12` through
+`F5/12` with `.001` for the right foot and `.002` for the left.
+The Blender script `tools/build_toe_nails.py` exports these outlines into the
+embedded GLB.
 The live reel selects 6, 12, or 24 fan triangles independently for each nail
 based on its projected span. When Space rolls an outfit, the nail color blends
 to the shirt and sock pastel as the outfit grows. Static and baked previews

@@ -16,8 +16,10 @@ pub(super) const HOVER_BOB_RATE: f32 = 2.2;
 pub(super) const HOVER_BOB_AMPLITUDE: f32 = 0.010;
 const ARM_LOWER_END: f32 = 4.25;
 const ARM_PHASE_DELAY: f32 = 0.09;
-#[cfg(not(target_os = "trueos"))]
 pub(super) const POWER_UP_SECONDS: f32 = ARM_LOWER_END + 2.0 * ARM_PHASE_DELAY;
+pub(super) const WIND_PULSE_NS: u64 = 250_000_000;
+pub(super) const WIND_GUST_PERIOD_NS: u64 = 2_000_000_000;
+pub(super) const WIND_GUST_DURATION_NS: u64 = 3 * WIND_PULSE_NS;
 
 pub(super) struct SaiyajinPose {
     hips: usize,
@@ -98,6 +100,13 @@ impl SaiyajinPose {
         let lift = ease(seconds, 0.0, HOVER_BOB_START);
         let release = ease(seconds, 2.55, 4.35);
         let tension = ease(seconds, 0.15, 1.85) * (1.0 - release);
+        let gust_phase = seconds.rem_euclid(WIND_GUST_PERIOD_NS as f32 * 1e-9);
+        let gust_end = WIND_GUST_DURATION_NS as f32 * 1e-9;
+        // The arms follow the whole burst while the hair responds to each pulse.
+        let gust_lean = ease(gust_phase, 0.0, 0.35)
+            * (1.0 - ease(gust_phase, gust_end, gust_end + 0.4))
+            * ease(seconds, POWER_UP_SECONDS, POWER_UP_SECONDS + 0.25);
+        let arm_spread = (5.0 + 5.0 * gust_lean).to_radians();
         let hover = lift * HOVER_HEIGHT
             + ease(seconds, HOVER_BOB_START, 3.0)
                 * ((seconds - HOVER_BOB_START) * HOVER_BOB_RATE).sin()
@@ -122,6 +131,8 @@ impl SaiyajinPose {
                         * pitch(-6.0 * lift),
                 ),
             ]);
+            let mut hold = side.hold;
+            hold[0] = Quat::from_rotation_z(sign * arm_spread) * hold[0];
             for (index, joint) in side.arm.into_iter().enumerate() {
                 let delay = index as f32 * ARM_PHASE_DELAY;
                 let curl = ease(seconds, 0.1 + delay, 1.65 + delay);
@@ -130,7 +141,7 @@ impl SaiyajinPose {
                     joint,
                     side.ready[index]
                         .slerp(side.charge[index], curl)
-                        .slerp(side.hold[index], down),
+                        .slerp(hold[index], down),
                 ));
             }
             let grip = 0.12 + 0.88 * ease(seconds, 0.5, 1.86) - 0.30 * release;
@@ -160,4 +171,35 @@ fn ease(time: f32, start: f32, end: f32) -> f32 {
 
 fn pitch(degrees: f32) -> Quat {
     Quat::from_rotation_x(degrees.to_radians())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HUMANOID_GLB, mesh::BODY_MATERIAL};
+
+    #[test]
+    fn hovering_arms_spread_out_with_the_gust() {
+        let mut pose = SaiyajinPose::new(HUMANOID_GLB).unwrap();
+        let mut rig = Animation::procedural(HUMANOID_GLB, &[BODY_MATERIAL]).unwrap();
+        let from = RigPose::default();
+        let mut upper_arm_angles = |seconds| {
+            pose.apply(&mut rig, &from, seconds);
+            let world = rig.joint_transforms();
+            pose.sides.each_ref().map(|side| {
+                let [upper, elbow, _] = side.arm;
+                let direction = (world[elbow].w_axis - world[upper].w_axis).truncate();
+                (side.sign * direction.x).atan2(-direction.y).to_degrees()
+            })
+        };
+        let calm = upper_arm_angles(5.6);
+        let gust = upper_arm_angles(6.5);
+        let settled = upper_arm_angles(7.6);
+        for ((calm, gust), settled) in calm.into_iter().zip(gust).zip(settled) {
+            let authored_angle = 0.25_f32.atan2(0.97).to_degrees();
+            assert!((calm - authored_angle - 5.0).abs() < 0.1);
+            assert!((gust - calm - 5.0).abs() < 0.1);
+            assert!((settled - calm).abs() < 0.1);
+        }
+    }
 }

@@ -1,16 +1,25 @@
 #!/usr/bin/env python3
-"""Bake sixteen frame-major R8 masks for the Saiyajin aura."""
+"""Bake 80 frame-major R8 masks for the Saiyajin aura."""
 
 import math
+import random
 from pathlib import Path
 
 
-WIDTH, HEIGHT, FRAMES = 128, 192, 16
+WIDTH, HEIGHT, FRAMES = 128, 192, 80
 SW, SH = WIDTH * 2, HEIGHT * 2
 CENTER = 0.49
 HALF_HEIGHT = 0.468
 LARGE_TOOTH, SMALL_TOOTH = 0.086, 0.043
 TOOTH_LENGTHS = (LARGE_TOOTH, SMALL_TOOTH, 1.5 * LARGE_TOOTH, SMALL_TOOTH)
+DRY_BRISTLES = (
+    # Cross offset, half-width, start, dry gap, end, and ink density.
+    (-0.81, 0.10, 0.17, (0.46, 0.57), 0.74, 0.59),
+    (-0.52, 0.15, 0.00, (0.56, 0.65), 0.92, 0.83),
+    (-0.13, 0.18, 0.00, (0.41, 0.49), 1.00, 1.00),
+    (0.28, 0.12, 0.08, (0.70, 0.79), 0.94, 0.78),
+    (0.68, 0.13, 0.04, (0.34, 0.44), 0.68, 0.65),
+)
 OUTPUT = Path(__file__).resolve().parents[1] / "assets/saiyajin-aura.r8"
 
 
@@ -54,10 +63,13 @@ def outline_point(height, side, phase, extra_slot):
     return height + 0.55 * tooth_span, body + tooth_span
 
 
-def outline_rows(side, phase):
-    crossings = [[] for _ in range(SH)]
+def outline_points(side, phase):
     extra_slot = 2 * math.floor(tooth_position(0.56, side, phase) / 2) + 1 if side == 1 else None
-    points = [outline_point(1 - row / SH, side, phase, extra_slot) for row in range(SH + 1)]
+    return [outline_point(1 - row / SH, side, phase, extra_slot) for row in range(SH + 1)]
+
+
+def outline_rows(points):
+    crossings = [[] for _ in range(SH)]
     for (height, radius), (next_height, next_radius) in zip(points, points[1:]):
         y = (1 - height) * SH
         next_y = (1 - next_height) * SH
@@ -74,9 +86,86 @@ def outline_rows(side, phase):
     return crossings
 
 
+def dry_ink(along, across, width):
+    ink = 0.0
+    for offset, half_width, start, (gap_start, gap_end), end, density in DRY_BRISTLES:
+        if not start <= along < end or gap_start <= along < gap_end:
+            continue
+        taper = 0.25 + 0.75 * smooth((end - along) / 0.18)
+        distance = abs(across - offset * width)
+        coverage = clamp(half_width * width * taper + 0.5 - distance)
+        ink = max(ink, density * coverage)
+    return ink
+
+
+def stamp_dry_brush(mask, x, y, direction, length, width, opacity, *, inset):
+    dx, dy = direction
+    backstep = 0.94 * length if inset else 2.4
+    start_x, start_y = x - dx * backstep, y - dy * backstep
+    end_x, end_y = start_x + dx * length, start_y + dy * length
+    pad = width + 0.5
+    for row in range(max(0, math.floor(end_y - pad)), min(SH, math.ceil(start_y + pad))):
+        yy = row + 0.5 - start_y
+        for column in range(
+            max(0, math.floor(min(start_x, end_x) - pad)),
+            min(SW, math.ceil(max(start_x, end_x) + pad)),
+        ):
+            xx = column + 0.5 - start_x
+            along = (xx * dx + yy * dy) / length
+            if not 0 <= along < 1:
+                continue
+            across = xx * dy - yy * dx
+            alpha = opacity * dry_ink(along, across, width) * smooth(along / 0.20)
+            pixel = row * SW + column
+            base = mask[pixel]
+            if inset:
+                # Lighten fibers in the existing gradient and let them fade
+                # with it at the edge of the transparent oval.
+                mask[pixel] = round(base + (255 - base) * alpha * smooth(base / 65))
+            else:
+                mask[pixel] = max(base, round(255 * alpha))
+
+
+def stamp_outline(mask, points, side, *, inset):
+    # Walk the real silhouette so the bristles stay evenly distributed even
+    # along the long teeth and their short, re-entrant edges.
+    points = [(SW * (0.5 + side * radius), SH * (1 - height)) for height, radius in points]
+    rng = random.Random(412 + side)
+    spacing = 12.0
+    until_next = spacing * (0.33 if side > 0 else 0.70)
+    for (x, y), (next_x, next_y) in zip(points, points[1:]):
+        length = math.hypot(next_x - x, next_y - y)
+        while until_next <= length:
+            progress = until_next / length
+            root_x = x + (next_x - x) * progress
+            root_y = y + (next_y - y) * progress
+            tip_length = rng.uniform(7.0, 17.0)
+            width = rng.uniform(3.0, 5.0)
+            height = 1 - root_y / SH
+            radius = abs(root_x / SW - 0.5)
+            if radius > 0.018 and 0.075 < height < 0.954:
+                # The same upward brush is mirrored on the two sides, with
+                # slightly more outward tilt around the widest part.
+                tilt = side * (0.24 + 0.20 * smooth(radius / 0.39))
+                opacity = 0.92 * smooth((height - 0.075) / 0.065)
+                if inset:
+                    # Start the longer strokes inboard and sweep them up to
+                    # the contour, in the same direction as the outer tips.
+                    tilt *= 1.85
+                    tip_length = tip_length * 1.5 + 10.0
+                    width *= 1.25
+                    opacity *= 0.82
+                unit = math.hypot(tilt, 1.0)
+                direction = (tilt / unit, -1.0 / unit)
+                stamp_dry_brush(mask, root_x, root_y, direction, tip_length, width, opacity, inset=inset)
+            until_next += spacing
+        until_next -= length
+
+
 def frame_mask(phase):
     rows = [1 - (row + 0.5) / SH for row in range(SH)]
-    outlines = [outline_rows(side, phase) for side in (-1, 1)]
+    points = [outline_points(side, phase) for side in (-1, 1)]
+    outlines = [outline_rows(path) for path in points]
     mask = bytearray(SW * SH)
     for row, height in enumerate(rows):
         foot_fade = smooth((height - 0.075) / 0.065)
@@ -107,6 +196,9 @@ def frame_mask(phase):
                     alpha = fill + (1 - fill) * line
                     x = SW // 2 + column if side else SW // 2 - 1 - column
                     mask[row * SW + x] = round(alpha * foot_fade * 255)
+    for inset in (True, False):
+        for path, side in zip(points, (-1, 1)):
+            stamp_outline(mask, path, side, inset=inset)
     return mask
 
 

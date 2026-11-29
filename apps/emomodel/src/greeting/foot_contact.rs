@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 
-use crate::mesh::BODY_MATERIAL;
+use crate::mesh::{BODY_MATERIAL, body_contact_index_count};
 
 // The settled Greeting pose holds the raised-heel foot's toe about 13 mm
 // above the floor. A separate toe allowance keeps that contact visible.
@@ -63,6 +63,7 @@ impl FootProbe {
             .read_indices()
             .context("missing body indices")?
             .into_u32()
+            .take(body_contact_index_count(glb))
         {
             *visible
                 .get_mut(index as usize)

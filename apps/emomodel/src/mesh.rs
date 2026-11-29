@@ -15,20 +15,34 @@ const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair
 const BACK_HAIR_FACE: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-face.bin");
 #[cfg(any(target_os = "trueos", test))]
 const AUTHORED_FACE_TRIANGLES: usize = 3_440;
+const BODY_TRIANGLES_BEFORE_TOENAILS: usize = 9_932;
 #[cfg(any(target_os = "trueos", test))]
-const AUTHORED_BODY_TRIANGLES: usize = 9_932;
+const AUTHORED_BODY_TRIANGLES: usize =
+    BODY_TRIANGLES_BEFORE_TOENAILS + TOENAIL_COUNT * WHITE_NAIL_FAN_TRIANGLES;
 #[cfg(any(target_os = "trueos", test))]
-const WHITE_NAIL_COUNT: usize = 10;
+pub(super) const FINGERNAIL_COUNT: usize = 10;
+const TOENAIL_COUNT: usize = 10;
 #[cfg(any(target_os = "trueos", test))]
+const WHITE_NAIL_COUNT: usize = FINGERNAIL_COUNT + TOENAIL_COUNT;
 const WHITE_NAIL_FAN_TRIANGLES: usize = 24;
 #[cfg(any(target_os = "trueos", test))]
 pub(super) const WHITE_NAIL_TRIANGLES: usize = WHITE_NAIL_COUNT * WHITE_NAIL_FAN_TRIANGLES;
-#[cfg(any(target_os = "trueos", test))]
 pub(super) const NAIL_OUTLINE_VERTICES: usize = WHITE_NAIL_FAN_TRIANGLES + 1;
+pub(super) const LEGACY_BODY_VERTICES: usize = 8_535;
+pub(super) const TOENAIL_VERTICES: usize = TOENAIL_COUNT * NAIL_OUTLINE_VERTICES;
 #[cfg(any(target_os = "trueos", test))]
-const _: () = assert!(BACK_HAIR_SKIN.len() == AUTHORED_BODY_TRIANGLES.div_ceil(8));
+const _: () = assert!(BACK_HAIR_SKIN.len() == BODY_TRIANGLES_BEFORE_TOENAILS.div_ceil(8));
 #[cfg(any(target_os = "trueos", test))]
 const _: () = assert!(BACK_HAIR_FACE.len() == AUTHORED_FACE_TRIANGLES.div_ceil(8));
+
+pub(super) fn body_contact_index_count(glb: &[u8]) -> usize {
+    if glb == crate::HUMANOID_GLB {
+        // The toe fans shade the nails and do not change where the soles plant.
+        BODY_TRIANGLES_BEFORE_TOENAILS * 3
+    } else {
+        usize::MAX
+    }
+}
 
 #[cfg(any(target_os = "trueos", test))]
 fn in_triangle_mask(index: usize, start: Option<usize>, count: usize, mask: &[u8]) -> bool {
@@ -100,7 +114,7 @@ impl Mesh {
         ) || in_triangle_mask(
             index,
             self.authored_body_start,
-            AUTHORED_BODY_TRIANGLES,
+            BODY_TRIANGLES_BEFORE_TOENAILS,
             BACK_HAIR_SKIN,
         )
     }
@@ -551,7 +565,12 @@ mod tests {
         let asset = gltf::Gltf::from_slice(glb).unwrap();
         let mut source_indices = Vec::new();
         let mut positions = Vec::new();
-        for (material, first_vertex) in PREVIEW_MATERIALS.into_iter().zip([0, 4_171, 12_706]) {
+        let hair_vertex_start = 4_171 + LEGACY_BODY_VERTICES + TOENAIL_VERTICES;
+        for (material, first_vertex) in
+            PREVIEW_MATERIALS
+                .into_iter()
+                .zip([0, 4_171, hair_vertex_start as u32])
+        {
             let primitive = asset
                 .meshes()
                 .flat_map(|mesh| mesh.primitives())
@@ -572,7 +591,7 @@ mod tests {
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
         assert_eq!(hair.len(), 2_352);
         let mesh = prepare(glb, 640, 560).unwrap();
-        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_123);
+        assert_eq!(mesh.vertex_count(), hair_vertex_start + 2_123);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());
         assert_eq!(mesh.hair_triangle_count, hair.len());
         assert_eq!(mesh.indices, source_indices);
@@ -583,7 +602,11 @@ mod tests {
         assert!(retained_body.eq(body.iter().copied()));
         let retained_hair =
             mesh.retained_triangles(&mesh.indices, &positions, hair_start..mesh.triangle_count);
-        assert!(retained_hair.flatten().all(|index| index >= 12_706));
+        assert!(
+            retained_hair
+                .flatten()
+                .all(|index| index as usize >= hair_vertex_start)
+        );
         let retained: Vec<_> = mesh
             .retained_triangles(&mesh.indices, &positions, 0..mesh.triangle_count)
             .collect();

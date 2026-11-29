@@ -8,6 +8,7 @@ use crate::hair_body::BodyBack;
 use super::{
     SECOND_NS,
     floor_material::HAIR_SRGB,
+    saiyajin_pose::{WIND_GUST_DURATION_NS, WIND_GUST_PERIOD_NS, WIND_PULSE_NS},
     skin_study::Lighting,
     sky_light::{HAIR_BAND_SRGB, SATIN_ROUGHNESS, encode_rgb, linear_rgb},
 };
@@ -35,9 +36,7 @@ pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
 const SAIYAJIN_COLORS: [[u8; 3]; 2] = [[221, 169, 34], [255, 227, 71]];
 const SAIYAJIN_HIGHLIGHT: [u8; 3] = [255, 245, 146];
-const SAIYAJIN_UPDRAFT_CAP: f32 = 93.75;
-// Live back hair samples the wind at 10 Hz. A 4 Hz pulse stays below Nyquist.
-const SAIYAJIN_PULSE_NS: u64 = SECOND_NS / 4;
+const SAIYAJIN_UPDRAFT_CAP: f32 = 62.5;
 const SAIYAJIN_HEADING_NS: u64 = SECOND_NS / 2;
 
 pub(super) struct SaiyajinWind {
@@ -62,8 +61,12 @@ impl SaiyajinWind {
             self.direction = roll_wind_direction();
             self.heading_interval = interval;
         }
-        let phase = (elapsed % SAIYAJIN_PULSE_NS) as f32 / SAIYAJIN_PULSE_NS as f32;
-        let strength = 0.75 + 0.25 * (std::f32::consts::TAU * phase).cos();
+        let gust = elapsed % WIND_GUST_PERIOD_NS;
+        if gust >= WIND_GUST_DURATION_NS {
+            return Vec3::ZERO;
+        }
+        let phase = (gust % WIND_PULSE_NS) as f32 / WIND_PULSE_NS as f32;
+        let strength = 0.5 - 0.5 * (std::f32::consts::TAU * phase).cos();
         self.direction * (SAIYAJIN_UPDRAFT_CAP * strength)
     }
 }

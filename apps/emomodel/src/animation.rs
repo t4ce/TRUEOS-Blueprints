@@ -179,7 +179,7 @@ impl Animation {
         let mut clip_rig = Self::load_rig(&asset, materials)?;
         animation.adapt_legacy_clip_hair(&mut clip_rig, materials);
         if avatar_glb == crate::HUMANOID_GLB {
-            animation.adapt_legacy_inner_leg(&mut clip_rig, materials);
+            animation.adapt_legacy_clip_body(&mut clip_rig, materials);
         }
         // Retargeted files can carry older positions and normals for the same skin.
         ensure!(
@@ -608,23 +608,31 @@ impl Animation {
         }
     }
 
-    fn adapt_legacy_inner_leg(&self, clip: &mut Self, materials: &[&str]) {
-        let Some(body) = materials
-            .iter()
-            .position(|&name| name == crate::mesh::BODY_MATERIAL)
-        else {
+    fn adapt_legacy_clip_body(&self, clip: &mut Self, materials: &[&str]) {
+        use crate::mesh::{BODY_MATERIAL, LEGACY_BODY_VERTICES, TOENAIL_VERTICES};
+
+        let Some(body) = materials.iter().position(|&name| name == BODY_MATERIAL) else {
             return;
         };
+        let canonical = &self.sections[body].vertices;
+        let legacy = &mut clip.sections[body].vertices;
         // The edited inner leg uses a retired slot with interpolated weights.
         // Installed motion files can carry the exact old record for that slot.
         if let (Some(canonical), Some(legacy)) = (
-            self.sections[body].vertices.get(INNER_LEG_VERTEX),
-            clip.sections[body].vertices.get_mut(INNER_LEG_VERTEX),
+            canonical.get(INNER_LEG_VERTEX),
+            legacy.get_mut(INNER_LEG_VERTEX),
         ) && legacy.joints == LEGACY_LEG_JOINTS
             && legacy.weights.map(f32::to_bits) == LEGACY_LEG_WEIGHTS
         {
             legacy.joints = canonical.joints;
             legacy.weights = canonical.weights;
+        }
+        if legacy.len() == LEGACY_BODY_VERTICES
+            && canonical.len() == LEGACY_BODY_VERTICES + TOENAIL_VERTICES
+        {
+            // The installed clip supplies the motion. Match its original skin
+            // records, supplying only the appended toes from the embedded rig.
+            legacy.extend_from_slice(&canonical[LEGACY_BODY_VERTICES..]);
         }
     }
 
@@ -1125,6 +1133,30 @@ mod tests {
     }
 
     #[test]
+    fn legacy_motion_accepts_missing_toenails_and_still_checks_the_existing_body() {
+        use crate::mesh::{BODY_MATERIAL, LEGACY_BODY_VERTICES, TOENAIL_VERTICES};
+
+        let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
+        let materials = [BODY_MATERIAL];
+        let canonical = Animation::load_rig(&asset, &materials).unwrap();
+        let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
+        let vertices = &mut legacy.sections[0].vertices;
+        assert_eq!(vertices.len(), LEGACY_BODY_VERTICES + TOENAIL_VERTICES);
+        vertices.truncate(LEGACY_BODY_VERTICES);
+        assert!(!canonical.compatible_rig(&legacy));
+        canonical.adapt_legacy_clip_body(&mut legacy, &materials);
+        assert!(canonical.compatible_rig(&legacy));
+
+        let vertices = &mut legacy.sections[0].vertices;
+        vertices.truncate(LEGACY_BODY_VERTICES);
+        vertices[0].weights[0] *= 0.5;
+        canonical.adapt_legacy_clip_body(&mut legacy, &materials);
+        assert!(!canonical.matches_rig(&legacy, |a, b| {
+            a.joints == b.joints && a.weights == b.weights
+        }));
+    }
+
+    #[test]
     fn greeting_uses_canonical_geometry_and_rejects_a_changed_bind() {
         use gltf::{Semantic, binary::Glb};
         use serde_json::{Value, json};
@@ -1239,7 +1271,8 @@ mod tests {
         }
 
         let body_start = 4_171;
-        let hair_start = body_start + 8_535;
+        let hair_start =
+            body_start + crate::mesh::LEGACY_BODY_VERTICES + crate::mesh::TOENAIL_VERTICES;
         assert_eq!(neutral.len(), hair_start + HAIR_VERTICES);
         let dip = animation.sample_with_normals(0.64);
         assert!(

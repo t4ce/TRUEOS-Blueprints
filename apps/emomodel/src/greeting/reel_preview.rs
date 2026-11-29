@@ -44,7 +44,9 @@ use crate::{
     autobs::{Bounds, Framing, SAIYAJIN_ORBIT_NS},
     hair_body::BodyBack,
     light,
-    mesh::{Mesh, NAIL_OUTLINE_VERTICES, white_nail_rim_step},
+    mesh::{
+        FINGERNAIL_COUNT, Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count, white_nail_rim_step,
+    },
     short_hair::ShortHair,
     top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
 };
@@ -597,6 +599,7 @@ impl<'a> Preview<'a> {
         let body_triangles = mesh.material_triangles[1].clone();
         let body_indices = mesh.indices[body_triangles.start * 3..body_triangles.end * 3]
             .iter()
+            .take(body_contact_index_count(glb))
             .map(|&index| index - body_start as u32)
             .collect::<Vec<_>>();
         let mut body = BodyBack::default();
@@ -1772,7 +1775,23 @@ impl<'a> Preview<'a> {
             |source| view_projection.transform_point3(Vec3::from_array(pose.positions[source]));
         let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
         let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
-        for [center, rim @ ..] in &self.nail_outlines {
+        for (index, [center, rim @ ..]) in self.nail_outlines.iter().enumerate() {
+            // Socks and flats use the body surface for coverage, so they
+            // cannot depth-occlude the raised authored toenail outlines.
+            if index >= FINGERNAIL_COUNT
+                && self
+                    .top_rows
+                    .get(*center - self.body_start)
+                    .is_some_and(|&row| {
+                        let row = row as usize;
+                        row == SHOE_VERTEX_ROW
+                            || paints_outfit
+                                && self.top_appearance.opacity > 0.0
+                                && self.top_appearance.style.surface_at_row(row) != Surface::Skin
+                    })
+            {
+                continue;
+            }
             // Pick the detail level from each nail's projected outline.
             let mut minimum = Vec2::splat(f32::INFINITY);
             let mut maximum = Vec2::splat(f32::NEG_INFINITY);

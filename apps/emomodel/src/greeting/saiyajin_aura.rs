@@ -5,11 +5,12 @@ use crate::autobs::SAIYAJIN_HOVER_HALF_SPAN;
 pub(super) const WIDTH: usize = 128;
 pub(super) const HEIGHT: usize = 192;
 pub(super) const CENTER_HEIGHT: f32 = 1.13;
+const SPRITE_SCALE: f32 = 1.15;
 // The drawable preserves the sprite's premultiplied alpha for UI4 composition.
 const CLIP_DEPTH: f32 = 0.999;
 const FRAME_BYTES: usize = WIDTH * HEIGHT;
-const FRAMES: usize = 16;
-const FRAME_NS: u64 = 1_000_000_000 / 6;
+const FRAMES: usize = 80;
+const FRAME_NS: u64 = 1_000_000_000 / 30;
 const MASKS: &[u8; FRAMES * FRAME_BYTES] = include_bytes!("../../assets/saiyajin-aura.r8");
 const FULL_PALETTE: [[u8; 4]; 256] = build_palette();
 
@@ -51,7 +52,7 @@ impl Aura {
 }
 
 pub(super) fn clip_corners(center: Vec2, projection_scale: Vec2) -> [Vec3; 4] {
-    let size = Vec2::from_array(SAIYAJIN_HOVER_HALF_SPAN) * projection_scale;
+    let size = Vec2::from_array(SAIYAJIN_HOVER_HALF_SPAN) * SPRITE_SCALE * projection_scale;
     [
         Vec2::new(-1.0, -1.0),
         Vec2::new(1.0, -1.0),
