@@ -67,7 +67,7 @@ mod reel_preview;
 mod skin_study;
 mod skirt_heart;
 mod sky_controls;
-mod sky_light;
+pub(super) mod sky_light;
 mod sky_palette;
 mod top_controls;
 

@@ -8,7 +8,7 @@ use crate::{
     hair_roots::{back_hair_roots, checked_triangles},
     hair_rope::{FRAME_SECONDS, HairMotion, MAX_SEGMENTS, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
-    raster::{Alpha, Camera, Finish, HairWidths, Material, Surface, Texture, Vertex},
+    raster::{Alpha, Camera, Finish, HairColors, HairWidths, Material, Surface, Texture, Vertex},
     solver::{HAIR_REACH_RADIUS, Solver},
     water::WaterPass,
 };
@@ -186,6 +186,23 @@ impl Scene {
         }
     }
 
+    #[cfg(target_os = "linux")]
+    pub(crate) fn reset_rods(&mut self, controls: Controls) -> Result<()> {
+        let (roots, base_count) = back_hair_roots(true)?;
+        let tip_y = back_hair_bounds(&self.parts).map_or(0.75, |(low, _)| low.y);
+        self.ropes = Some(RopeGuides::with_extra_roots(
+            &roots,
+            base_count,
+            tip_y,
+            world_to_avatar(controls),
+            HairMotion::Rod,
+        ));
+        if let Some(hair) = &mut self.preview_hair {
+            hair.phase = 0.0;
+        }
+        Ok(())
+    }
+
     pub(crate) fn guide_count(&self) -> usize {
         self.ropes.as_ref().map_or_else(
             || self.solver.as_ref().map_or(0, Solver::guide_count),
@@ -209,10 +226,11 @@ impl Scene {
         let layers = controls.layers;
         let rod_hair = layers.hair && self.preview_hair.is_some();
         let reference_hair = layers.hair && self.preview_hair.is_none();
+        let camera_rotation = camera_rotation(controls);
         let mut camera = Camera::new(
             Vec2::new(self.width as f32, self.height as f32),
             controls.yaw,
-            camera_rotation(controls),
+            camera_rotation,
             self.body_bounds,
             HEAD_CENTER,
             HAIR_REACH_RADIUS,
@@ -278,6 +296,26 @@ impl Scene {
             drawn.triangles = water.triangles.len();
         } else {
             if rod_hair && let (Some(ropes), Some(hair)) = (&self.ropes, &mut self.preview_hair) {
+                let line_colors = [hair::ROOT_SRGB, hair::ACCENT_HAIR_SRGB];
+                #[cfg(not(target_os = "linux"))]
+                let bend_colors = line_colors;
+                #[cfg(target_os = "linux")]
+                let (line_colors, bend_colors) = {
+                    let avatar_to_world = world_to_avatar(controls).conjugate();
+                    let view_back =
+                        avatar_to_world * (camera_rotation * Camera::view_direction(controls.yaw));
+                    let light = crate::sky_light::SkyLight::new(view_back, controls.light_levels);
+                    let colors = light.satin_line_colors(line_colors, avatar_to_world * Vec3::Z);
+                    (colors, light.satin_bend_colors(colors))
+                };
+                let lit_color = |line: HairLine| {
+                    let index = usize::from(line.color == hair::ACCENT_HAIR_SRGB);
+                    let base = line_colors[index];
+                    if line.bend_light == [0.0; 3] {
+                        return HairColors::from(base);
+                    }
+                    HairColors::bend(base, bend_colors[index], line.bend_light)
+                };
                 ropes.for_each_preview_curve(|index, points| {
                     let curve = &mut hair.curves[index];
                     curve.count = points.len();
@@ -297,7 +335,8 @@ impl Scene {
                         hair.translucent_tips.push((camera.depth(center), line));
                         continue;
                     }
-                    let mut draw_line = |start, end, start_width, end_width| {
+                    let colors = lit_color(line);
+                    let mut draw_line = |start, end, start_width, end_width, colors| {
                         target.tapered_hair_line(
                             camera,
                             start,
@@ -305,24 +344,33 @@ impl Scene {
                             start_width,
                             end_width,
                             ROOT_LINE_WIDTH_PX,
-                            line.color,
+                            colors,
                         );
                     };
                     if let Some(midpoint) = line.midpoint {
+                        let [start_colors, end_colors] = colors.split();
                         draw_line(
                             line.start,
                             midpoint,
                             line.start_width_px,
                             line.midpoint_width_px,
+                            start_colors,
                         );
                         draw_line(
                             midpoint,
                             line.end,
                             line.midpoint_width_px,
                             line.end_width_px,
+                            end_colors,
                         );
                     } else {
-                        draw_line(line.start, line.end, line.start_width_px, line.end_width_px);
+                        draw_line(
+                            line.start,
+                            line.end,
+                            line.start_width_px,
+                            line.end_width_px,
+                            colors,
+                        );
                     }
                 }
                 hair.translucent_tips
@@ -333,7 +381,7 @@ impl Scene {
                         tip.start,
                         tip.end,
                         tip.midpoint,
-                        tip.color,
+                        lit_color(tip),
                         tip.opacity,
                         HairWidths {
                             start: tip.start_width_px,
@@ -556,6 +604,11 @@ mod tests {
         controls.layers.body_obstacles = false;
         controls.layers.guides = false;
         controls.layers.field = false;
+        #[cfg(target_os = "linux")]
+        {
+            controls.light_levels.sky = 0;
+            controls.light_levels.sheen = 0;
+        }
         let mut scene = Scene::new(240, 180, controls).unwrap();
         let mut pixels = vec![0; 240 * 180 * 4];
         let drawn = scene.draw(controls, &mut pixels);
@@ -566,10 +619,10 @@ mod tests {
             links += points.len() - 1;
         });
         let rounded_links = drawn.hair_segments;
-        let max_rounded_links = links + 6 * roots.len();
+        let max_rounded_links = links + 8 * roots.len();
         assert!((links + 3 * roots.len()..=max_rounded_links).contains(&rounded_links));
         assert!(
-            (2 * (max_rounded_links - HEADBAND_LINK_COUNT * roots.len())
+            (2 * (links + (6 - HEADBAND_LINK_COUNT) * roots.len())
                 ..=2 * (max_rounded_links - roots.len()))
                 .contains(&drawn.follower_segments)
         );
@@ -589,6 +642,27 @@ mod tests {
         );
         assert!(tips.iter().any(|(_, tip)| tip.color == ACCENT_HAIR_SRGB));
         assert!(tips.iter().any(|(_, tip)| tip.start_width_px > 1.0));
+
+        #[cfg(target_os = "linux")]
+        {
+            use crate::sky_light::{DEFAULT_KELVIN, Key};
+
+            let mut lit_controls = controls;
+            let mut lit_pixels = pixels.clone();
+            lit_controls.light_levels.sky = 5;
+            scene.draw(lit_controls, &mut lit_pixels);
+            assert_ne!(pixels, lit_pixels);
+            let sky_only = lit_pixels.clone();
+            lit_controls.light_levels.sheen = 5;
+            scene.draw(lit_controls, &mut lit_pixels);
+            assert_ne!(sky_only, lit_pixels);
+            for key in [Key::Sunrise, Key::Kelvin(DEFAULT_KELVIN)] {
+                let previous = lit_pixels.clone();
+                lit_controls.light_levels.key = key;
+                scene.draw(lit_controls, &mut lit_pixels);
+                assert_ne!(previous, lit_pixels);
+            }
+        }
 
         controls.layers.guides = true;
         let both = scene.draw(controls, &mut pixels);

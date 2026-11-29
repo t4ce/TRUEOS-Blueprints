@@ -2,6 +2,7 @@ use glam::Vec3;
 
 #[cfg(test)]
 use crate::autobs::{BASE_YAW, camera_back};
+use crate::greeting::sky_light::dielectric_highlight;
 
 pub(super) const SIZE: usize = 64;
 #[cfg(test)]
@@ -57,23 +58,15 @@ impl Lighting {
         let wrap = ((key + 0.21) / 1.21).clamp(0.0, 1.0);
         let diffuse = AMBIENT + 0.73 * (0.56 * direct + 0.44 * wrap);
         // A scalar energy retains the moving sheen in the single-row lookup.
-        diffuse + self.highlight(normal, material.roughness, key) * (1.15 + 0.65 * direct)
+        diffuse
+            + dielectric_highlight(normal.dot(self.half), material.roughness, key)
+                * (1.15 + 0.65 * direct)
     }
 
     pub(super) fn dielectric_projection(&self, normal: Vec3, roughness: f32) -> f32 {
         let key = normal.dot(self.key);
         // Preserve the existing diffuse projection and add a restrained highlight.
-        key.clamp(-1.0, 1.0) + 0.50 * self.highlight(normal, roughness, key)
-    }
-
-    fn highlight(&self, normal: Vec3, roughness: f32, key: f32) -> f32 {
-        let h = normal.dot(self.half).clamp(0.0, 1.0);
-        let h2 = h * h;
-        let h4 = h2 * h2;
-        let h8 = h4 * h4;
-        let h16 = h8 * h8;
-        let rough = smooth((roughness - 0.28) / 0.44);
-        (0.28 * h16 * h16 * (1.0 - rough) + 0.10 * h8 * rough) * smooth((key + 0.015) / 0.315)
+        key.clamp(-1.0, 1.0) + 0.50 * dielectric_highlight(normal.dot(self.half), roughness, key)
     }
 }
 

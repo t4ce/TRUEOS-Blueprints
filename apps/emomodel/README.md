@@ -56,11 +56,14 @@ interpolated followers per guide. The two-tone lines round the turn at the scalp
 hold 3 px through the first half of the strand, and taper to 1 px. The last
 five links fade through reduced stroke coverage in the native depth pass.
 The solver samples at 10 Hz with 130% guide spread, on a TRUEOS worker lane
-when one is available. Each rendered frame interpolates the solved shape on
-the current head pose. This smooths the 100 ms physics interval while the avatar
-keeps its 45 Hz render target. Off pauses sampling and skips the hair draw.
+when one is available. Side-to-side spread reaches full weight 65% down each
+strand along the avatar's local X axis. Each rendered frame interpolates the
+solved shape on the current head pose. This smooths the 100 ms physics interval
+while the avatar keeps its 45 Hz render target. Off pauses sampling and skips
+the hair draw.
 The body collision surface follows the animated hips' heading through spins.
-Rotation speed adds a bounded rearward force with a slight upward lift.
+Rotation speed adds rearward airflow with slight lift. It angles the hair's
+launch rearward and reduces sideways lag during the turn.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, Trim light, or active MSAA changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
@@ -282,7 +285,7 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,849 triangles in three meshes and seven material sections.
+The GLB contains 23,805 triangles in three meshes and seven material sections.
 The cleaned face, body, and short-hair topology uses the canonical vertex slots
 and skin weights for the installed motion clips. Body skin uses the welded
 `AvatarSample_B-Hair-body-weld-review.blend` as its source geometry. The Blender

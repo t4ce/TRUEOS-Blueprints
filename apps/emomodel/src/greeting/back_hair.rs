@@ -7,7 +7,7 @@ use crate::hair_body::BodyBack;
 
 use super::{
     skin_study::Lighting,
-    sky_light::{encode_rgb, linear_rgb},
+    sky_light::{SATIN_ROUGHNESS, encode_rgb, linear_rgb},
 };
 
 pub(super) const LINE_COLORS: [[u8; 3]; 2] = [ROOT_SRGB, ACCENT_HAIR_SRGB];
@@ -20,7 +20,6 @@ pub(super) const VERTICES_PER_GUIDE: usize = 4 * PIECES_PER_GUIDE;
 pub(super) const INDICES_PER_GUIDE: usize = 6 * PIECES_PER_GUIDE;
 const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
-const SATIN_ROUGHNESS: f32 = 0.60;
 
 pub(super) fn satin_ramp() -> [[u8; 4]; SATIN_WIDTH] {
     let root = linear_rgb(ROOT_SRGB);

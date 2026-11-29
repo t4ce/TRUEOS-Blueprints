@@ -14,7 +14,13 @@ mod obstacle;
 #[path = "../shaders/raster.rs"]
 mod raster;
 mod scene;
+#[cfg(target_os = "linux")]
+#[path = "../../emomodel/src/greeting/sky_light.rs"]
+#[allow(dead_code)]
+mod sky_light;
 mod solver;
+#[cfg(target_os = "linux")]
+mod spin_clip;
 #[cfg(target_os = "trueos")]
 mod ui4;
 mod water;
@@ -71,6 +77,10 @@ pub(crate) struct Controls {
     pub(crate) tilt: f32,
     pub(crate) hair_motion: Option<HairMotion>,
     pub(crate) rod_tuning: hair_rope::RodTuning,
+    #[cfg(target_os = "linux")]
+    pub(crate) light_levels: sky_light::Levels,
+    #[cfg(target_os = "linux")]
+    pub(crate) light_kelvin: u16,
     #[cfg(target_os = "trueos")]
     pub(crate) paused: bool,
     pub(crate) speed_color: bool,
@@ -108,6 +118,10 @@ impl Default for Controls {
             tilt: 0.0,
             hair_motion,
             rod_tuning: hair_rope::RodTuning::default(),
+            #[cfg(target_os = "linux")]
+            light_levels: sky_light::Levels::default(),
+            #[cfg(target_os = "linux")]
+            light_kelvin: sky_light::DEFAULT_KELVIN,
             #[cfg(target_os = "trueos")]
             paused: false,
             speed_color: false,
@@ -138,12 +152,18 @@ fn main() -> Result<()> {
     let mut controls = Controls::default();
     let mut snapshot = None;
     let mut frames = None;
+    let mut spin_clip_path = None;
     let mut guides_overridden = false;
     let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--snapshot" => {
                 snapshot = Some(PathBuf::from(args.next().context("missing PNG path")?))
+            }
+            "--spin-clip" => {
+                spin_clip_path = Some(PathBuf::from(
+                    args.next().context("missing Spin clip path")?,
+                ))
             }
             "--frames" => {
                 let count = args
@@ -201,7 +221,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis. Hold A or D to orbit the camera. Move the mouse left or right to roll the avatar and up or down to tilt. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 5 cycles wiggle damping. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--spin-clip PATH] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis, ramping up to 112.5 degrees per second. Hold A or D to orbit the camera. Left-drag to roll or tilt the avatar. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 4 adjusts sheen, 5 cycles wiggle damping, and 6 adjusts Kelvin. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit.\n\nUse --spin-clip PATH to play the authored hip turn from a local GLB or VRMA once in the rod preview. Space replays the turn."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");
@@ -210,6 +230,16 @@ fn main() -> Result<()> {
             }
             _ => bail!("unknown option {arg}; use --help"),
         }
+    }
+
+    if spin_clip_path.is_some() {
+        ensure!(
+            cfg!(target_os = "linux")
+                && controls.hair_motion == Some(HairMotion::Rod)
+                && !controls.water
+                && snapshot.is_none(),
+            "--spin-clip requires the interactive Ubuntu bending-rod preview"
+        );
     }
 
     if let Some(path) = snapshot {
@@ -262,12 +292,15 @@ fn main() -> Result<()> {
 
     #[cfg(target_os = "linux")]
     {
-        let mut scene = scene::Scene::new(WIDTH, HEIGHT, controls)?;
-        host::run(WIDTH, HEIGHT, controls, frames, |controls, pixels| {
-            scene.advance(controls);
-            scene.draw(controls, pixels);
-            Ok(())
-        })
+        let spin_clip = spin_clip_path
+            .as_deref()
+            .map(spin_clip::SpinClip::load)
+            .transpose()?;
+        if let Some(clip) = &spin_clip {
+            controls.body_yaw = clip.yaw_at(0.0);
+        }
+        let scene = scene::Scene::new(WIDTH, HEIGHT, controls)?;
+        host::run(WIDTH, HEIGHT, controls, frames, scene, spin_clip)
     }
     #[cfg(target_os = "trueos")]
     {

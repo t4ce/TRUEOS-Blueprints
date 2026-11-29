@@ -11,6 +11,10 @@ pub(super) const MIN_KELVIN: u16 = 2200;
 pub(super) const MAX_KELVIN: u16 = 9000;
 pub(super) const DEFAULT_KELVIN: u16 = 6500;
 const KELVIN_STEP: u16 = 400;
+pub(super) const SATIN_ROUGHNESS: f32 = 0.60;
+const HAIR_AMBIENT: f32 = 0.80;
+const HAIR_SHEEN_GAIN: f32 = 1.8;
+const HAIR_SKY_RESPONSE: f32 = 0.15;
 
 // Planck radiance integrated at 380–780 nm with the CIE 1931 2° observer
 // from studies/sky/sunlight.js, then normalized to Y=1 in linear sRGB.
@@ -115,6 +119,7 @@ impl Default for Levels {
 pub(super) struct SkyLight {
     pub(super) key: Key,
     pub(super) firefly: bool,
+    sheen_strength: f32,
     key_tint: Vec3,
     view_back: Vec3,
     key_direction: Vec3,
@@ -138,6 +143,7 @@ impl SkyLight {
         Self {
             key: levels.key,
             firefly: levels.firefly,
+            sheen_strength,
             key_tint: levels.key.color() - Vec3::ONE,
             view_back,
             key_direction,
@@ -150,6 +156,40 @@ impl SkyLight {
 
     pub(super) fn key_direction(&self) -> Vec3 {
         self.key_direction
+    }
+
+    pub(super) fn satin_line_colors(&self, colors: [[u8; 3]; 2], rear: Vec3) -> [[u8; 3]; 2] {
+        // Treat the curtain of hair as one broad surface for its satin sheen.
+        let rear = rear.normalize_or_zero();
+        let half = (self.key_direction + self.view_back).normalize_or_zero();
+        let sheen = dielectric_highlight(
+            rear.dot(half),
+            SATIN_ROUGHNESS,
+            rear.dot(self.key_direction),
+        ) * self.sheen_strength
+            * HAIR_SHEEN_GAIN;
+        // Use the skin's sky response as illumination filtered by the hair color.
+        let environment = Vec3::ONE.lerp(
+            self.environment(rear, Vec3::ONE, Vec3::ONE),
+            HAIR_SKY_RESPONSE,
+        );
+        colors.map(|color| {
+            let base = linear_rgb(color);
+            let tinted = self.key_light(base, base, HAIR_AMBIENT);
+            encode_rgb(tinted * ((1.0 + sheen) * environment))
+        })
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(super) fn satin_bend_colors(&self, colors: [[u8; 3]; 2]) -> [[u8; 3]; 2] {
+        if self.sheen_strength == 0.0 {
+            return colors;
+        }
+        // Pale fringe stripe in AvatarSample_B-body-base-color-4096.png at (2291, 994).
+        let sample = linear_rgb([216, 202, 233]);
+        let highlight = self.key_light(sample, sample, HAIR_AMBIENT);
+        let amount = (self.sheen_strength * 1.8).min(1.0);
+        colors.map(|color| encode_rgb(linear_rgb(color).lerp(highlight, amount)))
     }
 
     pub(super) fn apply(
@@ -200,6 +240,20 @@ impl SkyLight {
             self.sky_cos * direction.z - self.sky_sin * direction.x,
         )
     }
+}
+
+pub(crate) fn dielectric_highlight(half_alignment: f32, roughness: f32, key: f32) -> f32 {
+    let smooth = |value: f32| {
+        let t = value.clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let h = half_alignment.clamp(0.0, 1.0);
+    let h2 = h * h;
+    let h4 = h2 * h2;
+    let h8 = h4 * h4;
+    let h16 = h8 * h8;
+    let rough = smooth((roughness - 0.28) / 0.44);
+    (0.28 * h16 * h16 * (1.0 - rough) + 0.10 * h8 * rough) * smooth((key + 0.015) / 0.315)
 }
 
 pub(super) fn linear_rgb(channels: [u8; 3]) -> Vec3 {
@@ -278,6 +332,22 @@ fn reflection_texel(x: usize, y: usize) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(target_os = "linux")]
+    fn bend_highlight_reaches_the_authored_fringe_swatch() {
+        let colors = [[42, 32, 61], [92, 78, 111]];
+        let light = SkyLight::new(Vec3::Z, Levels::default());
+        assert_eq!(light.satin_bend_colors(colors), [[216, 202, 233]; 2]);
+        let unlit = SkyLight::new(
+            Vec3::Z,
+            Levels {
+                sheen: 0,
+                ..Levels::default()
+            },
+        );
+        assert_eq!(unlit.satin_bend_colors(colors), colors);
+    }
 
     #[test]
     fn key_modes_tint_only_direct_light_even_at_zero_sky() {

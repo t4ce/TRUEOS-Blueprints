@@ -7,7 +7,8 @@ const NOD_SECONDS: f32 = 1.40;
 const NOD_KEY_COUNT: u32 = 85;
 pub(super) const ARM_RECOVERY_SECONDS: f32 = 1.0;
 pub(super) const SAMPLE_HZ: u32 = 45;
-const HAIR_VERTICES: usize = 2_308;
+const HAIR_VERTICES: usize = 3_049;
+const PRUNED_HAIR_VERTICES: usize = 2_308;
 const SHORT_PRUNED_HAIR_VERTICES: usize = 8_522;
 const LEGACY_HAIR_VERTICES: usize = 9_263;
 const RETIRED_SHORT_HAIR: [Range<usize>; 2] = [1310..1502, 3451..4000];
@@ -79,7 +80,7 @@ struct Section {
     joints: Vec<Joint>,
 }
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Vertex {
     position: Vec3,
     normal: Vec3,
@@ -131,7 +132,7 @@ impl Animation {
         let avatar = gltf::Gltf::from_slice(avatar_glb).context("parse embedded humanoid GLB")?;
         let mut animation = Self::load_rig(&avatar, materials)?;
         let mut clip_rig = Self::load_rig(&asset, materials)?;
-        animation.trim_legacy_clip_hair(&mut clip_rig, materials);
+        animation.adapt_legacy_clip_hair(&mut clip_rig, materials);
         if avatar_glb == crate::HUMANOID_GLB {
             animation.adapt_legacy_inner_leg(&mut clip_rig, materials);
         }
@@ -486,7 +487,7 @@ impl Animation {
         self.matches_rig(other, Vertex::eq)
     }
 
-    fn trim_legacy_clip_hair(&self, clip: &mut Self, materials: &[&str]) {
+    fn adapt_legacy_clip_hair(&self, clip: &mut Self, materials: &[&str]) {
         let Some(hair) = materials
             .iter()
             .position(|&name| name == crate::mesh::HAIR_MATERIAL)
@@ -494,8 +495,11 @@ impl Animation {
             return;
         };
         let old_hair = &mut clip.sections[hair].vertices;
-        let target_count = self.sections[hair].vertices.len();
-        if !matches!(target_count, HAIR_VERTICES | SHORT_PRUNED_HAIR_VERTICES) {
+        let target = &self.sections[hair].vertices;
+        if !matches!(
+            target.len(),
+            HAIR_VERTICES | PRUNED_HAIR_VERTICES | SHORT_PRUNED_HAIR_VERTICES
+        ) {
             return;
         }
 
@@ -505,10 +509,17 @@ impl Animation {
                 drop(old_hair.drain(range));
             }
         }
-        if target_count == HAIR_VERTICES && old_hair.len() == SHORT_PRUNED_HAIR_VERTICES {
+        if target.len() != SHORT_PRUNED_HAIR_VERTICES
+            && old_hair.len() == SHORT_PRUNED_HAIR_VERTICES
+        {
             for range in RETIRED_BACK_HAIR.into_iter().rev() {
                 drop(old_hair.drain(range));
             }
+        }
+        if target.len() == HAIR_VERTICES && old_hair.len() == PRUNED_HAIR_VERTICES {
+            // The restored short hair is appended in the embedded asset. Clips
+            // supply joint motion, so use the embedded skin for that suffix.
+            old_hair.extend_from_slice(&target[PRUNED_HAIR_VERTICES..]);
         }
     }
 
@@ -905,10 +916,11 @@ mod tests {
     }
 
     #[test]
-    fn both_legacy_hair_revisions_keep_their_compatible_rig() {
+    fn legacy_hair_revisions_keep_their_compatible_rig() {
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let canonical = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
         for (stages, expected_count) in [
+            (&[][..], PRUNED_HAIR_VERTICES),
             (&[RETIRED_BACK_HAIR][..], SHORT_PRUNED_HAIR_VERTICES),
             (
                 &[RETIRED_BACK_HAIR, RETIRED_SHORT_HAIR][..],
@@ -916,6 +928,7 @@ mod tests {
             ),
         ] {
             let mut legacy = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
+            legacy.sections[2].vertices.truncate(PRUNED_HAIR_VERTICES);
             for range in stages.iter().flatten() {
                 legacy.sections[2].vertices.splice(
                     range.start..range.start,
@@ -929,7 +942,7 @@ mod tests {
                 );
             }
             assert_eq!(legacy.sections[2].vertices.len(), expected_count);
-            canonical.trim_legacy_clip_hair(&mut legacy, &PREVIEW_MATERIALS);
+            canonical.adapt_legacy_clip_hair(&mut legacy, &PREVIEW_MATERIALS);
             assert!(canonical.compatible_rig(&legacy));
             legacy.sections[2].vertices[1502].joints[0] ^= 1;
             assert!(!canonical.compatible_rig(&legacy));

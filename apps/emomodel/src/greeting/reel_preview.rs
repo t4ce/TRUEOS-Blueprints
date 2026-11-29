@@ -1169,8 +1169,14 @@ impl<'a> Preview<'a> {
             ATLAS_HEIGHT + finish_rows,
             CONTACT_ROW + finish_rows,
         )?;
-        for (column, color) in back_hair::LINE_COLORS.into_iter().enumerate() {
-            palette.set(HAIR_PALETTE_COLUMN + column, HAIR_PALETTE_ROW, color);
+        if self.hair_enabled {
+            let colors = sky.satin_line_colors(
+                back_hair::LINE_COLORS,
+                pose.head_from_bind.z_axis.truncate(),
+            );
+            for (column, color) in colors.into_iter().enumerate() {
+                palette.set(HAIR_PALETTE_COLUMN + column, HAIR_PALETTE_ROW, color);
+            }
         }
         let [width, height] = palette.extent();
         // Keep the atlas copy the same for both trim lighting modes.

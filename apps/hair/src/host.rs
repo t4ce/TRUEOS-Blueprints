@@ -10,14 +10,19 @@ use libloading::Library;
 use crate::{
     Controls, TILT_LIMIT,
     hair_rope::{HairMotion, WIGGLE_DAMPING_LEVELS, WIND_HEADING_COUNT},
+    scene::Scene,
+    sky_light::{Key, MAX_KELVIN, MIN_KELVIN},
+    spin_clip::SpinClip,
 };
 
 const TARGET_HZ: u64 = 45;
 const FRAME_TIME: Duration = Duration::from_nanos(1_000_000_000 / TARGET_HZ);
-const HELP: &str = "Hold A/D to orbit · Mouse wheel zooms · Mouse left/right rolls · down tilts forward · up tilts back";
+const HELP: &str =
+    "Hold A/D to orbit · Mouse wheel zooms · Left-drag sideways to roll or vertically to tilt";
 const SPIN_KEYS: &str = "Hold J/K to spin the avatar · ramps from 45°/s to 112.5°/s";
 const ROD_KEYS: &str =
     "1 wind strength · 2 wind direction · 5 wiggle damping · Shift reverses number steps";
+const LIGHT_KEYS: &str = "4 sheen · 6 Kelvin +400 K · Shift reverses number steps";
 const WATER_KEYS: &str = "I/K volume  J/L flow speed  U/O viscosity";
 const RADIANS_PER_PIXEL: f32 = 0.008;
 const TURN_RADIANS_PER_SECOND: f32 = std::f32::consts::FRAC_PI_4;
@@ -27,12 +32,15 @@ const ZOOM_PER_NOTCH: f32 = 1.15;
 const FARTHEST_ZOOM: f32 = 1.0 / 3.0;
 const WIND_STRENGTH_MAX: u8 = 100;
 const WIND_STRENGTH_STEP: u8 = 10;
+const MAX_SHEEN: u8 = 9;
+const KELVIN_STEP: u16 = 400;
 
 #[derive(Default)]
 struct TurnKeys {
     orbit: [bool; 2],
     spin: [bool; 2],
     spin_ramp_elapsed: f32,
+    replay_spin: bool,
 }
 
 impl TurnKeys {
@@ -87,7 +95,8 @@ pub(crate) fn run(
     height: u32,
     mut controls: Controls,
     frames: Option<usize>,
-    mut draw: impl FnMut(Controls, &mut [u8]) -> Result<()>,
+    mut scene: Scene,
+    spin_clip: Option<SpinClip>,
 ) -> Result<()> {
     let pitch = c_int::try_from(width.checked_mul(4).context("window width is too large")?)?;
     let size = (pitch as usize)
@@ -105,29 +114,72 @@ pub(crate) fn run(
     if controls.water {
         eprintln!("Hair · {WATER_KEYS}");
     } else {
-        eprintln!("Hair · {SPIN_KEYS}");
+        if let Some(clip) = &spin_clip {
+            eprintln!("Hair · Spin clip {:.3}s · Space replays", clip.duration());
+        } else {
+            eprintln!("Hair · {SPIN_KEYS}");
+        }
         if rod_controls_active(&controls) {
             eprintln!("Hair · {ROD_KEYS}");
+            eprintln!("Hair · {LIGHT_KEYS}");
         }
     }
     let mut fps = None;
     let mut turns = TurnKeys::default();
-    video.set_title(&window_title(&controls, fps));
+    video.set_title(&window_title(&controls, fps, spin_clip.is_some()));
     let mut pixels = vec![0; size];
     let mut shown = 0;
     let mut report_count = 0;
     let mut report_start = Instant::now();
     let mut previous_frame = report_start;
+    let mut spin_start = report_start;
+    let mut last_spin_frame = None;
+    let spin_intervals = spin_clip
+        .as_ref()
+        .map(|clip| (clip.duration() * TARGET_HZ as f32).round().max(1.0) as usize);
     while frames.is_none_or(|limit| shown < limit) {
         let now = Instant::now();
         let previous_tuning = controls.rod_tuning;
+        let previous_lights = controls.light_levels;
         if !video.poll(&mut controls, &mut turns) {
             break;
         }
         turns.advance(&mut controls, now.duration_since(previous_frame));
         previous_frame = now;
 
-        draw(controls, &mut pixels)?;
+        let mut posed = controls;
+        if let Some((clip, intervals)) = spin_clip.as_ref().zip(spin_intervals) {
+            if std::mem::take(&mut turns.replay_spin) {
+                spin_start = now;
+                last_spin_frame = None;
+                scene.reset_rods(Controls {
+                    body_yaw: clip.yaw_at(0.0),
+                    ..controls
+                })?;
+            }
+            let frame =
+                (now.duration_since(spin_start).as_nanos() / FRAME_TIME.as_nanos()) as usize;
+            let angle_at = |frame: usize| {
+                clip.yaw_at(clip.duration() * (frame.min(intervals) as f32 / intervals as f32))
+            };
+            // Catch up a few simulation frames after a slow draw. Keep the
+            // authored playback clock in sync after a long window stall.
+            let first = last_spin_frame
+                .map_or(0, |last| last + 1)
+                .max(frame.saturating_sub(4));
+            for step in first..=frame {
+                posed.body_yaw = angle_at(step);
+                scene.advance(posed);
+            }
+            if frame >= intervals && last_spin_frame.is_none_or(|last| last < intervals) {
+                eprintln!("Hair · Spin clip finished · Space replays");
+            }
+            last_spin_frame = Some(frame);
+            posed.body_yaw = angle_at(frame);
+        } else {
+            scene.advance(posed);
+        }
+        scene.draw(posed, &mut pixels);
         video.present(&pixels, pitch)?;
         shown += 1;
         report_count += 1;
@@ -138,8 +190,11 @@ pub(crate) fn run(
             report_start = Instant::now();
             report_count = 0;
         }
-        if report_due || previous_tuning != controls.rod_tuning {
-            video.set_title(&window_title(&controls, fps));
+        if report_due
+            || previous_tuning != controls.rod_tuning
+            || previous_lights != controls.light_levels
+        {
+            video.set_title(&window_title(&controls, fps, spin_clip.is_some()));
         }
         thread::sleep(FRAME_TIME.saturating_sub(now.elapsed()));
     }
@@ -149,7 +204,7 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn window_title(controls: &Controls, fps: Option<f32>) -> String {
+fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> String {
     let fps = fps.map_or_else(String::new, |fps| format!(" · {fps:.1} FPS"));
     if controls.water {
         format!(
@@ -157,8 +212,19 @@ fn window_title(controls: &Controls, fps: Option<f32>) -> String {
             controls.water_volume, controls.flow.speed, controls.flow.viscosity,
         )
     } else if rod_controls_active(controls) {
+        let spin = if spin_clip {
+            "Spin clip · Space replay"
+        } else {
+            "J/K spin"
+        };
+        let light = match controls.light_levels.key {
+            Key::Neutral => "White".to_owned(),
+            Key::Sunrise => "Sunrise".to_owned(),
+            Key::Kelvin(temperature) => format!("Kelvin {temperature} K (6)"),
+        };
         format!(
-            "Hair guides{fps} · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · Wind {}% toward {} (1/2)",
+            "Hair guides{fps} · {light} · Sheen {}/{MAX_SHEEN} (4) · {spin} · A/D orbit · Root 3px · Taper from 50% · Wiggle damping {}/{} (5) · Wind {}% toward {} (1/2)",
+            controls.light_levels.sheen,
             controls.rod_tuning.damping_level,
             WIGGLE_DAMPING_LEVELS.len() - 1,
             controls.rod_tuning.wind_strength_percent,
@@ -201,9 +267,27 @@ fn rod_key(controls: &mut Controls, scancode: i32, repeat: bool, modifiers: u16)
             let heading = &mut controls.rod_tuning.wind_heading;
             *heading = cycle_index(*heading, WIND_HEADING_COUNT, backward);
         }
+        KEY_4 => {
+            let sheen = &mut controls.light_levels.sheen;
+            *sheen = cycle_index(*sheen, MAX_SHEEN + 1, backward);
+        }
         KEY_5 => {
             let level = &mut controls.rod_tuning.damping_level;
             *level = cycle_index(*level, WIGGLE_DAMPING_LEVELS.len() as u8, backward);
+        }
+        KEY_6 => {
+            controls.light_kelvin = if backward {
+                controls
+                    .light_kelvin
+                    .saturating_sub(KELVIN_STEP)
+                    .max(MIN_KELVIN)
+            } else {
+                controls
+                    .light_kelvin
+                    .saturating_add(KELVIN_STEP)
+                    .min(MAX_KELVIN)
+            };
+            controls.light_levels.key = Key::Kelvin(controls.light_kelvin);
         }
         _ => (),
     }
@@ -240,12 +324,16 @@ const KEY_DOWN: u32 = 0x300;
 const KEY_UP: u32 = 0x301;
 const MOUSE_MOTION: u32 = 0x400;
 const MOUSE_WHEEL: u32 = 0x403;
+const MOUSE_LEFT_MASK: u32 = 1; // SDL_BUTTON_LMASK
 const MOUSE_WHEEL_FLIPPED: u32 = 1;
 const KEY_A: i32 = 4;
 const KEY_D: i32 = 7;
 const KEY_1: i32 = 30;
 const KEY_2: i32 = 31;
+const KEY_4: i32 = 33;
 const KEY_5: i32 = 34;
+const KEY_6: i32 = 35;
+const KEY_SPACE: i32 = 44;
 const KEY_I: i32 = 12;
 const KEY_J: i32 = 13;
 const KEY_K: i32 = 14;
@@ -292,6 +380,18 @@ struct MouseMotionEvent {
     y: i32,
     xrel: i32,
     yrel: i32,
+}
+
+impl MouseMotionEvent {
+    fn apply_drag(self, controls: &mut Controls) {
+        if self.state & MOUSE_LEFT_MASK == 0 {
+            return;
+        }
+        controls.roll = (controls.roll + self.xrel as f32 * RADIANS_PER_PIXEL)
+            .rem_euclid(std::f32::consts::TAU);
+        controls.tilt =
+            (controls.tilt + self.yrel as f32 * RADIANS_PER_PIXEL).clamp(-TILT_LIMIT, TILT_LIMIT);
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -463,13 +563,7 @@ impl Video {
                     WINDOW_FOCUS_LOST => *turns = TurnKeys::default(),
                     _ => (),
                 },
-                MOUSE_MOTION => {
-                    let motion = unsafe { event.mouse };
-                    controls.roll = (controls.roll + motion.xrel as f32 * RADIANS_PER_PIXEL)
-                        .rem_euclid(std::f32::consts::TAU);
-                    controls.tilt = (controls.tilt + motion.yrel as f32 * RADIANS_PER_PIXEL)
-                        .clamp(-TILT_LIMIT, TILT_LIMIT);
-                }
+                MOUSE_MOTION => unsafe { event.mouse }.apply_drag(controls),
                 MOUSE_WHEEL => {
                     // SDL 2.0.18 added the fractional deltas after the stable wheel fields.
                     let precise_y = self
@@ -481,6 +575,9 @@ impl Video {
                 kind @ (KEY_DOWN | KEY_UP) => {
                     let key = unsafe { event.key };
                     let pressed = kind == KEY_DOWN;
+                    if pressed && key.repeat == 0 && key.scancode == KEY_SPACE {
+                        turns.replay_spin = true;
+                    }
                     if turns.set(key.scancode, pressed, key.repeat != 0, controls.water) || !pressed
                     {
                         continue;
@@ -621,6 +718,33 @@ mod tests {
     }
 
     #[test]
+    fn mouse_motion_rolls_and_tilts_only_during_a_left_drag() {
+        let mut controls = Controls::default();
+        let mut motion = MouseMotionEvent {
+            kind: MOUSE_MOTION,
+            timestamp: 0,
+            window_id: 0,
+            which: 0,
+            state: 0,
+            x: 100,
+            y: 100,
+            xrel: 20,
+            yrel: -30,
+        };
+        motion.apply_drag(&mut controls);
+        assert_eq!((controls.roll, controls.tilt), (0.0, 0.0));
+
+        motion.state = MOUSE_LEFT_MASK;
+        motion.apply_drag(&mut controls);
+        let drag_pose = (20.0 * RADIANS_PER_PIXEL, -30.0 * RADIANS_PER_PIXEL);
+        assert_eq!((controls.roll, controls.tilt), drag_pose);
+
+        motion.state = 0;
+        motion.apply_drag(&mut controls);
+        assert_eq!((controls.roll, controls.tilt), drag_pose);
+    }
+
+    #[test]
     fn wheel_zoom_honors_the_close_limit_and_fractional_direction() {
         let mut wheel = MouseWheelEvent {
             kind: MOUSE_WHEEL,
@@ -692,15 +816,43 @@ mod tests {
             ..Controls::default()
         };
         assert_eq!(
-            window_title(&controls, None),
-            "Hair guides · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · Wind 0% toward +X/+Z (1/2)"
+            window_title(&controls, None, false),
+            "Hair guides · White · Sheen 5/9 (4) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 0/4 (5) · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
         rod_key(&mut controls, KEY_5, false, 0);
         assert_eq!(
-            window_title(&controls, Some(45.0)),
-            "Hair guides · 45.0 FPS · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · Wind 10% toward +X/+Z (1/2)"
+            window_title(&controls, Some(45.0), false),
+            "Hair guides · 45.0 FPS · White · Sheen 5/9 (4) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wiggle damping 1/4 (5) · Wind 10% toward +X/+Z (1/2)"
         );
+    }
+
+    #[test]
+    fn kelvin_and_sheen_keys_step_without_repeats() {
+        let mut controls = Controls {
+            hair_motion: Some(HairMotion::Rod),
+            water: false,
+            light_kelvin: MAX_KELVIN - KELVIN_STEP,
+            ..Controls::default()
+        };
+        rod_key(&mut controls, KEY_6, true, 0);
+        assert_eq!(controls.light_levels.key, Key::Neutral);
+        rod_key(&mut controls, KEY_6, false, 0);
+        rod_key(&mut controls, KEY_6, false, 0);
+        assert_eq!(controls.light_levels.key, Key::Kelvin(MAX_KELVIN));
+        assert!(window_title(&controls, None, false).contains("Kelvin 9000 K (6)"));
+        rod_key(&mut controls, KEY_6, false, MOD_SHIFT);
+        assert_eq!(
+            controls.light_levels.key,
+            Key::Kelvin(MAX_KELVIN - KELVIN_STEP)
+        );
+
+        controls.light_levels.sheen = MAX_SHEEN;
+        rod_key(&mut controls, KEY_4, false, 0);
+        rod_key(&mut controls, KEY_4, true, 0);
+        assert_eq!(controls.light_levels.sheen, 0);
+        rod_key(&mut controls, KEY_4, false, MOD_SHIFT);
+        assert_eq!(controls.light_levels.sheen, MAX_SHEEN);
     }
 
     #[test]
@@ -728,9 +880,10 @@ mod tests {
             ..Controls::default()
         };
         let initial_tuning = controls.rod_tuning;
-        const RETIRED_STYLE_KEYS: [i32; 10] = [
+        let initial_lights = controls.light_levels;
+        const RETIRED_STYLE_KEYS: [i32; 11] = [
             11, 12, 13, 14, 20, 29, // H/I/J/K/U/Z
-            36, 37, 38, 39, // 7/8/9/0
+            32, 36, 37, 38, 39, // 3/7/8/9/0
         ];
         const KEYPAD_FIVE: i32 = 93;
         const KEYPAD_SIX: i32 = 94;
@@ -741,14 +894,11 @@ mod tests {
             KEY_A,
             KEY_D,
             KEY_L,
-            35,
             KEYPAD_FIVE,
             KEYPAD_SIX,
             KEYPAD_SEVEN,
             KEYPAD_EIGHT,
             KEYPAD_ZERO,
-            32,
-            33,
             43,
         ]
         .into_iter()
@@ -757,19 +907,22 @@ mod tests {
             rod_key(&mut controls, scancode, false, 0);
         }
         assert!(controls.rod_tuning == initial_tuning);
+        assert_eq!(controls.light_levels, initial_lights);
 
         controls.water = true;
-        for scancode in [KEY_1, KEY_2, KEY_5] {
+        for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6] {
             rod_key(&mut controls, scancode, false, 0);
         }
         assert!(controls.rod_tuning == initial_tuning);
+        assert_eq!(controls.light_levels, initial_lights);
         controls.water = false;
         for motion in [Some(HairMotion::Spring), Some(HairMotion::Rope), None] {
             controls.hair_motion = motion;
-            for scancode in [KEY_1, KEY_2, KEY_5] {
+            for scancode in [KEY_1, KEY_2, KEY_4, KEY_5, KEY_6] {
                 rod_key(&mut controls, scancode, false, 0);
             }
             assert!(controls.rod_tuning == initial_tuning);
+            assert_eq!(controls.light_levels, initial_lights);
         }
     }
 }

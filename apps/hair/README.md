@@ -28,11 +28,20 @@ and the demo makes no network requests.
 
 The rod preview opens on a close-up of the hair, with room for the scalp
 and tips. Hold `J` or `K` to spin the avatar around the vertical axis.
-The spin ramps up to 112.5° per second.
-Hold `A` or `D` to orbit the camera. Move the mouse left or right to roll
-the avatar in the screen plane. Move down to tilt her toward the camera or
-up to tilt her back to horizontal. Scroll down to pull back and up to return
-to the starting close-up. Use the window close button to exit.
+The spin ramps from 45° to 112.5° per second over 0.3 seconds.
+Hold `A` or `D` to orbit the camera. Hold the left mouse button and drag
+left or right to roll the avatar or up and down to tilt. Scroll down to pull
+back and up to return to the starting close-up. Use the window close button
+to exit.
+
+The hair lines use the same sky lighting as EmoModel's skin with a subtle
+material response. Press `4` to step Sheen from 0 to 9. Press `6` to select
+Kelvin and step the temperature by 400 K. Hold `Shift` to step backward.
+
+On Ubuntu, use `--spin-clip PATH` to play the hips turn from a local GLB or
+VRMA clip once at its authored timing. The preview applies the rotation to
+its fixed test pose. Press `Space` to replay. EmoModel's Spin comes from
+`VRMA_05.vrma`. Animation credits to pixiv Inc.'s VRoid Project.
 The bending rod is the default. Shorter guides use the existing length-based
 resolution of eight links per 0.68 m, with a minimum of four. Above 87.5% of the
 longest authored guide's rest length, resolution ramps up to twelve links.
@@ -46,15 +55,17 @@ Rod motion runs at 90% of the original speed.
 - Guide repulsion runs at 130% of its baseline strength. The solver estimates
   density at four points along each guide on each physics update.
   The spread weight tops out at 90% along each guide, stays at full weight
-  through the tip, and falls off logarithmically toward the root.
+  through the tip, and falls off logarithmically toward the root. Side-to-side
+  spread along the avatar's local X axis reaches full weight 65% down the strand.
 - `1` cycles baseline wind strength from 0% to 100% in 10-point steps.
   A gust travels across the guides in world space about every 5.6 seconds,
   peaking at 70% above the baseline before settling back. `2` cycles eight
   horizontal world directions, 45° apart. Hold
   `Shift` to step backward. Wind starts at 0% with its heading toward +X/+Z.
 - Spinning or rolling the avatar adds a rearward gust with a slight upward
-  lift. Its strength follows the avatar's turn speed and fades as it comes
-  to rest.
+  lift. It angles the first moving links back from the scalp and reduces the
+  sideways lag during the turn. Its strength follows the turn speed even at
+  0% ambient wind and fades as the avatar comes to rest.
 - Physics runs at a fixed 10 Hz. Hairlines interpolate between solved guide
   poses at the 45 FPS render target with about 100 ms of display delay.
 - Top-row `5` cycles wiggle damping from `0/4` (the original tip settling) to
@@ -76,8 +87,11 @@ Rod motion runs at 90% of the original speed.
   points near the headband and end at different positions along the final
   link, with a small independent sway at the tips.
 - The line renderer uses up to three extra points to round each guide's
-  launch turn at the scalp. Follower roots and all tips use subtle midpoint
-  rounding.
+  launch turn at the scalp. Follower roots and tips use subtle midpoint
+  rounding. The local preview also rounds the sharpest shoulder contact on
+  each strand with two short pieces when they clear the collision shapes. The
+  pale fringe swatch from the original atlas fades in and out across 8% of the
+  strand around that bend. Sheen controls the peak color.
 
 The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter

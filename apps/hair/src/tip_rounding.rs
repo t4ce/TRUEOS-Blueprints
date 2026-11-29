@@ -32,7 +32,7 @@ pub(crate) fn for_each_rounded_span(
     let mut pieces = 0;
     if let RootRounding::Launch { fade_links } = root
         && first_tip_link >= 2
-        && let Some(turn) = rounded_root_turn(points[0], points[1], points[2])
+        && let Some(turn) = rounded_turn(points[0], points[1], points[2], MAX_ROOT_TURN_TRIM)
     {
         if links - 2 >= fade_links {
             let [first, second] = turn.thirds();
@@ -97,15 +97,32 @@ impl RootTurn {
     }
 }
 
-fn rounded_root_turn(start: StrandPoint, joint: StrandPoint, end: StrandPoint) -> Option<RootTurn> {
+pub(crate) fn shoulder_fillet(before: Vec3, joint: Vec3, after: Vec3) -> Option<[Vec3; 3]> {
+    let point = |position| StrandPoint {
+        position,
+        progress: 0.0,
+    };
+    let turn = rounded_turn(point(before), point(joint), point(after), 0.020)?;
+    Some([
+        turn.entry.position,
+        turn.middle.position,
+        turn.exit.position,
+    ])
+}
+
+fn rounded_turn(
+    start: StrandPoint,
+    joint: StrandPoint,
+    end: StrandPoint,
+    max_trim: f32,
+) -> Option<RootTurn> {
     let incoming = joint.position - start.position;
     let outgoing = end.position - joint.position;
     let direction_in = incoming.try_normalize()?;
     let direction_out = outgoing.try_normalize()?;
     // Ease the trim in between about 20° and 60° of bend.
     let strength = ((0.94 - direction_in.dot(direction_out)) / 0.44).clamp(0.0, 1.0);
-    let trim = strength
-        * (ROOT_TURN_TRIM * incoming.length().min(outgoing.length())).min(MAX_ROOT_TURN_TRIM);
+    let trim = strength * (ROOT_TURN_TRIM * incoming.length().min(outgoing.length())).min(max_trim);
     if trim < 0.0001 {
         return None;
     }

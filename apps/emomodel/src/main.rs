@@ -39,7 +39,7 @@ mod greeting {
     mod pupil;
     mod reel;
     mod skirt_heart;
-    mod sky_light;
+    pub(super) mod sky_light;
 }
 #[cfg(any(target_os = "trueos", test))]
 mod greeting_motion;

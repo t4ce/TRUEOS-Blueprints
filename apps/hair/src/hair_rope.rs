@@ -6,7 +6,7 @@ use std::{
 use glam::{IVec3, Mat4, Quat, Vec3};
 
 use crate::{
-    hair_rod::{HeadbandFixation, Rod, RodEffects},
+    hair_rod::{HeadbandFixation, Rod, RodEffects, TurnFlow},
     hair_spring::Spring,
     obstacle::{
         HAIR_CLEARANCE as CLEARANCE, HEAD, HEAD_CENTER, downward_head_exit, preview_hair_contact,
@@ -39,6 +39,7 @@ const TURN_WIND_GAIN: f32 = 1.65;
 const MAX_TURN_WIND: f32 = 4.2;
 const TURN_WIND_RESPONSE_SECONDS: f32 = 0.15;
 const TURN_WIND_LIFT: f32 = 0.22;
+const FULL_TURN_FLOW_ACCELERATION: f32 = 3.0;
 const GUST_HZ: f32 = 0.18;
 const GUST_WAVELENGTH: f32 = 1.35;
 const GUST_GAIN: f32 = 0.70;
@@ -60,6 +61,7 @@ const UPRIGHT_FIXATION_PERCENT: f32 = 50.0;
 const FIXATION_VERTICAL_ALIGNMENT: f32 = 0.965_925_8;
 const SPREAD_STATIONS: usize = 4;
 const SPREAD_PEAK_PROGRESS: f32 = 0.90;
+const LATERAL_SPREAD_PEAK_PROGRESS: f32 = 0.65;
 const SPREAD_RADIUS: f32 = 0.11;
 const SPREAD_NEIGHBOR_SCALE: f32 = 5.0;
 const MAX_SPREAD_ACCELERATION: f32 = 13.0;
@@ -199,6 +201,7 @@ pub(crate) struct RopeGuides {
     wind_baseline: Vec3,
     turn_wind: f32,
     gust_phase: f32,
+    lateral_spread_deltas: [[f32; MAX_SEGMENTS + 1]; MAX_SEGMENTS + 1],
     density: [HashMap<IVec3, DensityCell>; SPREAD_STATIONS],
 }
 
@@ -405,7 +408,10 @@ impl RopeGuides {
                     link_length,
                     gust_gain: 1.0,
                     spread_weights: std::array::from_fn(|index| {
-                        spread_weight(rest_units_at(index.min(segments)) / rest_units)
+                        spread_weight(
+                            rest_units_at(index.min(segments)) / rest_units,
+                            SPREAD_PEAK_PROGRESS,
+                        )
                     }),
                     spread_acceleration: [Vec3::ZERO; MAX_SEGMENTS + 1],
                     chain: Chain::new(motion, points),
@@ -430,6 +436,7 @@ impl RopeGuides {
             wind_baseline: Vec3::ZERO,
             turn_wind: 0.0,
             gust_phase: 0.0,
+            lateral_spread_deltas: lateral_spread_deltas(motion),
             density: Default::default(),
         }
     }
@@ -547,8 +554,15 @@ impl RopeGuides {
                 .interpolate(next_pose, step as f32 / SUBSTEPS as f32);
             let spawn_direction = pose.direction_to_world(Vec3::NEG_Y);
             let fixation = HeadbandFixation::new(fixation_percent_for(spawn_direction) / 100.0);
-            let turn_wind = self.turn_wind
-                * (pose.body_rotation * Vec3::Z + TURN_WIND_LIFT * Vec3::Y);
+            let rear = pose.body_rotation * Vec3::Z;
+            let turn_wind = self.turn_wind * (rear + TURN_WIND_LIFT * Vec3::Y);
+            let turn_flow = (self.turn_wind > 1.0e-4).then(|| TurnFlow {
+                rear,
+                side: Vec3::Y
+                    .cross(rear)
+                    .normalize_or(pose.body_rotation * Vec3::X),
+                strength: (self.turn_wind / FULL_TURN_FLOW_ACCELERATION).min(1.0),
+            });
             for strand in &mut self.strands {
                 let anchor = pose.point_to_world(strand.launch);
                 let effects = RodEffects {
@@ -558,6 +572,7 @@ impl RopeGuides {
                     settle_damping: ROD_SETTLE_DAMPING,
                     wiggle_damping,
                     wind_acceleration: self.wind_baseline * strand.gust_gain + turn_wind,
+                    turn_flow,
                     spread_acceleration: if spread {
                         strand.spread_acceleration
                     } else {
@@ -592,6 +607,7 @@ impl RopeGuides {
 
     fn update_spread(&mut self, strength: f32) {
         let split_tip = self.motion == HairMotion::Rod;
+        let lateral = self.pose.body_rotation * Vec3::X;
         let sample_guide = |points: &[Vec3], progress| {
             if split_tip {
                 sample_split_rod(points, progress)
@@ -631,8 +647,10 @@ impl RopeGuides {
                 } else {
                     (index + 1) as f32 / segments as f32
                 };
-                *acceleration =
-                    sample_along(&stations, progress) * strand.spread_weights[index + 1];
+                let pressure = sample_along(&stations, progress);
+                let sideways =
+                    pressure.dot(lateral) * self.lateral_spread_deltas[segments][index + 1];
+                *acceleration = pressure * strand.spread_weights[index + 1] + lateral * sideways;
             }
         }
     }
@@ -695,9 +713,25 @@ fn gust_gain(phase: f32, point: Vec3, heading: Vec3) -> f32 {
     1.0 + GUST_GAIN * pulse * pulse
 }
 
-fn spread_weight(progress: f32) -> f32 {
-    let distance_from_peak = 1.0 - (progress / SPREAD_PEAK_PROGRESS).min(1.0);
+fn spread_weight(progress: f32, peak: f32) -> f32 {
+    let distance_from_peak = 1.0 - (progress / peak).min(1.0);
     1.0 - (1.0 + 9.0 * distance_from_peak).log10()
+}
+
+fn lateral_spread_deltas(motion: HairMotion) -> [[f32; MAX_SEGMENTS + 1]; MAX_SEGMENTS + 1] {
+    let mut profiles = [[0.0; MAX_SEGMENTS + 1]; MAX_SEGMENTS + 1];
+    if motion == HairMotion::Rod {
+        // Rods with the same segment count share their rest-space profile.
+        for (segments, deltas) in profiles.iter_mut().enumerate().skip(2) {
+            let length = rod_rest_units(segments, segments);
+            for (index, delta) in deltas[..=segments].iter_mut().enumerate() {
+                let progress = rod_rest_units(index, segments) / length;
+                *delta = spread_weight(progress, LATERAL_SPREAD_PEAK_PROGRESS)
+                    - spread_weight(progress, SPREAD_PEAK_PROGRESS);
+            }
+        }
+    }
+    profiles
 }
 
 fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
@@ -947,6 +981,44 @@ mod tests {
     }
 
     #[test]
+    fn steady_upright_spins_stream_behind_the_scalp_in_both_directions() {
+        let (roots, base) = crate::hair_roots::back_hair_roots(true).unwrap();
+        for sign in [-1.0, 1.0] {
+            let mut hair =
+                RopeGuides::with_extra_roots(&roots, base, 0.74, Quat::IDENTITY, HairMotion::Rod);
+            let mut total = [0.0_f32; 4];
+            let mut count = 0;
+            for frame in 1..=234 {
+                let angle = sign * 112.5_f32.to_radians() * FRAME_SECONDS * frame as f32;
+                hair.advance(Quat::from_rotation_y(-angle), RodTuning::default());
+                if frame > 90 && frame % 4 == 0 {
+                    hair.for_each_preview_curve(|_, points| {
+                        let near = points[3] - points[1];
+                        let tip = points.last().unwrap() - points[1];
+                        for (sum, value) in
+                            total
+                                .iter_mut()
+                                .zip([near.z, near.x.abs(), tip.z, tip.x.abs()])
+                        {
+                            *sum += value;
+                        }
+                        count += 1;
+                    });
+                }
+            }
+            let [near_rear, near_side, tip_rear, tip_side] = total.map(|sum| sum / count as f32);
+            assert!(
+                near_rear > 0.045 && near_rear > 2.0 * near_side,
+                "start of {sign} spin: rear={near_rear}, side={near_side}"
+            );
+            assert!(
+                tip_rear > 0.15 && tip_rear > 1.5 * tip_side,
+                "tips during {sign} spin: rear={tip_rear}, side={tip_side}"
+            );
+        }
+    }
+
+    #[test]
     fn all_three_models_keep_the_exact_root_during_turns() {
         let roots = crate::hair_roots::reference_roots();
         let roots = [roots[0], roots[45], roots[100]];
@@ -1137,13 +1209,15 @@ mod tests {
     }
 
     #[test]
-    fn density_spread_weights_taper_from_the_last_tenth_of_each_guide() {
-        assert_eq!(spread_weight(0.0), 0.0);
-        assert_eq!(spread_weight(0.9), 1.0);
-        assert_eq!(spread_weight(1.0), 1.0);
-        assert!(spread_weight(0.25) < 0.2);
-        assert!(spread_weight(0.5) < 0.4);
-        assert!(spread_weight(0.8) > 0.65);
+    fn density_spread_weights_reach_their_peak_earlier_sideways() {
+        let base_weight = |progress| spread_weight(progress, SPREAD_PEAK_PROGRESS);
+        assert_eq!(base_weight(0.0), 0.0);
+        assert_eq!(base_weight(0.9), 1.0);
+        assert_eq!(base_weight(1.0), 1.0);
+        assert!(base_weight(0.25) < 0.2);
+        assert!(base_weight(0.5) < 0.4);
+        assert!(base_weight(0.8) > 0.65);
+        assert_eq!(spread_weight(0.65, LATERAL_SPREAD_PEAK_PROGRESS), 1.0);
 
         let root = Vec3::new(0.0, 1.45, -0.5);
         let roots = [root, root + 0.05 * Vec3::X];
@@ -1151,6 +1225,8 @@ mod tests {
             let launch = downward_head_exit(root, 0.026, CLEARANCE);
             let mut guides =
                 RopeGuides::new(&roots, launch.y - length, Quat::IDENTITY, HairMotion::Rod);
+            let lateral = guides.lateral_spread_deltas;
+            guides.lateral_spread_deltas.fill([0.0; MAX_SEGMENTS + 1]);
             guides.update_spread(1.0);
             let strand = &guides.strands[0];
             let tip = strand.chain.points().len() - 1;
@@ -1158,7 +1234,36 @@ mod tests {
             assert!(force(tip / 2) > 0.0 && force(tip / 2) < 0.4 * force(tip));
             // The added knot lies within the final tenth, even on short rods.
             assert!((force(tip) - force(tip - 1)).abs() < 1e-5);
+
+            let middle = tip / 2;
+            let mid_force = force(middle);
+            let tip_force = force(tip);
+            guides.lateral_spread_deltas = lateral;
+            guides.update_spread(1.0);
+            let acceleration = &guides.strands[0].spread_acceleration;
+            assert!(acceleration[middle].length() > mid_force);
+            assert_eq!(acceleration[tip].length(), tip_force);
         }
+    }
+
+    #[test]
+    fn higher_spread_adds_only_avatar_local_x_acceleration() {
+        let root = Vec3::new(0.0, 1.45, -0.5);
+        let roots = [root, root + Vec3::new(0.045, 0.0, 0.025)];
+        let avatar_to_world = Quat::from_rotation_y(0.9);
+        let mut guides =
+            RopeGuides::new(&roots, 0.74, avatar_to_world.conjugate(), HairMotion::Rod);
+        let middle = guides.strands[0].chain.points().len() / 2;
+        let mut baseline = guides.clone();
+        baseline.lateral_spread_deltas.fill([0.0; MAX_SEGMENTS + 1]);
+        baseline.update_spread(1.0);
+        let base = baseline.strands[0].spread_acceleration[middle];
+        assert!(base.z.abs() > 0.01);
+        guides.update_spread(1.0);
+        let extra =
+            avatar_to_world.conjugate() * (guides.strands[0].spread_acceleration[middle] - base);
+        assert!(extra.x.abs() > 0.01);
+        assert!(extra.y.abs() < 1.0e-6 && extra.z.abs() < 1.0e-6);
     }
 
     #[test]

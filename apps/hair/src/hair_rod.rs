@@ -16,6 +16,9 @@ const TIP_CONTACT_RETENTION: f32 = 0.63;
 const BEND_COSINE: f32 = 0.866_025_4;
 const BEND_SINE: f32 = 0.5;
 const CONTACT_PASSES: usize = 4;
+const TURN_LEAN: f32 = 0.75;
+const TURN_ALIGNMENT_RATE: f32 = 8.0;
+const TURN_SIDE_LAG_REDUCTION: f32 = 0.85;
 pub(crate) const HEADBAND_LINK_COUNT: usize = 3;
 // Mobility at 50% and 100% fixation, followed by the cone angles in degrees.
 const HEADBAND_LINKS: [(f32, f32, f32, f32); HEADBAND_LINK_COUNT] = [
@@ -45,11 +48,19 @@ impl HeadbandFixation {
 }
 
 #[derive(Clone, Copy)]
+pub(crate) struct TurnFlow {
+    pub(crate) rear: Vec3,
+    pub(crate) side: Vec3,
+    pub(crate) strength: f32,
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct RodEffects {
     pub(crate) tip_weight: f32,
     pub(crate) spawn_direction: Vec3,
     pub(crate) spread_acceleration: [Vec3; MAX_POINTS],
     pub(crate) wind_acceleration: Vec3,
+    pub(crate) turn_flow: Option<TurnFlow>,
     pub(crate) fixation: HeadbandFixation,
     pub(crate) settle_damping: f32,
     pub(crate) wiggle_damping: f32,
@@ -62,6 +73,7 @@ impl Default for RodEffects {
             spawn_direction: Vec3::NEG_Y,
             spread_acceleration: [Vec3::ZERO; MAX_POINTS],
             wind_acceleration: Vec3::ZERO,
+            turn_flow: None,
             fixation: HeadbandFixation::new(0.5),
             settle_damping: 0.0,
             wiggle_damping: 0.0,
@@ -117,6 +129,15 @@ impl Rod {
         let tip_contact_gain = TIP_CONTACT_RETENTION.powf(reference_steps) - contact_retention;
         let tip_lag_gain = TIP_LAG_GAIN * reference_steps;
         let headband_links = effects.fixation.0.as_ref();
+        let mut launch_direction = effects.spawn_direction;
+        let mut alignment = 0.0;
+        if let Some(turn) = effects.turn_flow {
+            // The fixed headband follows the start of the airstream so the
+            // rearward curve begins at the scalp rather than at the tips.
+            launch_direction = (launch_direction + turn.rear * (TURN_LEAN * turn.strength))
+                .normalize_or(launch_direction);
+            alignment = 1.0 - (-TURN_ALIGNMENT_RATE * turn.strength * dt).exp();
+        }
         let mut calm_settle = 0.0;
         if effects.settle_damping > 0.0 {
             let wind = effects.wind_acceleration.length();
@@ -148,7 +169,7 @@ impl Rod {
             if let Some(previous) = parent_direction {
                 torque += previous * STRAIGHTENING;
             }
-            torque += effects.spawn_direction * (STRAIGHTENING * (1.0 - mobility));
+            torque += launch_direction * (STRAIGHTENING * (1.0 - mobility));
             let incoming = tangent(self.direction_velocity[i], direction);
             let mut settle = 0.0;
             if calm_settle > 0.0 && progress > 0.55 {
@@ -167,14 +188,25 @@ impl Rod {
             let held_tip = (before[i] - parent).try_normalize().unwrap_or(direction);
             let response = mobility * (1.0 - SETTLE_STEP_REDUCTION * settle);
             let lag = (joint_lag + tip_lag_gain * tip_weight) * response;
-            let mut next_direction = (direction.lerp(held_tip, lag) + velocity * (dt * response))
-                .try_normalize()
-                .unwrap_or(direction);
+            let mut lag_offset = held_tip - direction;
+            if let Some(turn) = effects.turn_flow {
+                // Retain motion along the strand while reducing the rotating
+                // parent's sideways pull around the torso.
+                lag_offset -= turn.side
+                    * (lag_offset.dot(turn.side) * TURN_SIDE_LAG_REDUCTION * turn.strength);
+            }
+            let mut next_direction =
+                (direction + lag_offset * lag + velocity * (dt * response)).normalize_or(direction);
+            if alignment > 0.0 {
+                next_direction = next_direction
+                    .lerp(launch_direction, alignment * (1.0 - 0.45 * progress))
+                    .normalize_or(next_direction);
+            }
             if let Some(previous) = parent_direction {
                 next_direction = limit_cone(previous, next_direction, BEND_COSINE, BEND_SINE);
             }
             if let Some(&(_, cosine, sine)) = headband {
-                next_direction = limit_cone(effects.spawn_direction, next_direction, cosine, sine);
+                next_direction = limit_cone(launch_direction, next_direction, cosine, sine);
             }
 
             let (point, contacted) =
