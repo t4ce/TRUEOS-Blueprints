@@ -13,6 +13,7 @@ mod hair_roots;
 mod hair_rope;
 mod hair_spring;
 mod line_visual;
+mod mesh_flex;
 #[allow(dead_code)]
 mod obstacle;
 mod tip_rounding;
@@ -24,11 +25,12 @@ pub use geometry::HairVertex;
 use hair_hull::{BACK_HAIR_PALETTE, HairHull, LockProfile, ROOT_INSET, lock_texture};
 use hair_roots::back_hair_roots;
 pub use hair_rope::PHYSICS_HZ;
-use hair_rope::{FRAME_SECONDS, GuidePose, MAX_SEGMENTS, RopeGuides};
+use hair_rope::{FRAME_SECONDS, GuidePose, MAX_SEGMENTS, RopeGuides, blend_released_links};
 pub use line_visual::{
     ACCENT_HAIR_SRGB, BackHairLines, FOLLOWER_DRIFT_HZ, HairLine, MAX_LINE_PIECES_PER_GUIDE,
     ROOT_LINE_WIDTH_PX, SunAngle,
 };
+pub use mesh_flex::ShortHairFlex;
 use obstacle::HEAD_CENTER;
 
 // The authored Back Hair slot in avatar.glb, without pulling the full avatar
@@ -151,6 +153,11 @@ impl BackHair {
 
     pub fn guide_count(&self) -> usize {
         self.guides.len()
+    }
+
+    /// World-space airflow from the last solved body turn.
+    pub fn turn_airflow(&self) -> Vec3 {
+        self.guides.turn_airflow()
     }
 
     /// Advance one 45 Hz baked animation frame. Body projection is prepared
@@ -293,6 +300,29 @@ impl HairCurve {
         head_from_bind: Mat4,
         out: &mut Vec<Self>,
     ) {
+        Self::append_blended_pose(previous, latest, blend, head_from_bind, false, out);
+    }
+
+    /// Keep the root and launch on the current head, and interpolate free
+    /// links in world space between the solved samples.
+    pub fn append_stabilized_interpolated_pose(
+        previous: &[Self],
+        latest: &[Self],
+        blend: f32,
+        head_from_bind: Mat4,
+        out: &mut Vec<Self>,
+    ) {
+        Self::append_blended_pose(previous, latest, blend, head_from_bind, true, out);
+    }
+
+    fn append_blended_pose(
+        previous: &[Self],
+        latest: &[Self],
+        blend: f32,
+        head_from_bind: Mat4,
+        stabilize: bool,
+        out: &mut Vec<Self>,
+    ) {
         debug_assert_eq!(previous.len(), latest.len());
         let pose = GuidePose::from_head(head_from_bind);
         out.extend(previous.iter().zip(latest).map(|(previous, latest)| {
@@ -302,12 +332,20 @@ impl HairCurve {
             );
             let mut curve = *latest;
             curve.pose = pose;
-            let moving = 1..usize::from(curve.point_count);
-            for (point, &start) in curve.points[moving.clone()]
-                .iter_mut()
-                .zip(&previous.points[moving])
-            {
-                *point = start.lerp(*point, blend);
+            let links = 1..usize::from(curve.point_count);
+            let prior = &previous.points[links.clone()];
+            let current = &mut curve.points[links];
+            if stabilize {
+                blend_released_links(
+                    current,
+                    Some((prior, previous.pose.into_display_bind(pose))),
+                    latest.pose.into_display_bind(pose),
+                    blend,
+                );
+            } else {
+                for (point, &start) in current.iter_mut().zip(prior) {
+                    *point = start.lerp(*point, blend);
+                }
             }
             curve
         }));
@@ -455,6 +493,75 @@ mod tests {
                 let tip = previous.points[end].lerp(latest.points[end], blend);
                 assert!(curve.points[end].is_finite() && curve.points[end].abs_diff_eq(tip, 1e-6));
             }
+        }
+    }
+
+    #[test]
+    fn stabilized_live_samples_keep_the_launch_attached_and_blend_free_tips_in_world() {
+        let mut hair = BackHair::new(Mat4::IDENTITY).unwrap();
+        let mut previous = Vec::new();
+        hair.append_pose(&mut previous);
+        let sampled_head = Mat4::from_rotation_translation(
+            Quat::from_rotation_y(0.5),
+            Vec3::new(0.02, -0.02, 0.06),
+        );
+        hair.step_with_elapsed(sampled_head, Vec3::X, 0.1, |point| point);
+        let mut latest = Vec::new();
+        hair.append_pose(&mut latest);
+
+        let head = Mat4::from_rotation_translation(
+            Quat::from_rotation_z(0.2),
+            Vec3::new(-0.04, 0.02, 0.1),
+        );
+        let mut displayed = Vec::new();
+        for blend in [0.0, 0.4, 1.0] {
+            displayed.clear();
+            HairCurve::append_stabilized_interpolated_pose(
+                &previous,
+                &latest,
+                blend,
+                head,
+                &mut displayed,
+            );
+            assert_eq!(displayed.len(), hair.guide_count());
+            for ((curve, previous), latest) in displayed.iter().zip(&previous).zip(&latest) {
+                let end = usize::from(curve.point_count) - 1;
+                for knot in 0..=1 {
+                    let attached = head.transform_point3(latest.points[knot]);
+                    assert!(
+                        curve
+                            .pose
+                            .point_to_world(curve.points[knot])
+                            .abs_diff_eq(attached, 1e-6)
+                    );
+                }
+                let previous_tip = previous.pose.point_to_world(previous.points[end]);
+                let latest_tip = latest.pose.point_to_world(latest.points[end]);
+                assert!(
+                    curve
+                        .pose
+                        .point_to_world(curve.points[end])
+                        .abs_diff_eq(previous_tip.lerp(latest_tip, blend), 1e-6)
+                );
+            }
+        }
+
+        let mut accepted = Vec::new();
+        HairCurve::append_stabilized_interpolated_pose(
+            &displayed,
+            &latest,
+            0.0,
+            head,
+            &mut accepted,
+        );
+        for (before, after) in displayed.iter().zip(&accepted) {
+            assert!(
+                before
+                    .points
+                    .iter()
+                    .zip(after.points)
+                    .all(|(a, b)| a.abs_diff_eq(b, 1e-6))
+            );
         }
     }
 

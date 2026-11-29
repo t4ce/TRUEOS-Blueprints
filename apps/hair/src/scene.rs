@@ -7,12 +7,13 @@ use crate::{
     Controls,
     hair_roots::{back_hair_roots, checked_triangles},
     hair_rope::{FRAME_SECONDS, GuidePose, HairMotion, MAX_SEGMENTS, RopeGuides},
-    head_skin::HeadSkin,
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
     raster::{Alpha, Camera, Finish, HairColors, HairWidths, Material, Surface, Texture, Vertex},
     solver::{HAIR_REACH_RADIUS, Solver},
     water::WaterPass,
 };
+#[cfg(target_os = "linux")]
+use crate::{curl_motion::CurlMesh, head_skin::HeadSkin};
 
 const AVATAR: &[u8] = include_bytes!("../assets/avatar.glb");
 const CLOTHING_MATERIAL: &str = "N00_005_01_Shoes_01_CLOTH (Instance)";
@@ -24,6 +25,10 @@ struct Part {
     material: Material,
     back_hair: bool,
     head: Option<HeadPart>,
+    #[cfg(target_os = "linux")]
+    curls: Option<CurlMesh>,
+    #[cfg(target_os = "linux")]
+    band_pendant: Option<HeadPart>,
 }
 
 struct HeadPart {
@@ -94,16 +99,31 @@ impl Scene {
                 _ => bail!("expected an embedded PNG atlas"),
             })
             .collect::<Result<Vec<_>>>()?;
+        #[cfg(target_os = "linux")]
         let skin = controls.head_motion.map(|_| HeadSkin::load()).transpose()?;
         let mut parts = asset
             .meshes()
             .flat_map(|mesh| mesh.primitives())
             .map(|primitive| {
+                #[cfg(target_os = "linux")]
                 let material = primitive.material().name();
-                let mut part = load_part(primitive, blob, controls.layers.jacket)?;
-                if let Some(skin) = &skin && !part.back_hair {
-                    part.bind_head(skin, material);
-                }
+                let part = load_part(primitive, blob, controls.layers.jacket)?;
+                #[cfg(target_os = "linux")]
+                let part = {
+                    let mut part = part;
+                    if controls.curl_demo && material == Some("Hair") {
+                        part.curls = Some(CurlMesh::split(&part.vertices, &mut part.triangles)?);
+                    }
+                    if controls.curl_demo && material == Some("Hair Accessory Stars") {
+                        part.bind_band_pendant()?;
+                    }
+                    if let Some(skin) = &skin
+                        && !part.back_hair
+                    {
+                        part.bind_head(skin, material);
+                    }
+                    part
+                };
                 Ok(part)
             })
             .collect::<Result<Vec<_>>>()?;
@@ -143,7 +163,10 @@ impl Scene {
             },
         );
         let viewport = Vec2::new(width as f32, height as f32);
-        let (camera_scale, camera_center) = if cfg!(target_os = "linux") {
+        let (camera_scale, camera_center) = if controls.curl_demo {
+            let scale = (viewport.y / 0.53).min(viewport.x / 0.57);
+            (Some(scale), Some(HEAD_CENTER - 0.04 * Vec3::Y))
+        } else if cfg!(target_os = "linux") {
             let (scale, center) = hair_bounds
                 .filter(|_| rods)
                 .and_then(|bounds| rest_hair_frame(viewport, bounds))
@@ -200,6 +223,20 @@ impl Scene {
                 ropes.advance(pose, controls.rod_tuning);
             }
         }
+        #[cfg(target_os = "linux")]
+        if controls.curl_demo {
+            let head = head_in_world(controls);
+            let wind_at = |point| {
+                self.ropes
+                    .as_ref()
+                    .map_or(Vec3::ZERO, |ropes| ropes.wind_at(point))
+            };
+            for part in &mut self.parts {
+                if let Some(curls) = &mut part.curls {
+                    curls.advance(head, FRAME_SECONDS, wind_at);
+                }
+            }
+        }
         if let Some(hair) = &mut self.preview_hair {
             hair.phase = (hair.phase + TAU * FOLLOWER_DRIFT_HZ * FRAME_SECONDS).rem_euclid(TAU);
         }
@@ -215,10 +252,24 @@ impl Scene {
         self.ropes = Some(if let Some(head) = head_guide_pose(controls) {
             RopeGuides::for_preview_head(&roots, base_count, tip_y, head)
         } else {
-            RopeGuides::with_extra_roots(&roots, base_count, tip_y, world_to_avatar(controls), HairMotion::Rod)
+            RopeGuides::with_extra_roots(
+                &roots,
+                base_count,
+                tip_y,
+                world_to_avatar(controls),
+                HairMotion::Rod,
+            )
         });
         if let Some(hair) = &mut self.preview_hair {
             hair.phase = 0.0;
+        }
+        if controls.curl_demo {
+            let head = head_in_world(controls);
+            for part in &mut self.parts {
+                if let Some(curls) = &mut part.curls {
+                    curls.reset(head);
+                }
+            }
         }
         Ok(())
     }
@@ -306,12 +357,56 @@ impl Scene {
         pixels.copy_from_slice(&self.base_pixels);
         self.depth.copy_from_slice(&self.base_depth);
         let mut target = Surface::new(self.width, self.height, pixels, &mut self.depth);
-        if layers.avatar && let Some(motion) = controls.head_motion {
+        if layers.avatar {
+            #[cfg(target_os = "linux")]
+            let (head, pendant_offset) = {
+                let head = controls
+                    .head_motion
+                    .map_or(Mat4::IDENTITY, |[_, head]| head);
+                let offset = if controls.curl_demo && controls.flex_curls {
+                    self.parts
+                        .iter()
+                        .find_map(|part| part.curls.as_ref())
+                        .map_or(Vec3::ZERO, CurlMesh::pendant_offset)
+                } else {
+                    Vec3::ZERO
+                };
+                (head, offset)
+            };
             for part in &mut self.parts {
-                if let Some(head) = &mut part.head {
+                let texture = part.material.texture.map(|index| &self.textures[index]);
+                if let (Some(head), Some(motion)) = (&mut part.head, controls.head_motion) {
                     head.pose(&part.vertices, motion);
-                    let texture = part.material.texture.map(|index| &self.textures[index]);
-                    target.mesh(camera, &head.vertices, &head.triangles, texture, &part.material);
+                    target.mesh(
+                        camera,
+                        &head.vertices,
+                        &head.triangles,
+                        &part.material,
+                        texture,
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(curls) = &mut part.curls {
+                    curls.pose(head, controls.flex_curls);
+                    target.mesh(
+                        camera,
+                        &curls.vertices,
+                        &curls.triangles,
+                        &part.material,
+                        texture,
+                    );
+                }
+                #[cfg(target_os = "linux")]
+                if let Some(pendant) = &mut part.band_pendant {
+                    let pose = head * Mat4::from_translation(pendant_offset);
+                    pendant.pose(&part.vertices, [Mat4::IDENTITY, pose]);
+                    target.mesh(
+                        camera,
+                        &pendant.vertices,
+                        &pendant.triangles,
+                        &part.material,
+                        texture,
+                    );
                 }
             }
         }
@@ -465,22 +560,41 @@ impl Scene {
             }
         }
         if layers.sphere {
-            let head = controls.head_motion
-                .map_or(HEAD, |[_, head]| HEAD.at(head.transform_point3(HEAD.center)));
+            let head = controls.head_motion.map_or(HEAD, |[_, head]| {
+                HEAD.at(head.transform_point3(HEAD.center))
+            });
             target.ellipsoid(camera, head, Vec3::ONE);
         }
         drawn
     }
 }
 
+#[cfg(target_os = "linux")]
 impl Part {
+    fn bind_band_pendant(&mut self) -> Result<()> {
+        ensure!(
+            self.triangles.len() == 19,
+            "hairband pendant does not match the accessory mesh"
+        );
+        self.band_pendant = Some(HeadPart {
+            weights: vec![[0.0, 1.0]; self.vertices.len()],
+            vertices: self.vertices.clone(),
+            triangles: self.triangles.split_off(13),
+        });
+        Ok(())
+    }
+
     fn bind_head(&mut self, skin: &HeadSkin, material: Option<&str>) {
-        let weights: Vec<_> = self.vertices.iter()
+        let weights: Vec<_> = self
+            .vertices
+            .iter()
             .map(|vertex| skin.weights(material, vertex.position))
             .collect();
         let mut moving = Vec::new();
         self.triangles.retain(|triangle| {
-            let attached = triangle.iter().any(|&index| weights[index as usize] != [0.0; 2]);
+            let attached = triangle
+                .iter()
+                .any(|&index| weights[index as usize] != [0.0; 2]);
             if attached {
                 moving.push(*triangle);
             }
@@ -509,7 +623,7 @@ impl HeadPart {
                 vertex.normal = (body_weight * source.normal
                     + neck_weight * neck.transform_vector3(source.normal)
                     + head_weight * head.transform_vector3(source.normal))
-                    .normalize_or_zero();
+                .normalize_or_zero();
             }
         }
     }
@@ -563,10 +677,18 @@ fn world_to_avatar(controls: Controls) -> Quat {
 }
 
 fn head_guide_pose(controls: Controls) -> Option<GuidePose> {
-    let [_, head] = controls.head_motion?;
+    controls.head_motion?;
+    let body = world_to_avatar(controls).conjugate();
+    Some(GuidePose::from_head(head_in_world(controls)).with_body_rotation(body))
+}
+
+fn head_in_world(controls: Controls) -> Mat4 {
     let body = world_to_avatar(controls).conjugate();
     let body_from_bind = Mat4::from_rotation_translation(body, HEAD_CENTER - body * HEAD_CENTER);
-    Some(GuidePose::from_head(body_from_bind * head).with_body_rotation(body))
+    body_from_bind
+        * controls
+            .head_motion
+            .map_or(Mat4::IDENTITY, |[_, head]| head)
 }
 
 fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> Result<Part> {
@@ -632,6 +754,10 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> 
         material,
         back_hair: source.name() == Some("Back Hair"),
         head: None,
+        #[cfg(target_os = "linux")]
+        curls: None,
+        #[cfg(target_os = "linux")]
+        band_pendant: None,
     })
 }
 
@@ -678,6 +804,86 @@ fn reference_back_hair() -> Part {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn curls_and_ribbons_flex_at_their_tips_and_the_pendant_follows() {
+        let controls = Controls {
+            curl_demo: true,
+            ..Controls::default()
+        };
+        let mut scene = Scene::new(160, 120, controls).unwrap();
+        let part = scene
+            .parts
+            .iter_mut()
+            .find(|part| part.curls.is_some())
+            .unwrap();
+        let curls = part.curls.as_mut().unwrap();
+        assert_eq!((part.triangles.len(), curls.triangles.len()), (2373, 1163));
+        let bind = curls.vertices.clone();
+        let head = Mat4::from_rotation_translation(Quat::from_rotation_x(0.06), Vec3::ZERO);
+        curls.reset(Mat4::IDENTITY);
+        curls.advance(head, FRAME_SECONDS, |_| Vec3::ZERO);
+        curls.pose(head, true);
+        let mut moving = 0;
+        for (before, bent) in bind.iter().zip(&curls.vertices).take(741) {
+            let attached = head.transform_point3(before.position);
+            if before.position.y > 1.466 {
+                assert!(attached.abs_diff_eq(bent.position, 1e-6));
+            } else if !attached.abs_diff_eq(bent.position, 0.001) {
+                moving += 1;
+            }
+        }
+        assert!(moving > 100);
+        let ribbons: Vec<_> = bind.iter().zip(&curls.vertices).skip(741).collect();
+        assert!(ribbons.iter().any(|(v, _)| v.position.y < 1.464));
+        assert!(
+            ribbons
+                .iter()
+                .filter(|(v, _)| v.position.y < 1.464)
+                .all(|(v, bent)| {
+                    head.transform_point3(v.position)
+                        .abs_diff_eq(bent.position, 1e-6)
+                })
+        );
+        assert!(ribbons.iter().any(|(v, bent)| {
+            v.position.y > 1.52 && head.transform_point3(v.position).distance(bent.position) > 0.001
+        }));
+
+        for _ in 0..60 {
+            curls.advance(head, FRAME_SECONDS, |_| Vec3::Z * 20.0);
+        }
+        curls.pose(head, true);
+        assert!(bind.iter().zip(&curls.vertices).any(|(before, bent)| {
+            bent.position
+                .distance(head.transform_point3(before.position))
+                > 0.003
+        }));
+        curls.pose(head, false);
+        assert!(bind.iter().zip(&curls.vertices).all(|(before, bent)| {
+            bent.position
+                .abs_diff_eq(head.transform_point3(before.position), 1e-6)
+        }));
+
+        let offset = curls.pendant_offset();
+        assert!(offset.length() > 0.0001);
+        scene.draw(controls, &mut vec![0; 160 * 120 * 4]);
+        let stars = scene
+            .parts
+            .iter()
+            .find(|part| part.band_pendant.is_some())
+            .unwrap();
+        let pendant = stars.band_pendant.as_ref().unwrap();
+        assert_eq!((stars.triangles.len(), pendant.triangles.len()), (13, 6));
+        for &index in pendant.triangles.iter().flatten() {
+            let index = index as usize;
+            assert!(
+                pendant.vertices[index]
+                    .position
+                    .abs_diff_eq(stars.vertices[index].position + offset, 1e-6)
+            );
+        }
+    }
     use crate::{hair_rod::HEADBAND_LINK_COUNT, hair_roots::reference_roots};
     use hair::{ACCENT_HAIR_SRGB, ROOT_SRGB};
 

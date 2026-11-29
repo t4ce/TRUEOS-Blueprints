@@ -67,49 +67,49 @@ const PIN_SIZE: [usize; 2] = [39, 121];
 // each piece its own lighting without changing the atlas extent or draw count.
 const PIECES: [PieceLayout; 6] = [
     PieceLayout {
-        vertices: 526..535,
+        vertices: 385..394,
         finish: METAL,
         source: STAR,
         size: STAR_SIZE,
         target: STAR,
     },
     PieceLayout {
-        vertices: 535..543,
+        vertices: 394..402,
         finish: METAL,
         source: STAR,
         size: STAR_SIZE,
         target: [215, 155],
     },
     PieceLayout {
-        vertices: 543..559,
+        vertices: 402..418,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: PINS,
     },
     PieceLayout {
-        vertices: 1373..1385,
+        vertices: 1112..1124,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: [271, 145],
     },
     PieceLayout {
-        vertices: 1385..1397,
+        vertices: 1124..1136,
         finish: PLASTIC,
         source: PINS,
         size: PIN_SIZE,
         target: [312, 145],
     },
     PieceLayout {
-        vertices: 2300..2308,
+        vertices: 1449..1457,
         finish: METAL,
         source: [160, 25],
         size: [53, 63],
         target: [160, 25],
     },
 ];
-const CLASP_VERTICES: [usize; 5] = [1492, 1494, 1501, 1506, 1513];
+const CLASP_VERTICES: [usize; 5] = [1231, 1233, 1240, 1245, 1252];
 
 struct Piece {
     vertices: Vec<usize>,
@@ -245,8 +245,15 @@ impl Hairband {
         &'a self,
         positions: &'a [[f32; 3]],
     ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
+        self.vertices_at(move |index| positions[index])
+    }
+
+    pub(super) fn vertices_at(
+        &self,
+        position_at: impl Fn(usize) -> [f32; 3],
+    ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> {
         self.cutout
-            .vertices(positions)
+            .vertices_at(position_at)
             .zip(&self.uvs)
             .map(|((position, _), &uv)| (position, uv))
     }
@@ -260,7 +267,7 @@ impl Hairband {
         rgba: &mut [u8],
         stride: usize,
         [left, top]: [usize; 2],
-        normals: &[[f32; 3]],
+        normal_at: impl Fn(usize) -> [f32; 3],
         view: Vec3,
         sky: &SkyLight,
     ) {
@@ -268,7 +275,7 @@ impl Hairband {
             let normal = piece
                 .vertices
                 .iter()
-                .map(|&index| Vec3::from_array(normals[index]))
+                .map(|&index| Vec3::from_array(normal_at(index)))
                 .sum::<Vec3>()
                 .normalize_or_zero();
             // Each clip is a small, nearly planar piece. Evaluate the light
@@ -370,11 +377,12 @@ mod tests {
         let mut shaded = band.rgba().to_vec();
         let view = Vec3::NEG_Z;
         let sky = SkyLight::new(view, Default::default());
+        let normals = avatar.skin().normals;
         band.shade(
             &mut shaded,
             WIDTH * 4,
             [0, 0],
-            avatar.skin().normals,
+            |index| normals[index],
             view,
             &sky,
         );

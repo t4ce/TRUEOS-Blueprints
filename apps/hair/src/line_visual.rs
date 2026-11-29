@@ -590,7 +590,9 @@ mod tests {
             .dot((after - joint).normalize());
         let mut strokes = vec![line(before, joint, 1.0), line(joint, after, 0.915)];
         assert_eq!(
-            round_shoulder_contact(&mut strokes, 0, |points| preview_shoulder_contact(HEAD, points)),
+            round_shoulder_contact(&mut strokes, 0, |points| preview_shoulder_contact(
+                HEAD, points
+            )),
             2
         );
         assert_eq!(strokes[0].start, before);
@@ -630,7 +632,9 @@ mod tests {
             ),
         ];
         assert_eq!(
-            round_shoulder_contact(&mut unsafe_cut, 0, |points| preview_shoulder_contact(HEAD, points)),
+            round_shoulder_contact(&mut unsafe_cut, 0, |points| preview_shoulder_contact(
+                HEAD, points
+            )),
             0
         );
         assert_eq!(unsafe_cut[0].end, near_surface);
@@ -647,7 +651,9 @@ mod tests {
             )
         }];
         assert_eq!(
-            round_shoulder_contact(&mut strokes, 0, |points| preview_shoulder_contact(HEAD, points)),
+            round_shoulder_contact(&mut strokes, 0, |points| preview_shoulder_contact(
+                HEAD, points
+            )),
             2
         );
         assert_eq!(strokes.len(), 4);

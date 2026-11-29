@@ -57,6 +57,7 @@ impl Solver {
             curves,
             body,
             sway,
+            turn_airflow: self.hair.turn_airflow(),
             placement: None,
         })
     }
@@ -81,6 +82,7 @@ struct Sample {
     curves: Vec<HairCurve>,
     body: BodyBack,
     sway: f32,
+    turn_airflow: Vec3,
     placement: Option<Placement>,
 }
 
@@ -89,6 +91,7 @@ pub(super) struct LiveHair {
     pending: Option<JoinHandle<Result<Sample>>>,
     last_tick: Option<u64>,
     reset: Option<Reset>,
+    restarting_head: bool,
     previous: Vec<HairCurve>,
     latest: Vec<HairCurve>,
     body: BodyBack,
@@ -97,6 +100,7 @@ pub(super) struct LiveHair {
     previous_sway: f32,
     latest_sway: f32,
     displayed_sway: f32,
+    turn_airflow: Vec3,
     blend_started_ns: u64,
     reported_worker: bool,
     reported_fallback: bool,
@@ -106,6 +110,7 @@ impl LiveHair {
     pub(super) fn new(hair: BackHair, body: BodyBack, indices: Vec<u32>) -> Self {
         let mut curves = Vec::with_capacity(hair.guide_count());
         hair.append_pose(&mut curves);
+        let turn_airflow = hair.turn_airflow();
         Self {
             solver: Arc::new(Mutex::new(Solver {
                 opening: hair.clone(),
@@ -117,6 +122,7 @@ impl LiveHair {
             pending: None,
             last_tick: None,
             reset: None,
+            restarting_head: false,
             previous: curves.clone(),
             latest: curves,
             body,
@@ -125,6 +131,7 @@ impl LiveHair {
             previous_sway: 1.0,
             latest_sway: 1.0,
             displayed_sway: 1.0,
+            turn_airflow,
             blend_started_ns: 0,
             reported_worker: false,
             reported_fallback: false,
@@ -133,11 +140,20 @@ impl LiveHair {
 
     pub(super) fn reset(&mut self, reset: Reset) {
         self.reset = Some(reset);
+        self.restarting_head |= matches!(reset, Reset::Head);
         self.last_tick = None;
     }
 
     pub(super) fn follower_sway(&self) -> f32 {
         self.displayed_sway
+    }
+
+    pub(super) fn turn_airflow(&self) -> Vec3 {
+        if self.restarting_head {
+            Vec3::ZERO
+        } else {
+            self.turn_airflow
+        }
     }
 
     pub(super) fn shoulder_contact(&self, [joint, entry, center, exit]: [Vec3; 4]) -> bool {
@@ -221,14 +237,20 @@ impl LiveHair {
     }
 
     fn accept(&mut self, sample: Sample, now_ns: u64, head: Mat4, drape: &mut Vec<HairCurve>) {
-        // Blend from the displayed shape even if the newly finished sample
-        // arrived while the previous blend was still in progress.
-        self.interpolate(now_ns, head, drape);
-        std::mem::swap(&mut self.previous, drape);
+        if std::mem::take(&mut self.restarting_head) {
+            // Re-enabling hair starts a fresh world-space history.
+            self.previous.clone_from(&sample.curves);
+            self.previous_sway = sample.sway;
+        } else {
+            // Resume from the displayed shape if the previous blend is still in progress.
+            self.interpolate(now_ns, head, drape);
+            std::mem::swap(&mut self.previous, drape);
+            self.previous_sway = self.displayed_sway;
+        }
         self.latest = sample.curves;
         self.spare_body = std::mem::replace(&mut self.body, sample.body);
-        self.previous_sway = self.displayed_sway;
         self.latest_sway = sample.sway;
+        self.turn_airflow = sample.turn_airflow;
         self.blend_started_ns = now_ns;
     }
 
@@ -236,7 +258,18 @@ impl LiveHair {
         let blend =
             now_ns.saturating_sub(self.blend_started_ns).min(SAMPLE_NS) as f32 / SAMPLE_NS as f32;
         drape.clear();
-        HairCurve::append_interpolated_pose(&self.previous, &self.latest, blend, head, drape);
+        if self.restarting_head {
+            // Attach the cached drape to the active head until the reset sample arrives.
+            HairCurve::append_interpolated_pose(&self.previous, &self.latest, blend, head, drape);
+        } else {
+            HairCurve::append_stabilized_interpolated_pose(
+                &self.previous,
+                &self.latest,
+                blend,
+                head,
+                drape,
+            );
+        }
         self.displayed_sway = self.previous_sway + (self.latest_sway - self.previous_sway) * blend;
     }
 }

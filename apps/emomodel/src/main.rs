@@ -55,6 +55,8 @@ mod light;
 mod mesh;
 #[cfg(target_os = "trueos")]
 mod preview;
+#[cfg(any(target_os = "trueos", test))]
+mod short_hair;
 #[cfg(all(test, not(target_os = "trueos")))]
 #[path = "greeting/skin_study.rs"]
 mod skin_study;

@@ -41,6 +41,7 @@ use crate::{
     hair_body::BodyBack,
     light,
     mesh::{Mesh, NAIL_OUTLINE_VERTICES, white_nail_rim_step},
+    short_hair::ShortHair,
     top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
 };
 
@@ -427,6 +428,7 @@ pub(super) struct Preview<'a> {
     body_tint: BodyTint,
     material_slots: Vec<Option<usize>>,
     hairband: Hairband,
+    short_hair: ShortHair,
     eye_detail: EyeDetail,
     face_tint: FaceTint,
     iris: EyeSprite,
@@ -510,6 +512,7 @@ impl<'a> Preview<'a> {
         )
         .await?;
         let hairband = Hairband::load(glb, mesh).await?;
+        let short_hair = ShortHair::new(glb, mesh.material_vertices[2].clone())?;
         let dress = Dress::load().await?;
         let (mut source_vertices, mut compact_indices, [satin_start, nail_start]) =
             mesh.compact_vertices(true);
@@ -659,6 +662,7 @@ impl<'a> Preview<'a> {
             body_tint,
             material_slots,
             hairband,
+            short_hair,
             eye_detail,
             face_tint,
             iris,
@@ -1106,8 +1110,8 @@ impl<'a> Preview<'a> {
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
+        let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
-            let hair_started = clock::monotonic_nanos();
             let loop_blend = if dancing || self.transition.is_some() {
                 0.0
             } else {
@@ -1128,8 +1132,20 @@ impl<'a> Preview<'a> {
                 &mut self.drape,
             )?;
             self.previous_pose = Some(frame);
-            phases.hair_ns = clock::monotonic_nanos() - hair_started;
         }
+        let airflow = if self.hair_enabled {
+            self.hair.turn_airflow()
+        } else {
+            Vec3::ZERO
+        };
+        self.short_hair.update(
+            pose.positions,
+            pose.normals,
+            pose.head_from_bind,
+            now_ns,
+            airflow,
+        );
+        phases.hair_ns = clock::monotonic_nanos() - hair_started;
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
             self.feet.sample(pose.positions).map(|foot| foot.points());
@@ -1225,7 +1241,7 @@ impl<'a> Preview<'a> {
             &mut self.texture,
             stride,
             [0, HAIRBAND_ROW],
-            pose.normals,
+            |index| self.short_hair.normal_at(index, pose.normals),
             back,
             sky,
         );
@@ -1371,7 +1387,10 @@ impl<'a> Preview<'a> {
                 .face_tint
                 .coordinates(index)
                 .map_or(uv, |point| ((face_origin + point) / dimensions).to_array());
-            append(Vec3::from_array(pose.positions[index]), material_uv);
+            append(
+                Vec3::from_array(self.short_hair.position_at(index, pose.positions)),
+                material_uv,
+            );
         }
         for &index in &self.source_vertices[self.satin_start..] {
             let normal = Vec3::from_array(pose.normals[index]);
@@ -1423,7 +1442,10 @@ impl<'a> Preview<'a> {
             ];
             append(Vec3::from_array(position), uv);
         }
-        for (position, [u, v]) in self.hairband.vertices(pose.positions) {
+        for (position, [u, v]) in self
+            .hairband
+            .vertices_at(|index| self.short_hair.position_at(index, pose.positions))
+        {
             let uv = [
                 u * hairband::WIDTH as f32 / width as f32,
                 (HAIRBAND_ROW as f32 + v * hairband::HEIGHT as f32) / height as f32,

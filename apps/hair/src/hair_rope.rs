@@ -3,7 +3,7 @@ use std::{
     f32::consts::{FRAC_1_SQRT_2, TAU},
 };
 
-use glam::{IVec3, Mat4, Quat, Vec3};
+use glam::{Affine3A, IVec3, Mat4, Quat, Vec3};
 
 use crate::{
     hair_rod::{HeadbandFixation, Rod, RodEffects, TurnFlow},
@@ -172,6 +172,13 @@ impl GuidePose {
 
     pub(crate) fn point_to_bind(self, point: Vec3) -> Vec3 {
         rotate_about_head(point - self.offset, self.rotation)
+    }
+
+    pub(crate) fn into_display_bind(self, display: Self) -> Affine3A {
+        Affine3A::from_rotation_translation(
+            display.rotation * self.rotation.conjugate(),
+            display.point_to_bind(self.point_to_world(Vec3::ZERO)),
+        )
     }
 
     pub(crate) fn direction_to_world(self, direction: Vec3) -> Vec3 {
@@ -375,7 +382,14 @@ impl RopeGuides {
         tip_y: f32,
         pose: GuidePose,
     ) -> Self {
-        Self::spawn(roots, base_count, tip_y, pose, HairMotion::Rod, GuidePose::preview_contact)
+        Self::spawn(
+            roots,
+            base_count,
+            tip_y,
+            pose,
+            HairMotion::Rod,
+            GuidePose::preview_contact,
+        )
     }
 
     fn spawn(
@@ -520,6 +534,20 @@ impl RopeGuides {
 
     pub(crate) fn follower_sway(&self) -> f32 {
         self.idle.follower_sway
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn wind_at(&self, point: Vec3) -> Vec3 {
+        let gust = self
+            .wind_baseline
+            .try_normalize()
+            .map_or(1.0, |heading| gust_gain(self.gust_phase, point, heading));
+        self.wind_baseline * gust + self.turn_airflow()
+    }
+
+    pub(crate) fn turn_airflow(&self) -> Vec3 {
+        let rear = self.pose.body_rotation * Vec3::Z;
+        self.turn_wind * (rear + TURN_WIND_LIFT * Vec3::Y)
     }
 
     #[allow(dead_code)] // Used by the live avatar through the library.
@@ -830,21 +858,18 @@ impl RopeGuides {
     ) {
         let blend = self.preview.blend();
         let display = self.preview.last_pose;
-        let previous_pose = self.preview.previous_pose;
+        let previous = self.preview.previous_pose.into_display_bind(display);
+        let latest = self.pose.into_display_bind(display);
         self.for_each_curve(|index, points| {
-            let previous = self.preview.previous.get(index);
-            // The scalp and launch follow the exact head. Past the first
-            // moving links, blend the solved world samples so free hair
-            // does not inherit an extra rotation from the displayed head.
-            for (knot, point) in points.iter_mut().enumerate().skip(2) {
-                let sample = self.pose.point_to_world(*point);
-                let (attached, world) = previous.map_or((*point, sample), |previous| {
-                    let start = previous[knot - 1];
-                    (start.lerp(*point, blend), previous_pose.point_to_world(start).lerp(sample, blend))
-                });
-                let released = smoothstep(0.0, 3.0, (knot - 1) as f32);
-                *point = attached.lerp(display.point_to_bind(world), released);
-            }
+            blend_released_links(
+                &mut points[1..],
+                self.preview
+                    .previous
+                    .get(index)
+                    .map(|points| (&points[..], previous)),
+                latest,
+                blend,
+            );
             emit(index, points);
         });
     }
@@ -871,6 +896,27 @@ impl RopeGuides {
         let rest_units =
             strand.chain.points().len() - 1 - usize::from(self.motion == HairMotion::Rod);
         [strand.launch.y, strand.link_length * rest_units as f32]
+    }
+}
+
+/// Interpolate sample positions in world space expressed in the display head's
+/// bind coordinates. Keep the launch attached and ease out over three links.
+pub(crate) fn blend_released_links(
+    links: &mut [Vec3],
+    previous: Option<(&[Vec3], Affine3A)>,
+    latest_to_display: Affine3A,
+    blend: f32,
+) {
+    for (index, link) in links.iter_mut().enumerate().skip(1) {
+        let latest = latest_to_display.transform_point3(*link);
+        let (attached, released) = previous.map_or((*link, latest), |(points, to_display)| {
+            let start = points[index];
+            (
+                start.lerp(*link, blend),
+                to_display.transform_point3(start).lerp(latest, blend),
+            )
+        });
+        *link = attached.lerp(released, smoothstep(0.0, 3.0, index as f32));
     }
 }
 
@@ -1049,6 +1095,31 @@ impl Verlet {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_head_turn_between_solves_keeps_the_scalp_attached_and_the_tip_in_world_space() {
+        let root = Vec3::new(0.0, 1.45, 0.11);
+        let still = GuidePose::preview(Quat::IDENTITY);
+        let mut guides = RopeGuides::for_preview_head(&[root], 1, 0.74, still);
+        let mut original_tip = Vec3::ZERO;
+        guides.for_each_preview_curve(|_, points| original_tip = *points.last().unwrap());
+
+        let turned = GuidePose::from_head(Mat4::from_quat(Quat::from_rotation_z(0.2)))
+            .with_body_rotation(Quat::IDENTITY);
+        guides.advance_preview_head(turned, RodTuning::default());
+        assert!(guides.preview.elapsed < PREVIEW_PHYSICS_TICKS);
+        guides.for_each_stabilized_preview_curve(|_, points| {
+            assert_eq!(points[0], root);
+            let expected_launch = turned.point_to_world(guides.strands[0].launch);
+            assert!(turned.point_to_world(points[1]).distance(expected_launch) < 1e-5);
+            let tip = turned.point_to_world(*points.last().unwrap());
+            assert!(tip.distance(original_tip) < 1e-5);
+        });
+        guides.for_each_preview_curve(|_, points| {
+            let tip = turned.point_to_world(*points.last().unwrap());
+            assert!(tip.distance(original_tip) > 0.1);
+        });
+    }
 
     #[test]
     fn fixation_eases_between_upright_and_inverted_pose_caps() {

@@ -95,15 +95,15 @@ impl Cutout {
             .map(|vertex| (vertex.sources[0], vertex.uv))
     }
 
-    pub(super) fn vertices<'a>(
-        &'a self,
-        positions: &'a [[f32; 3]],
-    ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
+    pub(super) fn vertices_at(
+        &self,
+        position_at: impl Fn(usize) -> [f32; 3],
+    ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> {
         self.vertices.iter().map(move |vertex| {
             // Interpolate the posed triangle with the weights used to cut its UVs.
             let [a, b, c] = vertex
                 .sources
-                .map(|index| Vec3::from_array(positions[index]));
+                .map(|index| Vec3::from_array(position_at(index)));
             let [u, v, w] = vertex.weights;
             ((a * u + b * v + c * w).to_array(), vertex.uv)
         })

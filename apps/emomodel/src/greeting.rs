@@ -612,11 +612,12 @@ impl AvatarRenderer {
         let white_nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
         let mut accessories = hairband.rgba().to_vec();
         if !color {
+            let normals = sequence.apply(timeline.sample(0)).skin().normals;
             hairband.shade(
                 &mut accessories,
                 hairband::WIDTH * 4,
                 [0, 0],
-                sequence.apply(timeline.sample(0)).skin().normals,
+                |index| normals[index],
                 back,
                 &sky,
             );

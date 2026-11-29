@@ -7,12 +7,38 @@ const NOD_SECONDS: f32 = 1.40;
 const NOD_KEY_COUNT: u32 = 85;
 pub(super) const ARM_RECOVERY_SECONDS: f32 = 1.0;
 pub(super) const SAMPLE_HZ: u32 = 45;
-const HAIR_VERTICES: usize = 3_049;
+const HAIR_VERTICES: usize = 2_198;
+const RESTORED_HAIR_VERTICES: usize = 3_049;
 const PRUNED_HAIR_VERTICES: usize = 2_308;
+const HAIR_PREFIX_VERTICES: usize = HAIR_VERTICES - (RESTORED_HAIR_VERTICES - PRUNED_HAIR_VERTICES);
 const SHORT_PRUNED_HAIR_VERTICES: usize = 8_522;
 const LEGACY_HAIR_VERTICES: usize = 9_263;
 const RETIRED_SHORT_HAIR: [Range<usize>; 2] = [1310..1502, 3451..4000];
 const RETIRED_BACK_HAIR: [Range<usize>; 2] = [1310..3172, 4170..8522];
+// Source vertices used exclusively by the authored Short Hair omit pls faces.
+const OMITTED_SHORT_HAIR: [Range<usize>; 21] = [
+    195..265,
+    268..334,
+    337..342,
+    592..712,
+    1580..1596,
+    1597..1613,
+    1614..1622,
+    1623..1635,
+    1636..1643,
+    1646..1817,
+    1819..1822,
+    1823..1911,
+    1914..1939,
+    1940..1965,
+    1967..1981,
+    1984..2008,
+    2010..2037,
+    2040..2043,
+    2044..2052,
+    2055..2059,
+    2062..2201,
+];
 const INNER_LEG_VERTEX: usize = 3039;
 const LEGACY_LEG_JOINTS: [u16; 4] = [7, 8, 4, 0];
 const LEGACY_LEG_WEIGHTS: [u32; 4] = [0x3f52_0aa3, 0x3e0e_311c, 0x3d26_915b, 0];
@@ -498,7 +524,10 @@ impl Animation {
         let target = &self.sections[hair].vertices;
         if !matches!(
             target.len(),
-            HAIR_VERTICES | PRUNED_HAIR_VERTICES | SHORT_PRUNED_HAIR_VERTICES
+            HAIR_VERTICES
+                | RESTORED_HAIR_VERTICES
+                | PRUNED_HAIR_VERTICES
+                | SHORT_PRUNED_HAIR_VERTICES
         ) {
             return;
         }
@@ -516,10 +545,25 @@ impl Animation {
                 drop(old_hair.drain(range));
             }
         }
-        if target.len() == HAIR_VERTICES && old_hair.len() == PRUNED_HAIR_VERTICES {
-            // The restored short hair is appended in the embedded asset. Clips
-            // supply joint motion, so use the embedded skin for that suffix.
-            old_hair.extend_from_slice(&target[PRUNED_HAIR_VERTICES..]);
+        if target.len() == HAIR_VERTICES
+            && matches!(
+                old_hair.len(),
+                PRUNED_HAIR_VERTICES | RESTORED_HAIR_VERTICES
+            )
+        {
+            for range in OMITTED_SHORT_HAIR.into_iter().rev() {
+                drop(old_hair.drain(range));
+            }
+        }
+        let prefix = match target.len() {
+            HAIR_VERTICES => HAIR_PREFIX_VERTICES,
+            RESTORED_HAIR_VERTICES => PRUNED_HAIR_VERTICES,
+            _ => return,
+        };
+        if old_hair.len() == prefix {
+            // Clips supply joint motion, so use the embedded skin for the
+            // restored short hair when that suffix is absent from the clip.
+            old_hair.extend_from_slice(&target[prefix..]);
         }
     }
 
@@ -919,17 +963,36 @@ mod tests {
     fn legacy_hair_revisions_keep_their_compatible_rig() {
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let canonical = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
-        for (stages, expected_count) in [
-            (&[][..], PRUNED_HAIR_VERTICES),
-            (&[RETIRED_BACK_HAIR][..], SHORT_PRUNED_HAIR_VERTICES),
+        for (retained, stages, expected_count) in [
+            (HAIR_VERTICES, &[][..], HAIR_VERTICES),
             (
-                &[RETIRED_BACK_HAIR, RETIRED_SHORT_HAIR][..],
+                HAIR_VERTICES,
+                &[&OMITTED_SHORT_HAIR[..]][..],
+                RESTORED_HAIR_VERTICES,
+            ),
+            (
+                HAIR_PREFIX_VERTICES,
+                &[&OMITTED_SHORT_HAIR[..]][..],
+                PRUNED_HAIR_VERTICES,
+            ),
+            (
+                HAIR_PREFIX_VERTICES,
+                &[&OMITTED_SHORT_HAIR[..], &RETIRED_BACK_HAIR[..]][..],
+                SHORT_PRUNED_HAIR_VERTICES,
+            ),
+            (
+                HAIR_PREFIX_VERTICES,
+                &[
+                    &OMITTED_SHORT_HAIR[..],
+                    &RETIRED_BACK_HAIR[..],
+                    &RETIRED_SHORT_HAIR[..],
+                ][..],
                 LEGACY_HAIR_VERTICES,
             ),
         ] {
             let mut legacy = Animation::load_rig(&asset, &PREVIEW_MATERIALS).unwrap();
-            legacy.sections[2].vertices.truncate(PRUNED_HAIR_VERTICES);
-            for range in stages.iter().flatten() {
+            legacy.sections[2].vertices.truncate(retained);
+            for range in stages.iter().flat_map(|ranges| *ranges) {
                 legacy.sections[2].vertices.splice(
                     range.start..range.start,
                     std::iter::repeat_with(|| Vertex {

@@ -12,6 +12,7 @@ use crate::{
     Controls, TILT_LIMIT,
     hair_rope::{HairMotion, WIND_HEADING_COUNT},
     scene::Scene,
+    shoot_clip::ShootClip,
     sky_light::{Key, MAX_KELVIN, MIN_KELVIN},
     spin_clip::SpinClip,
 };
@@ -39,12 +40,41 @@ const SUN_ANGLES: [&str; 5] = ["Centered", "High", "Clockwise", "Low", "Counterc
 const SUN_SWEEP_START: SunAngle = SunAngle::Sweep(-1.0);
 const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
 
+pub(crate) enum MotionClip {
+    Spin(SpinClip),
+    Shoot(ShootClip),
+}
+
+impl MotionClip {
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Spin(_) => "Spin",
+            Self::Shoot(_) => "Shoot",
+        }
+    }
+
+    fn duration(&self) -> f32 {
+        match self {
+            Self::Spin(clip) => clip.duration(),
+            Self::Shoot(clip) => clip.duration(),
+        }
+    }
+
+    pub(crate) fn pose_at(&self, seconds: f32, mut controls: Controls) -> Controls {
+        match self {
+            Self::Spin(clip) => controls.body_yaw = clip.yaw_at(seconds),
+            Self::Shoot(clip) => controls.head_motion = Some(clip.pose_at(seconds)),
+        }
+        controls
+    }
+}
+
 #[derive(Default)]
 struct TurnKeys {
     orbit: [bool; 2],
     spin: [bool; 2],
     spin_ramp_elapsed: f32,
-    replay_spin: bool,
+    replay_clip: bool,
 }
 
 impl TurnKeys {
@@ -100,7 +130,7 @@ pub(crate) fn run(
     mut controls: Controls,
     frames: Option<usize>,
     mut scene: Scene,
-    spin_clip: Option<SpinClip>,
+    clip: Option<MotionClip>,
 ) -> Result<()> {
     let pitch = c_int::try_from(width.checked_mul(4).context("window width is too large")?)?;
     let size = (pitch as usize)
@@ -121,10 +151,21 @@ pub(crate) fn run(
     if controls.water {
         eprintln!("Hair · {WATER_KEYS}");
     } else {
-        if let Some(clip) = &spin_clip {
-            eprintln!("Hair · Spin clip {:.3}s · Space replays", clip.duration());
-        } else {
+        if let Some(clip) = &clip {
+            eprintln!(
+                "Hair · {} clip {:.3}s · Space replays",
+                clip.name(),
+                clip.duration()
+            );
+        }
+        if !matches!(&clip, Some(MotionClip::Spin(_))) {
             eprintln!("Hair · {SPIN_KEYS}");
+        }
+        if matches!(&clip, Some(MotionClip::Shoot(_))) {
+            eprintln!("Hair · 8 compare stabilized and original hair response");
+        }
+        if controls.curl_demo {
+            eprintln!("Hair · 9 toggle curl and hairband flex · 1/2 wind strength and direction");
         }
         if rod_controls_active(&controls) {
             eprintln!("Hair · {ROD_KEYS}");
@@ -133,23 +174,25 @@ pub(crate) fn run(
     }
     let mut fps = None;
     let mut turns = TurnKeys::default();
-    video.set_title(&window_title(&controls, fps, spin_clip.is_some()));
+    video.set_title(&window_title(&controls, fps, clip.as_ref()));
     let mut pixels = vec![0; size];
     let mut shown = 0;
     let mut report_count = 0;
     let mut report_start = Instant::now();
     let mut previous_frame = report_start;
-    let mut spin_start = report_start;
+    let mut clip_start = report_start;
     let mut sun_sweep_started = report_start;
-    let mut last_spin_frame = None;
-    let spin_intervals = spin_clip
+    let mut last_clip_frame = None;
+    let clip_intervals = clip
         .as_ref()
-        .map(|clip| (clip.duration() * TARGET_HZ as f32).round().max(1.0) as usize);
+        .map(|clip| (clip.duration() * TARGET_HZ as f32).ceil() as usize);
     while frames.is_none_or(|limit| shown < limit) {
         let now = Instant::now();
         let previous_tuning = controls.rod_tuning;
         let previous_lights = controls.light_levels;
         let previous_sun_angle = controls.sun_angle;
+        let previous_stabilize = controls.stabilize_head_motion;
+        let previous_curls = controls.flex_curls;
         if !video.poll(&mut controls, &mut turns) {
             break;
         }
@@ -157,34 +200,33 @@ pub(crate) fn run(
         previous_frame = now;
 
         let mut posed = controls;
-        if let Some((clip, intervals)) = spin_clip.as_ref().zip(spin_intervals) {
-            if std::mem::take(&mut turns.replay_spin) {
-                spin_start = now;
-                last_spin_frame = None;
-                scene.reset_rods(Controls {
-                    body_yaw: clip.yaw_at(0.0),
-                    ..controls
-                })?;
+        if let Some((clip, intervals)) = clip.as_ref().zip(clip_intervals) {
+            if std::mem::take(&mut turns.replay_clip) {
+                clip_start = now;
+                last_clip_frame = None;
+                scene.reset_rods(clip.pose_at(0.0, controls))?;
             }
             let frame =
-                (now.duration_since(spin_start).as_nanos() / FRAME_TIME.as_nanos()) as usize;
-            let angle_at = |frame: usize| {
-                clip.yaw_at(clip.duration() * (frame.min(intervals) as f32 / intervals as f32))
+                (now.duration_since(clip_start).as_nanos() / FRAME_TIME.as_nanos()) as usize;
+            let pose_at = |frame: usize| {
+                clip.pose_at(
+                    (frame as f32 / TARGET_HZ as f32).min(clip.duration()),
+                    controls,
+                )
             };
             // Catch up a few simulation frames after a slow draw. Keep the
             // authored playback clock in sync after a long window stall.
-            let first = last_spin_frame
+            let first = last_clip_frame
                 .map_or(0, |last| last + 1)
                 .max(frame.saturating_sub(4));
             for step in first..=frame {
-                posed.body_yaw = angle_at(step);
-                scene.advance(posed);
+                scene.advance(pose_at(step));
             }
-            if frame >= intervals && last_spin_frame.is_none_or(|last| last < intervals) {
-                eprintln!("Hair · Spin clip finished · Space replays");
+            if frame >= intervals && last_clip_frame.is_none_or(|last| last < intervals) {
+                eprintln!("Hair · {} clip finished · Space replays", clip.name());
             }
-            last_spin_frame = Some(frame);
-            posed.body_yaw = angle_at(frame);
+            last_clip_frame = Some(frame);
+            posed = pose_at(frame);
         } else {
             scene.advance(posed);
         }
@@ -209,8 +251,10 @@ pub(crate) fn run(
             || previous_tuning != controls.rod_tuning
             || previous_lights != controls.light_levels
             || previous_sun_angle != controls.sun_angle
+            || previous_stabilize != controls.stabilize_head_motion
+            || previous_curls != controls.flex_curls
         {
-            video.set_title(&window_title(&controls, fps, spin_clip.is_some()));
+            video.set_title(&window_title(&controls, fps, clip.as_ref()));
         }
         thread::sleep(FRAME_TIME.saturating_sub(now.elapsed()));
     }
@@ -220,7 +264,7 @@ pub(crate) fn run(
     Ok(())
 }
 
-fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> String {
+fn window_title(controls: &Controls, fps: Option<f32>, clip: Option<&MotionClip>) -> String {
     let fps = fps.map_or_else(String::new, |fps| format!(" · {fps:.1} FPS"));
     if controls.water {
         format!(
@@ -228,10 +272,22 @@ fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> Strin
             controls.water_volume, controls.flow.speed, controls.flow.viscosity,
         )
     } else if rod_controls_active(controls) {
-        let spin = if spin_clip {
-            "Spin clip · Space replay"
+        let motion = match clip {
+            Some(MotionClip::Spin(_)) => "Spin clip · Space replay",
+            Some(MotionClip::Shoot(_)) if controls.stabilize_head_motion => {
+                "Shoot · Space replay · Stabilized (8)"
+            }
+            Some(MotionClip::Shoot(_)) => "Shoot · Space replay · Original (8)",
+            None => "J/K spin",
+        };
+        let curls = if controls.curl_demo {
+            if controls.flex_curls {
+                " · Flex on (9)"
+            } else {
+                " · Flex off (9)"
+            }
         } else {
-            "J/K spin"
+            ""
         };
         let light = match controls.light_levels.key {
             Key::Neutral => "White".to_owned(),
@@ -243,7 +299,7 @@ fn window_title(controls: &Controls, fps: Option<f32>, spin_clip: bool) -> Strin
             SunAngle::Sweep(_) => "Sweep",
         };
         format!(
-            "Hair guides{fps} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun {sun} (7) · {spin} · A/D orbit · Root 3px · Taper from 50% · Wind {}% toward {} (1/2)",
+            "Hair guides{fps}{curls} · {motion} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun {sun} (7) · A/D orbit · Root 3px · Taper from 50% · Wind {}% toward {} (1/2)",
             controls.light_levels.sheen,
             controls.rod_tuning.wind_strength_percent,
             controls.rod_tuning.wind_heading_label(),
@@ -365,6 +421,8 @@ const KEY_2: i32 = 31;
 const KEY_4: i32 = 33;
 const KEY_6: i32 = 35;
 const KEY_7: i32 = 36;
+const KEY_8: i32 = 37;
+const KEY_9: i32 = 38;
 const KEY_SPACE: i32 = 44;
 const KEY_I: i32 = 12;
 const KEY_J: i32 = 13;
@@ -607,8 +665,17 @@ impl Video {
                 kind @ (KEY_DOWN | KEY_UP) => {
                     let key = unsafe { event.key };
                     let pressed = kind == KEY_DOWN;
-                    if pressed && key.repeat == 0 && key.scancode == KEY_SPACE {
-                        turns.replay_spin = true;
+                    if pressed && key.repeat == 0 {
+                        match key.scancode {
+                            KEY_SPACE => turns.replay_clip = true,
+                            KEY_8 if controls.head_motion.is_some() => {
+                                controls.stabilize_head_motion = !controls.stabilize_head_motion;
+                            }
+                            KEY_9 if controls.curl_demo => {
+                                controls.flex_curls = !controls.flex_curls
+                            }
+                            _ => {}
+                        }
                     }
                     if turns.set(key.scancode, pressed, key.repeat != 0, controls.water) || !pressed
                     {
@@ -848,13 +915,13 @@ mod tests {
             ..Controls::default()
         };
         assert_eq!(
-            window_title(&controls, None, false),
-            "Hair guides · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wind 0% toward +X/+Z (1/2)"
+            window_title(&controls, None, None),
+            "Hair guides · J/K spin · White · Sheen 5/9 (4) · Sun Centered (7) · A/D orbit · Root 3px · Taper from 50% · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
         assert_eq!(
-            window_title(&controls, Some(45.0), false),
-            "Hair guides · 45.0 FPS · White · Sheen 5/9 (4) · Sun Centered (7) · J/K spin · A/D orbit · Root 3px · Taper from 50% · Wind 10% toward +X/+Z (1/2)"
+            window_title(&controls, Some(45.0), None),
+            "Hair guides · 45.0 FPS · J/K spin · White · Sheen 5/9 (4) · Sun Centered (7) · A/D orbit · Root 3px · Taper from 50% · Wind 10% toward +X/+Z (1/2)"
         );
     }
 
@@ -871,7 +938,7 @@ mod tests {
         rod_key(&mut controls, KEY_6, false, 0);
         rod_key(&mut controls, KEY_6, false, 0);
         assert_eq!(controls.light_levels.key, Key::Kelvin(MAX_KELVIN));
-        assert!(window_title(&controls, None, false).contains("Kelvin 9000 K (6)"));
+        assert!(window_title(&controls, None, None).contains("Kelvin 9000 K (6)"));
         rod_key(&mut controls, KEY_6, false, MOD_SHIFT);
         assert_eq!(
             controls.light_levels.key,
@@ -905,7 +972,7 @@ mod tests {
             rod_key(&mut controls, KEY_7, false, 0);
             rod_key(&mut controls, KEY_7, true, 0);
             assert_eq!(controls.sun_angle, angle);
-            assert!(window_title(&controls, None, false).contains(&format!("Sun {label} (7)")));
+            assert!(window_title(&controls, None, None).contains(&format!("Sun {label} (7)")));
         }
         rod_key(&mut controls, KEY_7, false, MOD_SHIFT);
         assert_eq!(controls.sun_angle, SUN_SWEEP_START);

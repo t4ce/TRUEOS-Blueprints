@@ -59,7 +59,7 @@ impl EyeDetail {
         &'a self,
         positions: &'a [[f32; 3]],
     ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
-        self.cutout.vertices(positions)
+        self.cutout.vertices_at(move |index| positions[index])
     }
 }
 

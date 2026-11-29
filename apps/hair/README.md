@@ -42,7 +42,18 @@ settings, taking four seconds in each direction. The band follows the fixed
 attachment heights and authored strand lengths. Press `7` to cycle between
 the sweep and fixed Sun angles. Hold `Shift` to step backward.
 
-On Ubuntu, use `--spin-clip PATH` to play the hips turn from a local GLB or
+On Ubuntu, use `--shoot-clip PATH` with a local `VRMA_04.vrma` or retargeted
+`04.glb` to preview the Shoot gesture's neck and head motion above the
+standing body. Press `Space` to replay and `8` to compare stabilized and
+original hair interpolation. The gesture plays at its authored speed in
+both modes. Animation credits to pixiv Inc.'s VRoid Project.
+
+Add `--curls` for a close-up of the short-hair curls and hairband ribbons.
+`9` switches between flex and the original silhouette. The bases follow
+the head, and the tips bend with the wind from `1` and `2` or lag during
+head motion. The dangling star follows its ribbon.
+
+Use `--spin-clip PATH` to play the hips turn from a local GLB or
 VRMA clip once at its authored timing. The preview applies the rotation to
 its fixed test pose. Press `Space` to replay. EmoModel's Spin comes from
 `VRMA_05.vrma`. Animation credits to pixiv Inc.'s VRoid Project.

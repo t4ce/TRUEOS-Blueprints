@@ -45,7 +45,7 @@ pub(super) fn white_nail_rim_step(span_pixels: f32) -> usize {
 
 pub(super) fn is_hair_accessory_triangle(index: usize) -> bool {
     // These source triangles match the separated Blender clips and hairband by position.
-    matches!(index, 642..=668 | 1500..=1726 | 2547..=2552)
+    matches!(index, 490..=516 | 1218..=1444 | 1589..=1594)
 }
 
 pub(super) struct Mesh {
@@ -498,14 +498,14 @@ mod tests {
         let reference = prepare(glb, 640, 560).unwrap();
         let procedural = prepare_materials(glb, 640, 560, &PREVIEW_MATERIALS, true).unwrap();
         assert_eq!(procedural.vertices, reference.vertices);
-        assert_eq!(procedural.hair_triangle_count, 3_249);
+        assert_eq!(procedural.hair_triangle_count, 2_291);
         let hair_start = reference.triangle_count - reference.hair_triangle_count;
         let triangles = reference.indices.as_chunks::<3>().0;
-        let expected = triangles[..hair_start + 642]
+        let expected = triangles[..hair_start + 490]
             .iter()
-            .chain(&triangles[hair_start + 669..hair_start + 1_500])
-            .chain(&triangles[hair_start + 1_727..hair_start + 2_547])
-            .chain(&triangles[hair_start + 2_553..]);
+            .chain(&triangles[hair_start + 517..hair_start + 1_218])
+            .chain(&triangles[hair_start + 1_445..hair_start + 1_589])
+            .chain(&triangles[hair_start + 1_595..]);
         assert!(procedural.indices.as_chunks::<3>().0.iter().eq(expected));
     }
 
@@ -534,9 +534,9 @@ mod tests {
         let source_triangles = source_indices.as_chunks::<3>().0;
         let (face, body_and_hair) = source_triangles.split_at(3_440);
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
-        assert_eq!(hair.len(), 3_509);
+        assert_eq!(hair.len(), 2_551);
         let mesh = prepare(glb, 640, 560).unwrap();
-        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 3_049);
+        assert_eq!(mesh.vertex_count(), 4_171 + 8_535 + 2_198);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());
         assert_eq!(mesh.hair_triangle_count, hair.len());
         assert_eq!(mesh.indices, source_indices);
