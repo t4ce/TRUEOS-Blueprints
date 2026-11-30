@@ -16,6 +16,7 @@ use super::{
     dress::{self, Dress},
     eye_detail::{self, EyeDetail},
     eye_highlight_curves::{self, EyeHighlightCurves},
+    eye_lash_triangles::{self, EyeLashTriangles},
     eye_motion::EyeMotion,
     eye_sprite::{self, EyeSprite},
     fire_light::FireLight,
@@ -491,6 +492,7 @@ pub(super) struct Preview<'a> {
     hair_cutout: Cutout,
     eye_detail: EyeDetail,
     eye_curves: EyeHighlightCurves,
+    lash_triangles: EyeLashTriangles,
     iris: EyeSprite,
     eyes: EyeMotion,
     pupil: pupil::Transition,
@@ -569,6 +571,7 @@ impl<'a> Preview<'a> {
         let hands = HandProbe::new(glb, body_start)?;
         let eye_detail = EyeDetail::load(glb).await?;
         let eye_curves = EyeHighlightCurves::new()?;
+        let lash_triangles = EyeLashTriangles::new(blend_rig.bind_positions(0))?;
         let iris = EyeSprite::load(eyes, blend_rig.bind_positions(0)).await?;
         let eyes = EyeMotion::new(
             mesh.material_vertices[0].clone(),
@@ -603,7 +606,8 @@ impl<'a> Preview<'a> {
         let eye_base = hair_cutout_base + hair_cutout.len();
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT as usize;
-        let hairband_base = detail_base + eye_detail.len();
+        let lash_base = detail_base + eye_detail.len();
+        let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT as usize;
         let star_base = hairband_base + hairband.len();
         let cross_base = star_base + hair_stars.vertex_count();
         let eye_curves_base = u32::try_from(cross_base + hair_crosses.vertex_count())?;
@@ -668,6 +672,7 @@ impl<'a> Preview<'a> {
                 + eye_sprite::INDEX_COUNT
                 + eye_sprite::PUPIL_INDEX_COUNT
                 + eye_detail.indices().len()
+                + eye_lash_triangles::INDEX_COUNT
                 + eye_highlight_curves::INDEX_COUNT
                 + hairband.indices().len()
                 + hair_stars.indices().len()
@@ -695,6 +700,11 @@ impl<'a> Preview<'a> {
                 .indices()
                 .iter()
                 .flat_map(|&index| (detail_base + index).to_le_bytes()),
+        );
+        indices.extend(
+            EyeLashTriangles::triangles(u32::try_from(lash_base)?)
+                .flatten()
+                .flat_map(u32::to_le_bytes),
         );
         let hairband_base = u32::try_from(hairband_base)?;
         indices.extend(
@@ -797,6 +807,7 @@ impl<'a> Preview<'a> {
             hair_cutout,
             eye_detail,
             eye_curves,
+            lash_triangles,
             iris,
             eyes,
             pupil: pupil::Transition::default(),
@@ -1908,9 +1919,9 @@ impl<'a> Preview<'a> {
                 ],
             );
         }
-        let pupil_uv = palette.pupil();
+        let eye_black = palette.eye_black();
         for position in posed_eyes.pupil_vertices(pupil_area) {
-            append(position, pupil_uv);
+            append(position, eye_black);
         }
         for (position, [u, v]) in self.eye_detail.vertices(position_at) {
             let uv = [
@@ -1918,6 +1929,12 @@ impl<'a> Preview<'a> {
                 (v * eye_detail::HEIGHT as f32 + EYE_ROW as f32) / height as f32,
             ];
             append(Vec3::from_array(position), uv);
+        }
+        for position in self
+            .lash_triangles
+            .vertices(pose.head_from_bind, position_at)
+        {
+            append(position, eye_black);
         }
         for (position, [u, v]) in self
             .hairband

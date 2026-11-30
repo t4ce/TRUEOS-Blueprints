@@ -6,7 +6,7 @@ use super::gpu_error;
 use crate::{cutout::Cutout, mesh::FACE_MATERIAL};
 
 pub(super) const WIDTH: usize = 435;
-pub(super) const HEIGHT: usize = 78;
+pub(super) const HEIGHT: usize = 38;
 const PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-face-detail.png");
 const CUTOUT: &[u8] = include_bytes!("../../assets/AvatarSample_B-eye-cutout.bin");
 const EYE_MATERIAL: &str = "N00_000_00_EyeHighlight_00_EYE (Instance)";

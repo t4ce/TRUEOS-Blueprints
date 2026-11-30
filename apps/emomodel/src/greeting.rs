@@ -48,6 +48,7 @@ mod dress;
 mod ear_detail;
 mod eye_detail;
 mod eye_highlight_curves;
+mod eye_lash_triangles;
 mod eye_motion;
 mod eye_sprite;
 mod eye_surface;
@@ -583,6 +584,8 @@ impl AvatarRenderer {
         let queue = device.create_queue(QueueClass::Render).map_err(gpu_error)?;
         let eye = eye_detail::EyeDetail::load(glb).await?;
         let eye_curves = eye_highlight_curves::EyeHighlightCurves::new()?;
+        let lash_triangles =
+            eye_lash_triangles::EyeLashTriangles::new(sequence.nod.bind_positions(0))?;
         let iris = eye_sprite::EyeSprite::load(eyes, sequence.nod.bind_positions(0)).await?;
         let hairband = hairband::Hairband::load(glb, mesh).await?;
         let hair_stars = hair_stars::HairStars::new(
@@ -752,12 +755,13 @@ impl AvatarRenderer {
                 (iris_row as f32 + v * hairband::HEIGHT as f32) / palette_height,
             ]
         };
-        let pupil_uv = palette.pupil();
+        let eye_black = palette.eye_black();
         let hair_cutout_base = u32::try_from(source_vertices.len())?;
         let eye_base = hair_cutout_base + u32::try_from(hair_cutout.len())?;
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT;
-        let hairband_base = detail_base + u32::try_from(eye.len())?;
+        let lash_base = detail_base + u32::try_from(eye.len())?;
+        let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT;
         let star_base = hairband_base + u32::try_from(hairband.len())?;
         let cross_base = star_base + u32::try_from(hair_stars.vertex_count())?;
         let eye_curves_base = cross_base + u32::try_from(hair_crosses.vertex_count())?;
@@ -799,6 +803,7 @@ impl AvatarRenderer {
                 eye_curves_base,
             ))
             .flat_map(|[a, b, c]| [a, b, c, a, c, b])
+            .chain(eye_lash_triangles::EyeLashTriangles::triangles(lash_base).flatten())
             .chain(hair_stars.indices().iter().map(|index| star_base + index))
             .collect();
         let [hair_vertex_count, hair_index_count] = RetainedHair::capacity(strand_count);
@@ -954,10 +959,13 @@ impl AvatarRenderer {
                 let pupil_area =
                     pupil::retained_area(motion, nod_duration, greeting_duration.is_some());
                 for position in eyes.pupil_vertices(pupil_area) {
-                    append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), pupil_uv);
+                    append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), eye_black);
                 }
                 for (position, uv) in eye.vertices(|index| sample.positions[index]) {
                     append_vertex(position, Vec3::NEG_Z.to_array(), eye_uv(uv));
+                }
+                for position in lash_triangles.vertices(head, |index| sample.positions[index]) {
+                    append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), eye_black);
                 }
                 for (position, uv) in hairband.vertices(sample.positions) {
                     append_vertex(position, Vec3::NEG_Z.to_array(), hairband_uv(uv));

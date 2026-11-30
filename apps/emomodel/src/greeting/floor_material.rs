@@ -10,7 +10,7 @@ pub(super) const HAIR_SRGB: [u8; 3] = [0x2a, 0x20, 0x3d];
 const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     HAIR_SRGB,
     [107, 52, 58],   // Mouth interior
-    [0, 0, 0],       // Pupil
+    [0, 0, 0],       // Black eye details
     [255, 255, 255], // Fingernail
     [190, 177, 168], // Teeth
 ];
@@ -40,7 +40,7 @@ impl Palette {
     }
 
     #[cfg(target_os = "trueos")]
-    pub(super) fn pupil(&self) -> [f32; 2] {
+    pub(super) fn eye_black(&self) -> [f32; 2] {
         self.swatch(2)
     }
 

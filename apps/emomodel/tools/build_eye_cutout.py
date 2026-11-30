@@ -14,6 +14,8 @@ EYE_HIGHLIGHT = "N00_000_00_EyeHighlight_00_EYE (Instance)"
 SOURCE_SIZE = 4096
 ATLAS_SIZE = (1738, 309)
 MASK_SIZE = (435, 78)
+# Preserve the original atlas's pixel scale and a filter guard around the cutout.
+FACE_DETAIL_CROP = (0, 24, MASK_SIZE[0], 62)
 ALPHA_CUTOFF = 128
 # Source atlas [left, top, right, bottom] and packed atlas origin [x, y].
 REGIONS = [((2204, 770, 3942, 856), (0, 0)), ((2204, 2652, 3942, 2871), (0, 90))]
@@ -206,17 +208,25 @@ def build(positions, source_uv, triangles, mask):
                     continue
                 indices.extend(ids)
 
-    if selected != [0, 233] or not indices:
+    if selected != [0, 157] or not indices:
         raise ValueError(f"unexpected Eye highlights topology: {selected}")
     centers = lower_dash_centers(mask)
     posed_uv = [tuple(output_uv[i] for i in ids) for ids in zip(indices[::3], indices[1::3], indices[2::3])]
-    if len(centers) != 10 or not all(any(inside(center, triangle) for triangle in posed_uv) for center in centers):
-        raise ValueError("cutout must cover all ten lower lash marks")
+    if len(centers) != 10 or any(inside(center, triangle) for center in centers for triangle in posed_uv):
+        raise ValueError("cutout must leave all ten lower lash marks to the authored meshes")
 
     # Drop clipped corner vertices unused after quantization.
     used = sorted(set(indices))
     remap = {index: dense for dense, index in enumerate(used)}
-    return [vertices[i] for i in used], [remap[i] for i in indices]
+    top, bottom = FACE_DETAIL_CROP[1], FACE_DETAIL_CROP[3]
+    cropped = []
+    for index in used:
+        *attributes, v = vertices[index]
+        y = v * MASK_SIZE[1]
+        if not (top + 1 <= y <= bottom - 1):
+            raise ValueError("eye cutout UV crosses the face detail filter guard")
+        cropped.append((*attributes, (y - top) / (bottom - top)))
+    return cropped, [remap[i] for i in indices]
 
 
 def main():

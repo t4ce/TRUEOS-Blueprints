@@ -30,6 +30,7 @@ mod greeting {
     mod dance;
     mod dress;
     mod eye_highlight_curves;
+    mod eye_lash_triangles;
     mod eye_motion;
     mod eye_surface;
     mod fire_light;

@@ -258,6 +258,8 @@ animation cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico
 dance. The eyelash and decoration cutouts stay in front of the eyes.
 The eyebrow strokes follow the authored `EyeLCurve` and `EyeRCurve` paths
 and share the short-hair color.
+Each eye's five lower lash marks use the authored black triangles from
+`EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
 Select the live avatar window and move the pointer to direct its gaze.
 The lids blink every 5–10 seconds using AvatarSample_B's closed-eye shape.
 
