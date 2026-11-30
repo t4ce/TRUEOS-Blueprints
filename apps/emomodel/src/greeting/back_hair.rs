@@ -32,7 +32,7 @@ const ROOT_FADE: f32 = 0.05;
 const BAND_HALF_WIDTH: f32 = 0.10;
 const BAND_FADE: f32 = 0.05;
 const BAND_PLATEAU: f32 = BAND_HALF_WIDTH - BAND_FADE;
-const CLOSE_UP_ROOT_WIDTH_PX: f32 = 4.5;
+const CLOSE_UP_ROOT_WIDTH_PX: f32 = 5.5;
 pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
 const SAIYAJIN_COLORS: [[u8; 3]; 2] = [[221, 169, 34], [255, 227, 71]];
@@ -199,6 +199,42 @@ pub(super) fn live_palette_uv(
     [
         (x as f32 + 0.5 + COLOR_RAMP_STEPS as f32 * shade) / width as f32,
         (row as f32 + 0.5) / height as f32,
+    ]
+}
+
+pub(super) fn inspection_span(strokes: &[HairLine], head: Mat4, pan: f32) -> [Vec3; 2] {
+    if strokes.is_empty() {
+        // Keep the inspection controls usable with procedural hair turned off.
+        let top = head.transform_point3(Vec3::new(0.0, 1.48, 0.10));
+        return [top, top - 0.74 * Vec3::Y];
+    }
+    let points = || {
+        strokes.iter().flat_map(|stroke| {
+            [stroke.start, stroke.end]
+                .into_iter()
+                .chain(stroke.midpoint)
+        })
+    };
+    let mut low = Vec3::splat(f32::INFINITY);
+    let mut high = Vec3::splat(f32::NEG_INFINITY);
+    for point in points() {
+        low = low.min(point);
+        high = high.max(point);
+    }
+    let y = high.y + (low.y - high.y) * pan;
+    // Center the visible slice even if the free lengths swing sideways.
+    let (sum, weight) = points().fold((Vec3::ZERO, 0.0), |(sum, weight), point| {
+        let contribution = (1.0 - (point.y - y).abs() / 0.10).max(0.0);
+        (sum + contribution * point, weight + contribution)
+    });
+    let center = if weight > 0.0 {
+        sum / weight
+    } else {
+        low.lerp(high, 0.5)
+    };
+    [
+        Vec3::new(center.x, high.y, center.z),
+        Vec3::new(center.x, low.y, center.z),
     ]
 }
 

@@ -47,8 +47,10 @@ mod dance;
 mod dress;
 mod ear_detail;
 mod eye_detail;
+mod eye_highlight_curves;
 mod eye_motion;
 mod eye_sprite;
+mod eye_surface;
 mod fire_light;
 mod floor;
 mod floor_material;
@@ -119,6 +121,7 @@ const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const TOP_ROW_4: u16 = 0x21;
 const TOP_ROW_5: u16 = 0x22;
+const TOP_ROW_8: u16 = 0x25;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
@@ -579,7 +582,8 @@ impl AvatarRenderer {
         let started = clock::monotonic_nanos();
         let queue = device.create_queue(QueueClass::Render).map_err(gpu_error)?;
         let eye = eye_detail::EyeDetail::load(glb).await?;
-        let iris = eye_sprite::EyeSprite::load(eyes).await?;
+        let eye_curves = eye_highlight_curves::EyeHighlightCurves::new()?;
+        let iris = eye_sprite::EyeSprite::load(eyes, sequence.nod.bind_positions(0)).await?;
         let hairband = hairband::Hairband::load(glb, mesh).await?;
         let hair_stars = hair_stars::HairStars::new(
             sequence.nod.bind_positions(2),
@@ -756,8 +760,9 @@ impl AvatarRenderer {
         let hairband_base = detail_base + u32::try_from(eye.len())?;
         let star_base = hairband_base + u32::try_from(hairband.len())?;
         let cross_base = star_base + u32::try_from(hair_stars.vertex_count())?;
-        let first_strand_vertex = cross_base + u32::try_from(hair_crosses.vertex_count())?;
-        // Keep the planar iris and authored details visible on both sides of
+        let eye_curves_base = cross_base + u32::try_from(hair_crosses.vertex_count())?;
+        let first_strand_vertex = eye_curves_base + eye_highlight_curves::VERTEX_COUNT;
+        // Keep the iris and authored details visible on both sides of
         // the retained camera arc. Depth still resolves the face and lids.
         let eye_details = eye
             .indices()
@@ -783,12 +788,16 @@ impl AvatarRenderer {
             .0
             .iter()
             .map(|triangle| triangle.map(|index| cross_base + index));
-        let detail_indices: Vec<_> = eye_sprite::EyeSprite::indices(eye_base)
+        let detail_indices: Vec<_> = iris
+            .indices(eye_base)
             .chain(eye_sprite::EyeSprite::pupil_indices(pupil_base))
             .chain(eye_details)
             .chain(hairband_triangles)
             .chain(hair_cutout_triangles)
             .chain(cross_triangles)
+            .chain(eye_highlight_curves::EyeHighlightCurves::triangles(
+                eye_curves_base,
+            ))
             .flat_map(|[a, b, c]| [a, b, c, a, c, b])
             .chain(hair_stars.indices().iter().map(|index| star_base + index))
             .collect();
@@ -890,7 +899,11 @@ impl AvatarRenderer {
             for pose in start..end {
                 let motion = timeline.sample(pose);
                 let reverse = timeline.reverse_frame(pose);
-                let sample = sequence.apply(motion).skin();
+                let animation = sequence.apply(motion);
+                let head = animation
+                    .head_from_bind()
+                    .context("missing eye head joint")?;
+                let sample = animation.skin();
                 ensure!(
                     sample.positions.len() == mesh.vertex_count(),
                     "avatar mesh vertex count changed"
@@ -933,17 +946,14 @@ impl AvatarRenderer {
                 {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), hair_uv);
                 }
-                for (position, [u, v]) in
-                    iris.vertices(sample.positions, eye_motion::EyePose::NEUTRAL)
-                {
+                let eyes = iris.posed(head, eye_motion::EyePose::NEUTRAL);
+                for (position, [u, v]) in eyes.vertices() {
                     let uv = [u / palette_width, (iris_row as f32 + v) / palette_height];
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), uv);
                 }
                 let pupil_area =
                     pupil::retained_area(motion, nod_duration, greeting_duration.is_some());
-                for position in
-                    iris.pupil_vertices(sample.positions, pupil_area, eye_motion::EyePose::NEUTRAL)
-                {
+                for position in eyes.pupil_vertices(pupil_area) {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), pupil_uv);
                 }
                 for (position, uv) in eye.vertices(|index| sample.positions[index]) {
@@ -979,6 +989,10 @@ impl AvatarRenderer {
                             (iris_row as f32 + v) / palette_height,
                         ],
                     );
+                }
+                let curve_normal = head.transform_vector3(Vec3::NEG_Z).normalize();
+                for position in eye_curves.vertices(head) {
+                    append_vertex(position.to_array(), curve_normal.to_array(), hair_uv);
                 }
                 // Reverse playback shares the body pose. The hair was simulated in
                 // playback order, so the same head pose can have different strands.
@@ -1532,6 +1546,7 @@ async fn play(
                             TOP_ROW_5 => {
                                 saiyajin_requested = !saiyajin_requested;
                             }
+                            TOP_ROW_8 => camera_requested = Some(CameraPreset::Hair),
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
                                     tops.roll_full_outfit(
@@ -1792,23 +1807,34 @@ async fn play(
                 };
                 // Hold the most recent local position, including while the
                 // pointer is stationary between UI4 reports.
-                let cursor_ndc = pointer_sample.and_then(|(x, y)| {
+                let pointer = pointer_sample.and_then(|(x, y)| {
                     let x = u32::try_from(x).ok()?;
                     let y = u32::try_from(y).ok()?;
-                    let (width, height) = extent;
-                    (x < width && y < height).then(|| {
-                        let x = 2.0 * (x as f32 + 0.5) / width as f32 - 1.0;
-                        let y = 1.0 - 2.0 * (y as f32 + 0.5) / height as f32;
-                        Vec2::new(x, y)
-                    })
+                    (x < extent.0 && y < extent.1).then_some((x, y))
+                });
+                let cursor_ndc = pointer.map(|(x, y)| {
+                    let x = 2.0 * (x as f32 + 0.5) / extent.0 as f32 - 1.0;
+                    let y = 1.0 - 2.0 * (y as f32 + 0.5) / extent.1 as f32;
+                    Vec2::new(x, y)
+                });
+                let hair_pan = observer.tracks_hair(admitted).then(|| {
+                    pointer.filter(|_| extent.1 > 1).map_or_else(
+                        || observer.hair_pan(),
+                        |(_, y)| y as f32 / (extent.1 - 1) as f32,
+                    )
                 });
                 submit_started = clock::monotonic_nanos();
                 preview.submit(
                     surface,
-                    |head_from_bind| {
+                    |head_from_bind, hair| {
                         observer.track_face(head_from_bind, admitted);
+                        if let Some(hair) = hair {
+                            let [top, bottom] = hair.span;
+                            observer.track_hair(top, bottom, hair.rear, hair_pan, admitted);
+                        }
                         sample_camera(observer)
                     },
+                    hair_pan,
                     pose,
                     elapsed,
                     admitted,

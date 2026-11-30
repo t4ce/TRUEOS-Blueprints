@@ -1,4 +1,4 @@
-"""Regenerate the native eyebrow/lash mesh from the authored UVs and packed mask."""
+"""Regenerate the native lash mesh from the authored UVs and packed mask."""
 
 import json
 import math
@@ -206,8 +206,8 @@ def build(positions, source_uv, triangles, mask):
                     continue
                 indices.extend(ids)
 
-    if selected != [34, 233] or not indices:
-        raise ValueError(f"unexpected eyebrow or lash topology: {selected}")
+    if selected != [0, 233] or not indices:
+        raise ValueError(f"unexpected Eye highlights topology: {selected}")
     centers = lower_dash_centers(mask)
     posed_uv = [tuple(output_uv[i] for i in ids) for ids in zip(indices[::3], indices[1::3], indices[2::3])]
     if len(centers) != 10 or not all(any(inside(center, triangle) for triangle in posed_uv) for center in centers):

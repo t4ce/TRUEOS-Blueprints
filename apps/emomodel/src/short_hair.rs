@@ -12,6 +12,7 @@ const CURL_COUNT: u8 = 8;
 const RIBBON_END: u8 = 12;
 const LAST_GROUP: u8 = 27;
 const MAX_FRAME_SECONDS: f32 = 0.25;
+const SHELL_BIND_VERTICES: Range<usize> = 1086..1496;
 
 struct FlexVertex {
     index: usize,
@@ -71,7 +72,13 @@ impl ShortHair {
         let static_positions: HashSet<_> = bind
             .iter()
             .zip(&group_at)
-            .filter_map(|(&point, &label)| (label == Some(0)).then(|| position_key(point)))
+            .enumerate()
+            .filter_map(|(index, (&point, &label))| {
+                // The replacement shell retains old attachment positions in
+                // unused bind slots so they can still pin the flexing curls.
+                let retained_anchor = label.is_none() && SHELL_BIND_VERTICES.contains(&index);
+                (label == Some(0) || retained_anchor).then(|| position_key(point))
+            })
             .collect();
         let mut motion = ShortHairFlex::default();
         let mut influence = vec![1.0; bind.len()];
@@ -192,6 +199,14 @@ mod tests {
         let start = rig.bind_positions(0).len() + rig.bind_positions(1).len();
         let range = start..start + rig.bind_positions(2).len();
         let mut hair = ShortHair::new(HUMANOID_GLB, range.clone()).unwrap();
+        // These hc8 points were pinned by the previous shell's render vertices.
+        for index in [2109, 2111] {
+            assert!(
+                hair.vertices
+                    .iter()
+                    .any(|vertex| vertex.index == index && vertex.influence == 0.0)
+            );
+        }
         let bind: Vec<_> = (0..3)
             .flat_map(|part| rig.bind_positions(part).map(|point| point.to_array()))
             .collect();

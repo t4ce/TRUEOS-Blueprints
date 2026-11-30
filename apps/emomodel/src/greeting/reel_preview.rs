@@ -15,6 +15,7 @@ use super::{
     dance::Dance,
     dress::{self, Dress},
     eye_detail::{self, EyeDetail},
+    eye_highlight_curves::{self, EyeHighlightCurves},
     eye_motion::EyeMotion,
     eye_sprite::{self, EyeSprite},
     fire_light::FireLight,
@@ -444,6 +445,11 @@ fn ramp(now_ns: u64, started_ns: u64, duration_ns: u64) -> f32 {
     t * t * (3.0 - 2.0 * t)
 }
 
+pub(super) struct HairFocus {
+    pub(super) span: [Vec3; 2],
+    pub(super) rear: Vec3,
+}
+
 pub(super) struct Preview<'a> {
     mesh: &'a Mesh,
     motion: Motion,
@@ -484,6 +490,7 @@ pub(super) struct Preview<'a> {
     short_hair: ShortHair,
     hair_cutout: Cutout,
     eye_detail: EyeDetail,
+    eye_curves: EyeHighlightCurves,
     iris: EyeSprite,
     eyes: EyeMotion,
     pupil: pupil::Transition,
@@ -561,7 +568,8 @@ impl<'a> Preview<'a> {
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
         let eye_detail = EyeDetail::load(glb).await?;
-        let iris = EyeSprite::load(eyes).await?;
+        let eye_curves = EyeHighlightCurves::new()?;
+        let iris = EyeSprite::load(eyes, blend_rig.bind_positions(0)).await?;
         let eyes = EyeMotion::new(
             mesh.material_vertices[0].clone(),
             mesh.material_vertices[3].clone(),
@@ -598,7 +606,8 @@ impl<'a> Preview<'a> {
         let hairband_base = detail_base + eye_detail.len();
         let star_base = hairband_base + hairband.len();
         let cross_base = star_base + hair_stars.vertex_count();
-        let geometry_vertices = u32::try_from(cross_base + hair_crosses.vertex_count())?;
+        let eye_curves_base = u32::try_from(cross_base + hair_crosses.vertex_count())?;
+        let geometry_vertices = eye_curves_base + eye_highlight_curves::VERTEX_COUNT;
         let skin_materials = studying_skin
             .then(|| skin_materials(&motion, mesh))
             .transpose()?;
@@ -659,6 +668,7 @@ impl<'a> Preview<'a> {
                 + eye_sprite::INDEX_COUNT
                 + eye_sprite::PUPIL_INDEX_COUNT
                 + eye_detail.indices().len()
+                + eye_highlight_curves::INDEX_COUNT
                 + hairband.indices().len()
                 + hair_stars.indices().len()
                 + hair_crosses.indices().len()
@@ -674,7 +684,7 @@ impl<'a> Preview<'a> {
                 .flat_map(|&index| (hair_cutout_base + index).to_le_bytes()),
         );
         indices.extend(
-            EyeSprite::indices(u32::try_from(eye_base)?)
+            iris.indices(u32::try_from(eye_base)?)
                 .chain(EyeSprite::pupil_indices(u32::try_from(pupil_base)?))
                 .flatten()
                 .flat_map(u32::to_le_bytes),
@@ -706,6 +716,11 @@ impl<'a> Preview<'a> {
                 .indices()
                 .iter()
                 .flat_map(|&index| (cross_base + index).to_le_bytes()),
+        );
+        indices.extend(
+            EyeHighlightCurves::triangles(eye_curves_base)
+                .flatten()
+                .flat_map(u32::to_le_bytes),
         );
         let mut material_slots = vec![None; mesh.vertex_count()];
         for (slot, vertices) in mesh.material_vertices[2..].iter().enumerate() {
@@ -781,6 +796,7 @@ impl<'a> Preview<'a> {
             short_hair,
             hair_cutout,
             eye_detail,
+            eye_curves,
             iris,
             eyes,
             pupil: pupil::Transition::default(),
@@ -1233,7 +1249,8 @@ impl<'a> Preview<'a> {
     pub(super) fn submit(
         &mut self,
         surface: Ui4Surface,
-        sample_camera: impl FnOnce(Mat4) -> (ObserverPose, RetainedCamera),
+        sample_camera: impl FnOnce(Mat4, Option<HairFocus>) -> (ObserverPose, RetainedCamera),
+        hair_pan: Option<f32>,
         frame: usize,
         elapsed_ns: u64,
         now_ns: u64,
@@ -1246,6 +1263,7 @@ impl<'a> Preview<'a> {
         let mut phases = super::StageWork::default();
         let (extent, camera_pose, camera) = match self.stage(
             sample_camera,
+            hair_pan,
             (info.width, info.height),
             frame,
             elapsed_ns,
@@ -1279,7 +1297,8 @@ impl<'a> Preview<'a> {
 
     fn stage(
         &mut self,
-        sample_camera: impl FnOnce(Mat4) -> (ObserverPose, RetainedCamera),
+        sample_camera: impl FnOnce(Mat4, Option<HairFocus>) -> (ObserverPose, RetainedCamera),
+        hair_pan: Option<f32>,
         viewport: (u32, u32),
         frame: usize,
         elapsed_ns: u64,
@@ -1360,7 +1379,7 @@ impl<'a> Preview<'a> {
                     .blend_rig
                     .head_from_bind()
                     .context("missing Saiyajin hover head joint")?;
-                let camera = sample_camera.take().expect("sample ride camera once")(head);
+                let camera = sample_camera.take().expect("sample ride camera once")(head, None);
                 let half_width = Mat4::from_cols_array(&camera.1.projection).x_axis.x.recip();
                 let sample = saiyajin_ride::sample(elapsed, half_width);
                 self.saiyajin_pose.apply_cloud(
@@ -1437,13 +1456,6 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
-        let (camera_pose, camera) = ride_camera.unwrap_or_else(|| {
-            self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
-            sample_camera.expect("sample preview camera once")(pose.head_from_bind)
-        });
-        let cloud = ride.as_ref().filter(|sample| sample.cloud_gain > 0.0);
-        let back = super::camera_view_back(camera);
-        let sky = &SkyLight::new(back, levels);
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
@@ -1470,6 +1482,18 @@ impl<'a> Preview<'a> {
                 &mut self.drape,
             )?;
             self.previous_pose = Some(frame);
+            let seconds = elapsed_ns as f64 / SECOND_NS as f64;
+            let phase =
+                ((seconds * f64::from(FOLLOWER_DRIFT_HZ)).fract() as f32) * std::f32::consts::TAU;
+            let sweep = (seconds / SUN_SWEEP_TRAVERSE_SECONDS) % 2.0;
+            let sun = SunAngle::Sweep((1.0 - 2.0 * (sweep - 1.0).abs()) as f32);
+            self.hair_lines.rebuild_live(
+                &self.drape,
+                phase,
+                sun,
+                self.hair.follower_sway(),
+                |samples| self.hair.shoulder_contact(samples),
+            );
         }
         let airflow = if self.hair_enabled {
             self.hair.turn_airflow()
@@ -1483,7 +1507,28 @@ impl<'a> Preview<'a> {
             now_ns,
             airflow + updraft,
         );
+        let hair_focus = hair_pan.filter(|_| ride_camera.is_none()).map(|pan| {
+            let strokes = if self.hair_enabled {
+                self.hair_lines.strokes.as_slice()
+            } else {
+                &[]
+            };
+            HairFocus {
+                span: back_hair::inspection_span(strokes, pose.head_from_bind, pan),
+                rear: pose.body_yaw * Vec3::Z,
+            }
+        });
         phases.hair_ns = clock::monotonic_nanos() - hair_started;
+
+        let camera_started = clock::monotonic_nanos();
+        let (camera_pose, camera) = ride_camera.unwrap_or_else(|| {
+            self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
+            sample_camera.expect("sample preview camera once")(pose.head_from_bind, hair_focus)
+        });
+        let cloud = ride.as_ref().filter(|sample| sample.cloud_gain > 0.0);
+        let back = super::camera_view_back(camera);
+        let sky = &SkyLight::new(back, levels);
+        phases.pose_ns += clock::monotonic_nanos() - camera_started;
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
             self.feet.sample(pose.positions).map(|foot| foot.points());
@@ -1609,7 +1654,7 @@ impl<'a> Preview<'a> {
         } else {
             light::DIFFUSE_WIDTH
         };
-        let iris = self.iris.lit_rgba(pose.positions, sky);
+        let iris = self.iris.lit_rgba(pose.head_from_bind, sky);
         for (column, start_row, source_width, pixels) in [
             (0, EYE_ROW, eye_detail::WIDTH, self.eye_detail.rgba()),
             (IRIS_COLUMN, IRIS_ROW, eye_sprite::SIZE, iris),
@@ -1733,17 +1778,19 @@ impl<'a> Preview<'a> {
             append_clip_vertex(output, view_projection.transform_point3(position), uv);
         };
         let paints_outfit = self.top_appearance.style.fabric().is_some();
+        let powered_hair_uv = |normal: Vec3| {
+            let light = normal.dot(diffuse_direction).clamp(0.0, 1.0);
+            let column = SATIN_COLUMN as f32 + 0.5 + (back_hair::SATIN_WIDTH - 1) as f32 * light;
+            [
+                column / width as f32,
+                (SHORT_HAIR_COLOR_ROW as f32 + 0.5) / height as f32,
+            ]
+        };
         let shade_uv = |index: usize| {
             if let Some(slot) = self.material_slots[index] {
                 if slot == 0 && hair_power > 0.0 {
                     let normal = Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
-                    let light = normal.dot(diffuse_direction).clamp(0.0, 1.0);
-                    let column =
-                        SATIN_COLUMN as f32 + 0.5 + (back_hair::SATIN_WIDTH - 1) as f32 * light;
-                    [
-                        column / width as f32,
-                        (SHORT_HAIR_COLOR_ROW as f32 + 0.5) / height as f32,
-                    ]
+                    powered_hair_uv(normal)
                 } else {
                     swatches[slot]
                 }
@@ -1851,7 +1898,8 @@ impl<'a> Preview<'a> {
                 append(position, swatches[0]);
             }
         }
-        for (position, [u, v]) in self.iris.vertices(pose.positions, eyes) {
+        let posed_eyes = self.iris.posed(pose.head_from_bind, eyes);
+        for (position, [u, v]) in posed_eyes.vertices() {
             append(
                 position,
                 [
@@ -1861,7 +1909,7 @@ impl<'a> Preview<'a> {
             );
         }
         let pupil_uv = palette.pupil();
-        for position in self.iris.pupil_vertices(pose.positions, pupil_area, eyes) {
+        for position in posed_eyes.pupil_vertices(pupil_area) {
             append(position, pupil_uv);
         }
         for (position, [u, v]) in self.eye_detail.vertices(position_at) {
@@ -1907,6 +1955,18 @@ impl<'a> Preview<'a> {
                     (HAIRBAND_ROW as f32 + v) / height as f32,
                 ],
             );
+        }
+        let curve_uv = if hair_power > 0.0 {
+            powered_hair_uv(
+                pose.head_from_bind
+                    .transform_vector3(Vec3::NEG_Z)
+                    .normalize(),
+            )
+        } else {
+            swatches[0]
+        };
+        for position in self.eye_curves.vertices(pose.head_from_bind) {
+            append(position, curve_uv);
         }
         // set_top remaps the body triangles to this fixed base. Emit the
         // ribbon vertices before any geometry whose length varies by frame.
@@ -1971,18 +2031,6 @@ impl<'a> Preview<'a> {
         }
         if self.hair_enabled {
             let hair_started = clock::monotonic_nanos();
-            let seconds = elapsed_ns as f64 / SECOND_NS as f64;
-            let phase =
-                ((seconds * f64::from(FOLLOWER_DRIFT_HZ)).fract() as f32) * std::f32::consts::TAU;
-            let sweep = (seconds / SUN_SWEEP_TRAVERSE_SECONDS) % 2.0;
-            let sun = SunAngle::Sweep((1.0 - 2.0 * (sweep - 1.0).abs()) as f32);
-            self.hair_lines.rebuild_live(
-                &self.drape,
-                phase,
-                sun,
-                self.hair.follower_sway(),
-                |samples| self.hair.shoulder_contact(samples),
-            );
             next_vertex = back_hair::clip_strokes(
                 &self.hair_lines.strokes,
                 view_projection,

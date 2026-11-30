@@ -106,7 +106,7 @@ mod tests {
             .unwrap();
         let blob = asset.blob.as_deref().unwrap();
         let mask = back_hair_mask(&primitive, blob).unwrap();
-        assert_eq!(mask.len(), 2_352);
+        assert_eq!(mask.len(), primitive.indices().unwrap().count() / 3);
         assert!(mask.into_iter().all(|replaced| !replaced));
     }
 }

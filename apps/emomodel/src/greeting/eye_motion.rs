@@ -174,8 +174,8 @@ pub(super) fn gaze_offsets(positions: &[[f32; 3]], forward: Vec3, target: Vec3) 
         let radius = 0.5 * across.length();
         let pivot = center - forward * radius;
         let direction = (target - pivot).normalize_or_zero();
-        // Project the point on the eye globe onto the existing iris plane.
-        // Keep its depth relative to the white backing as the iris moves.
+        // Convert the gaze direction into travel across the eye opening.
+        // The renderer slides the iris by this offset along the authored surface.
         let travel = direction - forward * direction.dot(forward);
         let plane = (bottom - top).cross(across).normalize_or_zero();
         let offset = travel - plane * travel.dot(plane);

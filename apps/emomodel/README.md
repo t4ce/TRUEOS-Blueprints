@@ -53,7 +53,8 @@ Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
 the procedural back hair. The live reel draws 225 simulated guides and two
 interpolated followers per guide. The two-tone lines round the launch and ease
 the first few bends. The widths hold at 3 px through the first half of each
-strand, grow to 4.5 px in the face close-up, and taper to 1 px in every view.
+strand, grow to 5.5 px in the face and rear hair close-ups, and taper to 1 px
+in every view.
 The last five links fade through reduced stroke coverage in the native depth pass.
 The solver samples at 10 Hz with 130% guide spread, on a TRUEOS worker lane
 when one is available. Side-to-side spread reaches full weight 65% down each
@@ -239,8 +240,9 @@ outer ribbon at its attachment.
 The animated previews use the irises from [the Lily sprite atlas](assets/lily-eyes.png)
 with AvatarSample_B's eye decorations. The crossed and uncrossed
 Lily portraits supplied the baseline eye shape and violet palette. The atlas
-contains three 512 × 512 RGBA cells, in order from left to right. Each cell is
-drawn twice, with one eye mirrored in the renderer. On an animated launch,
+contains three 512 × 512 RGBA cells, in order from left to right. Gaze slides
+the iris artwork across the authored `EyeR` and `EyeL` NURBS surfaces, which
+follow the head. One iris is mirrored in the renderer. On an animated launch,
 TRUEOS picks one style at random and keeps it for both eyes throughout the run.
 Pass `--eyes` to pick a specific style.
 
@@ -250,10 +252,12 @@ Pass `--eyes` to pick a specific style.
 | `nebula` | Indigo and cyan with a prismatic lower arc |
 | `doll` | Soft lavender, pink, and glassy reflections |
 
-Each iris has a black pupil overlay fitted to the artwork. Its four stages
-cover 1×, 2×, 3×, and 4× the neutral pupil area. The pupil eases between
+Each iris has a black pupil fitted to the artwork and curved to its eye surface.
+Its four stages cover 1×, 2×, 3×, and 4× the neutral pupil area. The pupil eases between
 animation cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico
-dance. The eyelash and decoration cutouts stay in front of both sprite layers.
+dance. The eyelash and decoration cutouts stay in front of the eyes.
+The eyebrow strokes follow the authored `EyeLCurve` and `EyeRCurve` paths
+and share the short-hair color.
 Select the live avatar window and move the pointer to direct its gaze.
 The lids blink every 5–10 seconds using AvatarSample_B's closed-eye shape.
 
@@ -309,6 +313,8 @@ top-row keys to glide between views while playback continues.
   motion bounds.
 - `2` follows the upper body in a portrait from straight ahead and 15° below.
 - `4` selects the face close-up.
+- `8` follows the back hair at the same scale as the face close-up. Move the
+  pointer up or down within the avatar window to inspect from roots to tips.
 
 Soft black contact marks show nearby heels, toes, and fingertips. Each pose
 projects contacts onto the ground plane and composites overlaps from one R8
@@ -338,19 +344,20 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,907 triangles in three meshes and seven material sections.
-The `Short Hair` object and its separated front locks contribute 1,155 authored
-triangles with the positions, corner normals, and UVs from the Blender
-reference. Their skin weights come from the preceding hair mesh at the authored
-UVs. Legacy motion clips map to the current hair slots. Body skin uses the welded
-`AvatarSample_B-Hair-body-weld-review.blend` as its source geometry. The Blender
+The GLB contains 22,659 triangles in three meshes and seven material sections.
+The Blender `csurface` shell contributes 227 opaque triangles, including three
+local splits at the curl joins. The 15 front curls contribute 693 triangles
+with authored UVs for their alpha cutouts. The retained bind positions pin the
+curls while they flex and keep the hair compatible with installed motion clips.
+Body skin uses the welded `AvatarSample_B-Hair-body-weld-review.blend` as its
+source geometry. The Blender
 body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer
 compacts the vertices referenced by each draw. The 54 humanoid node mappings
 are in `extras.humanoidBones`. The GLB uses plain materials and contains
 zero textures, facial morph targets, or animation clips. The source VRM
 contains a joint hierarchy and bind data for posing but no glTF animation
-tracks. The body and face sections total 13,612 triangles and can be selected
+tracks. The body and face sections total 13,618 triangles and can be selected
 for a body-only preview. The twenty authored `SurfCircle` outlines fill in
 opaque white. The fingernails follow their fingertip joints, and the toenails
 follow their foot's ToeBase joint. The toe outlines are `F1/12` through
