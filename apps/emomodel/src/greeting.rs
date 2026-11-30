@@ -122,6 +122,7 @@ const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const TOP_ROW_4: u16 = 0x21;
 const TOP_ROW_5: u16 = 0x22;
+const TOP_ROW_7: u16 = 0x24;
 const TOP_ROW_8: u16 = 0x25;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
@@ -1553,6 +1554,16 @@ async fn play(
                             TOP_ROW_4 => camera_requested = Some(CameraPreset::Face),
                             TOP_ROW_5 => {
                                 saiyajin_requested = !saiyajin_requested;
+                            }
+                            TOP_ROW_7 => {
+                                if let Playback::Reel(preview) = &mut *playback {
+                                    let enabled = preview.toggle_hair_texture();
+                                    stats = Timing::default();
+                                    receipts.clear();
+                                    fps = PresentedFps::default();
+                                    clear_fps = true;
+                                    report(format_args!("avatar hair texture enabled={enabled}"));
+                                }
                             }
                             TOP_ROW_8 => camera_requested = Some(CameraPreset::Hair),
                             SPACE => {

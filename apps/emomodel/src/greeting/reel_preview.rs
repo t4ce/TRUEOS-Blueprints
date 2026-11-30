@@ -55,6 +55,7 @@ use crate::{
         white_nail_rim_step,
     },
     short_hair::ShortHair,
+    short_hair_texture,
     top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
 };
 
@@ -96,6 +97,9 @@ const DRESS_ROUGHNESS: f32 = 0.55;
 const DRESS_PROJECTION_PEAK: f32 = 1.12;
 const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
 const MAX_ATLAS_WIDTH: usize = 1024;
+const HAIR_TEXTURE_ROW: usize = ATLAS_HEIGHT + finish::MAX_ROWS;
+const TEXTURED_ATLAS_HEIGHT: usize = HAIR_TEXTURE_ROW + short_hair_texture::HEIGHT;
+const TEXTURED_ATLAS_WIDTHS: [usize; 1] = [short_hair_texture::WIDTH];
 const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
 const AURA_COLUMN: usize = ATLAS_WIDTHS[0];
 const CLOUD_ROW: usize = saiyajin_aura::HEIGHT;
@@ -141,6 +145,8 @@ const _: () = assert!(AURA_COLUMN >= DRESS_COLUMN + light::DIFFUSE_WIDTH);
 const _: () = assert!(CLOUD_ROW + saiyajin_cloud::HEIGHT <= CONTACT_ROW);
 const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(AURA_ATLAS_WIDTHS[0] <= MAX_ATLAS_WIDTH);
+const _: () = assert!(short_hair_texture::WIDTH == MAX_ATLAS_WIDTH);
+const _: () = assert!(TEXTURED_ATLAS_HEIGHT <= 4096);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FireflyPhase {
@@ -490,6 +496,7 @@ pub(super) struct Preview<'a> {
     hair_stars: HairStars,
     short_hair: ShortHair,
     hair_cutout: Cutout,
+    hair_texture_enabled: bool,
     eye_detail: EyeDetail,
     eye_curves: EyeHighlightCurves,
     lash_triangles: EyeLashTriangles,
@@ -740,11 +747,13 @@ impl<'a> Preview<'a> {
             material_slots[vertex] = Some(floor_material::TEETH_SLOT);
         }
         let geometry_index_bytes = indices.len();
+        let hair_texture = short_hair_texture::load().await?;
         let draw = ReelDraw::new(
             device,
             vertex_count * VERTEX_BYTES,
             geometry_index_bytes + transient_indices * size_of::<u32>(),
-            4 * MAX_ATLAS_WIDTH * (ATLAS_HEIGHT + finish::MAX_ROWS),
+            4 * MAX_ATLAS_WIDTH * HAIR_TEXTURE_ROW,
+            &hair_texture,
         )?;
         if studying_skin {
             report(format_args!(
@@ -805,6 +814,7 @@ impl<'a> Preview<'a> {
             hair_stars,
             short_hair,
             hair_cutout,
+            hair_texture_enabled: true,
             eye_detail,
             eye_curves,
             lash_triangles,
@@ -995,6 +1005,11 @@ impl<'a> Preview<'a> {
 
     pub(super) fn set_trim_relighting(&mut self, enabled: bool) -> bool {
         std::mem::replace(&mut self.trim_relighting, enabled) != enabled
+    }
+
+    pub(super) fn toggle_hair_texture(&mut self) -> bool {
+        self.hair_texture_enabled = !self.hair_texture_enabled;
+        self.hair_texture_enabled
     }
 
     pub(super) fn set_top(
@@ -1594,7 +1609,10 @@ impl<'a> Preview<'a> {
             self.hands.sample(pose.positions),
         );
         let finish_rows = self.top_finish.rows;
-        let atlas_widths = if aura_visible || cloud.is_some() {
+        let textured_hair = self.hair_texture_enabled && hair_power == 0.0;
+        let atlas_widths: &[usize] = if textured_hair {
+            &TEXTURED_ATLAS_WIDTHS
+        } else if aura_visible || cloud.is_some() {
             &AURA_ATLAS_WIDTHS
         } else {
             &ATLAS_WIDTHS
@@ -1604,6 +1622,9 @@ impl<'a> Preview<'a> {
             ATLAS_HEIGHT + finish_rows,
             CONTACT_ROW + finish_rows,
         )?;
+        if textured_hair {
+            palette.set_texture_height(TEXTURED_ATLAS_HEIGHT);
+        }
         let hair_colors = back_hair::saiyajin_colors(hair_power);
         if self.hair_enabled {
             let colors = sky.satin_line_colors(hair_colors, pose.head_from_bind.z_axis.truncate());
@@ -1789,6 +1810,12 @@ impl<'a> Preview<'a> {
             append_clip_vertex(output, view_projection.transform_point3(position), uv);
         };
         let paints_outfit = self.top_appearance.style.fabric().is_some();
+        let hair_uv = |[x, y]: [f32; 2]| {
+            [
+                x / width as f32,
+                (HAIR_TEXTURE_ROW as f32 + y) / height as f32,
+            ]
+        };
         let powered_hair_uv = |normal: Vec3| {
             let light = normal.dot(diffuse_direction).clamp(0.0, 1.0);
             let column = SATIN_COLUMN as f32 + 0.5 + (back_hair::SATIN_WIDTH - 1) as f32 * light;
@@ -1799,12 +1826,17 @@ impl<'a> Preview<'a> {
         };
         let shade_uv = |index: usize| {
             if let Some(slot) = self.material_slots[index] {
-                if slot == 0 && hair_power > 0.0 {
-                    let normal = Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
-                    powered_hair_uv(normal)
-                } else {
-                    swatches[slot]
+                if slot == 0 {
+                    if hair_power > 0.0 {
+                        let normal =
+                            Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
+                        return powered_hair_uv(normal);
+                    }
+                    if textured_hair && let Some(texel) = self.short_hair.texture_texel_at(index) {
+                        return hair_uv(texel);
+                    }
                 }
+                swatches[slot]
             } else {
                 let normal = Vec3::from_array(pose.normals[index]);
                 let top_row = index
@@ -1891,13 +1923,14 @@ impl<'a> Preview<'a> {
             );
         }
         let hair_start = self.mesh.material_vertices[2].start;
-        let hair_positions = self.hair_cutout.interpolate(|index| {
-            Vec3::from_array(
-                self.short_hair
-                    .position_at(hair_start + index, pose.positions),
-            )
-        });
+        let hair_position = |index| {
+            self.short_hair
+                .position_at(hair_start + index, pose.positions)
+        };
         if hair_power > 0.0 {
+            let hair_positions = self
+                .hair_cutout
+                .interpolate(|index| Vec3::from_array(hair_position(index)));
             let hair_uvs = self
                 .hair_cutout
                 .interpolate(|index| Vec2::from_array(shade_uv(hair_start + index)));
@@ -1905,8 +1938,13 @@ impl<'a> Preview<'a> {
                 append(position, uv.to_array());
             }
         } else {
-            for position in hair_positions {
-                append(position, swatches[0]);
+            for (position, uv) in self.hair_cutout.vertices_at(hair_position) {
+                let uv = if textured_hair {
+                    short_hair_texture::texel(uv).map_or(swatches[0], hair_uv)
+                } else {
+                    swatches[0]
+                };
+                append(Vec3::from_array(position), uv);
             }
         }
         let posed_eyes = self.iris.posed(pose.head_from_bind, eyes);

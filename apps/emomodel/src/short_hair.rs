@@ -4,7 +4,7 @@ use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
 use procedural_hair::ShortHairFlex;
 
-use crate::mesh::HAIR_MATERIAL;
+use crate::{mesh::HAIR_MATERIAL, short_hair_texture};
 
 // The authored curls, ribbons, and front locks in the embedded Hair primitive.
 const GROUPS: &[u8] = include_bytes!("../assets/AvatarSample_B-hair-flex.bin");
@@ -25,6 +25,7 @@ pub(super) struct ShortHair {
     range: Range<usize>,
     motion: ShortHairFlex,
     vertices: Vec<FlexVertex>,
+    texture_texels: Vec<Option<[f32; 2]>>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     last_frame_ns: Option<u64>,
@@ -99,6 +100,37 @@ impl ShortHair {
                 }
             }
         }
+        let mut texture_texels = reader
+            .read_tex_coords(0)
+            .context("short hair has no texture coordinates")?
+            .into_f32()
+            .zip(&group_at)
+            .map(|(uv, &group)| match group {
+                Some(1..=CURL_COUNT) | Some(13..=LAST_GROUP) => short_hair_texture::texel(uv),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        ensure!(
+            texture_texels.len() == bind.len(),
+            "hair texture coordinate count differs from the mesh"
+        );
+        let is_shell_vertex =
+            |index| SHELL_BIND_VERTICES.contains(&index) && group_at.get(index) == Some(&Some(0));
+        for (index, texel) in short_hair_texture::csurface_texels() {
+            ensure!(
+                is_shell_vertex(index)
+                    && short_hair_texture::csurface_contains_texel(texel)
+                    && texture_texels[index].is_none(),
+                "invalid csurface texture coordinate at hair vertex {index}"
+            );
+            texture_texels[index] = Some(texel);
+        }
+        ensure!(
+            SHELL_BIND_VERTICES
+                .filter(|&index| is_shell_vertex(index))
+                .all(|index| texture_texels[index].is_some()),
+            "csurface texture coordinates do not cover the shell"
+        );
         let vertices = group_at
             .into_iter()
             .enumerate()
@@ -117,6 +149,7 @@ impl ShortHair {
             range,
             motion,
             vertices,
+            texture_texels,
             positions: vec![[0.0; 3]; count],
             normals: vec![[0.0; 3]; count],
             last_frame_ns: None,
@@ -180,6 +213,10 @@ impl ShortHair {
             .copied()
             .unwrap_or_else(|| skinned[index])
     }
+
+    pub(super) fn texture_texel_at(&self, index: usize) -> Option<[f32; 2]> {
+        self.texture_texels[index - self.range.start]
+    }
 }
 
 fn position_key(position: Vec3) -> [i32; 3] {
@@ -199,6 +236,22 @@ mod tests {
         let start = rig.bind_positions(0).len() + rig.bind_positions(1).len();
         let range = start..start + rig.bind_positions(2).len();
         let mut hair = ShortHair::new(HUMANOID_GLB, range.clone()).unwrap();
+        let mut shell_texels = hair.texture_texels[SHELL_BIND_VERTICES]
+            .iter()
+            .copied()
+            .flatten();
+        assert_eq!(shell_texels.clone().count(), 139);
+        assert!(shell_texels.all(short_hair_texture::csurface_contains_texel));
+        for vertex in &hair.vertices {
+            let group = vertex.group + 1;
+            let uses_texture = group <= usize::from(CURL_COUNT) || group > usize::from(RIBBON_END);
+            let texel = hair.texture_texel_at(start + vertex.index);
+            assert_eq!(texel.is_some(), uses_texture, "flex group {group}");
+            if let Some([x, y]) = texel {
+                assert!((0.0..short_hair_texture::WIDTH as f32).contains(&x));
+                assert!((0.0..short_hair_texture::HEIGHT as f32).contains(&y));
+            }
+        }
         // These hc8 points were pinned by the previous shell's render vertices.
         for index in [2109, 2111] {
             assert!(

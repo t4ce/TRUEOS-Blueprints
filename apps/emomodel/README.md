@@ -53,7 +53,7 @@ Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
 the procedural back hair. The live reel draws 225 simulated guides and two
 interpolated followers per guide. The two-tone lines round the launch and ease
 the first few bends. The widths hold at 3 px through the first half of each
-strand, grow to 5.5 px in the face and rear hair close-ups, and taper to 1 px
+strand, grow to 8 px in the face and rear hair close-ups, and taper to 1 px
 in every view.
 The last five links fade through reduced stroke coverage in the native depth pass.
 The solver samples at 10 Hz with 130% guide spread, on a TRUEOS worker lane
@@ -75,8 +75,16 @@ The eight side curls, four hairband ribbons, and front locks `shc1–shc7` and
 `hc1–hc8` flex with that airflow and lag slightly behind the animated head.
 The front locks bend independently, with 33% more left–right flex and pinned
 joins to static hair. The dangling star moves with its ribbon.
+The live preview samples the original body atlas colors at full source
+resolution on `Curl1`–`Curl8` and the front locks. The simplified `csurface`
+cap samples a projection of the original crown, baked into the same atlas.
+The hair pixels share the eye detail's indexed draw and are uploaded once at
+startup. Press top-row `7` in the avatar window to switch between the original
+texture and the flat palette. Keep the same view, window size, and MSAA for
+both samples.
 The top-right FPS readout counts frames presented by UI4 over roughly one
-second and starts a fresh sample when Hair, Trim light, or active MSAA changes.
+second and starts a fresh sample when Hair, the hair texture, Trim light, or
+active MSAA changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
 The frame budget rows average CPU preparation, buffer upload, and the native
 draw call over the same sample window. The CPU row breaks out pose sampling,
@@ -346,11 +354,12 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,659 triangles in three meshes and seven material sections.
-The Blender `csurface` shell contributes 227 opaque triangles, including three
-local splits at the curl joins. The 15 front curls contribute 693 triangles
-with authored UVs for their alpha cutouts. The retained bind positions pin the
-curls while they flex and keep the hair compatible with installed motion clips.
+The GLB contains 22,662 triangles in three meshes and seven material sections.
+The `csurface` shell contributes 230 opaque triangles, including small rim
+faces that follow the original outline at the curl joins. The 15 front curls
+contribute 693 triangles with authored UVs for their alpha cutouts. The
+retained bind positions pin the curls while they flex and keep the hair
+compatible with installed motion clips.
 Body skin uses the welded `AvatarSample_B-Hair-body-weld-review.blend` as its
 source geometry. The Blender
 body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate

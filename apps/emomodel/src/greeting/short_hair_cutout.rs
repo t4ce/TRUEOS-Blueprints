@@ -108,5 +108,10 @@ mod tests {
             .collect();
         assert_eq!(clipped.indices[first_hair..], visible);
         assert!(mask.geometry.len() > 0);
+        assert!(
+            mask.geometry
+                .vertices_at(|_| [0.0; 3])
+                .all(|(_, uv)| { crate::short_hair_texture::texel(uv).is_some() })
+        );
     }
 }

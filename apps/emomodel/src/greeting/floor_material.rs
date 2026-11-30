@@ -16,6 +16,7 @@ const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
 ];
 pub(super) struct Palette {
     size: [usize; 2],
+    texture_height: usize,
     pixels: Vec<[u8; 4]>,
 }
 
@@ -23,6 +24,7 @@ impl Palette {
     pub(super) fn new(width: usize, height: usize) -> Self {
         let mut image = Self {
             size: [width, height],
+            texture_height: height,
             pixels: vec![[0; 4]; width * height],
         };
         for (slot, color) in SWATCHES.into_iter().take(width / 4).enumerate() {
@@ -47,7 +49,7 @@ impl Palette {
     pub(super) fn texel_uv(&self, x: usize, y: usize) -> [f32; 2] {
         [
             (x as f32 + 0.5) / self.size[0] as f32,
-            (y as f32 + 0.5) / self.size[1] as f32,
+            (y as f32 + 0.5) / self.texture_height as f32,
         ]
     }
 
@@ -67,7 +69,7 @@ impl Palette {
     #[cfg(target_os = "trueos")]
     pub(super) fn png(&self) -> Result<Vec<u8>, png::EncodingError> {
         // The native BMP decoder treats a zero alpha byte as opaque RGBX.
-        let [width, height] = self.extent();
+        let [width, height] = self.size.map(|axis| axis as u32);
         let mut output = Vec::new();
         let mut encoder = png::Encoder::new(&mut output, width, height);
         encoder.set_color(png::ColorType::Rgba);
@@ -79,9 +81,16 @@ impl Palette {
         Ok(output)
     }
 
-    #[cfg(target_os = "trueos")]
+    #[cfg(any(test, target_os = "trueos"))]
     pub(super) fn extent(&self) -> [u32; 2] {
-        self.size.map(|axis| axis as u32)
+        [self.size[0] as u32, self.texture_height as u32]
+    }
+
+    #[cfg(any(test, target_os = "trueos"))]
+    pub(super) fn set_texture_height(&mut self, height: usize) {
+        // The fixed texture rows are already staged after this palette.
+        debug_assert!(height >= self.size[1]);
+        self.texture_height = height;
     }
 
     #[cfg(any(test, target_os = "trueos"))]
@@ -137,6 +146,17 @@ pub(super) fn shadow_colors() -> [[u8; 4]; 256] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn static_texture_rows_change_uv_scale_without_growing_the_upload() {
+        let mut palette = Palette::new(32, 8);
+        palette.set_texture_height(16);
+        assert_eq!(palette.extent(), [32, 16]);
+        assert_eq!(palette.texel_uv(2, 4), [2.5 / 32.0, 4.5 / 16.0]);
+        let mut rgba = Vec::new();
+        palette.write_rgba(&mut rgba, None);
+        assert_eq!(rgba.len(), 32 * 8 * 4);
+    }
 
     #[test]
     fn combined_atlas_retains_trim_when_palette_dimensions_change() {

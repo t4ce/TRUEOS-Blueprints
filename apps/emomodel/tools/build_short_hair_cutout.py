@@ -16,6 +16,7 @@ ATLAS_SIZE = (4096, 4096)
 MASK_SIZE = 1024
 FIT_ERROR = 1.0  # Mask texels.
 MIN_UV_AREA = 1e-7
+HC8_TIP_CAP = (2120, 2121, 2122)
 
 
 def connected_runs(mask):
@@ -214,7 +215,13 @@ def build(positions, uvs, triangles, mask):
         if not all(0 <= value <= MASK_SIZE for point in triangle for value in point):
             raise ValueError(f"short hair triangle {i} has UVs outside the body atlas")
         area = cross(*triangle)
-        if abs(area) < MIN_UV_AREA or area_squared(*(positions[j] for j in source)) < 1e-28:
+        if abs(area) < MIN_UV_AREA:
+            # The detached hc8 cap samples a single row across neighboring
+            # hair strips. Omit it from the opaque draw without a replacement.
+            if source == HC8_TIP_CAP:
+                affected.append(i)
+            continue
+        if area_squared(*(positions[j] for j in source)) < 1e-28:
             continue
         winding = math.copysign(1, area)
         xs, ys = zip(*triangle)

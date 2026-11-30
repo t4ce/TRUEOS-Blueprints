@@ -70,6 +70,8 @@ mod mesh;
 mod preview;
 #[cfg(any(target_os = "trueos", test))]
 mod short_hair;
+#[cfg(any(target_os = "trueos", test))]
+mod short_hair_texture;
 #[cfg(all(test, not(target_os = "trueos")))]
 #[path = "greeting/skin_study.rs"]
 mod skin_study;

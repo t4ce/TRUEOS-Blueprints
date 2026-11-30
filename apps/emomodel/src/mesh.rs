@@ -692,7 +692,7 @@ mod tests {
         let source_triangles = source_indices.as_chunks::<3>().0;
         let (face, body_and_hair) = source_triangles.split_at(AUTHORED_FACE_TRIANGLES);
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
-        assert_eq!(hair.len(), 2_117);
+        assert_eq!(hair.len(), 2_120);
         let mesh = prepare(glb, 640, 560).unwrap();
         assert_eq!(mesh.vertex_count(), hair_vertex_start + 2_123);
         assert_eq!(mesh.triangle_count, face.len() + body.len() + hair.len());

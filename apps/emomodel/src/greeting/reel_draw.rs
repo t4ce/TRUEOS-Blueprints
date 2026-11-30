@@ -23,6 +23,7 @@ pub(super) struct ReelDraw {
     vertex_capacity: usize,
     index_capacity: usize,
     texture_capacity: usize,
+    dynamic_texture_capacity: usize,
     uploaded_indices: Vec<u8>,
     uploaded_atlas: Vec<u8>,
     required_vertex_bytes: usize,
@@ -35,15 +36,17 @@ impl ReelDraw {
         device: Device,
         vertex_capacity: usize,
         index_capacity: usize,
-        texture_capacity: usize,
+        dynamic_texture_capacity: usize,
+        static_texture: &[u8],
     ) -> Result<Self> {
         ensure!(
             vertex_capacity >= VERTEX_BYTES
                 && vertex_capacity.is_multiple_of(VERTEX_BYTES)
                 && index_capacity >= 3 * size_of::<u32>()
                 && index_capacity.is_multiple_of(size_of::<u32>())
-                && texture_capacity >= 4
-                && texture_capacity.is_multiple_of(4),
+                && dynamic_texture_capacity >= 4
+                && dynamic_texture_capacity.is_multiple_of(4)
+                && static_texture.len().is_multiple_of(4),
             "invalid reel staging capacity"
         );
         let queue = device.create_queue(QueueClass::Render).map_err(gpu_error)?;
@@ -68,6 +71,7 @@ impl ReelDraw {
             .context("allocate reel vertex staging")?;
         let indices = staging(index_capacity, vgpu::BUFFER_USAGE_INDEX)
             .context("allocate reel index staging")?;
+        let texture_capacity = dynamic_texture_capacity + static_texture.len();
         let texture = staging(texture_capacity, 0).context("allocate reel texture staging")?;
         let stream_resources_flag = if device
             .info()
@@ -85,7 +89,7 @@ impl ReelDraw {
             // depth-tested draw. Both the contact patches and the avatar use it.
             ..Default::default()
         };
-        Ok(Self {
+        let reel = Self {
             device,
             queue,
             pipeline,
@@ -95,12 +99,24 @@ impl ReelDraw {
             vertex_capacity,
             index_capacity,
             texture_capacity,
+            dynamic_texture_capacity,
             uploaded_indices: Vec::new(),
             uploaded_atlas: Vec::new(),
             required_vertex_bytes: 0,
             stream_resources_flag,
             draw,
-        })
+        };
+        // The hair lives past the largest per-frame palette, so its texels
+        // can stay in the same buffer when the animated rows change size.
+        reel.write(
+            texture,
+            texture_capacity,
+            dynamic_texture_capacity,
+            static_texture,
+        )
+        .map_err(gpu_error)
+        .context("upload the static reel texture rows")?;
+        Ok(reel)
     }
 
     pub(super) fn set_indices(&mut self, indices: &[u8]) -> std::result::Result<(), i32> {
@@ -167,7 +183,10 @@ impl ReelDraw {
         let expected = (pitch as usize)
             .checked_mul(height as usize)
             .ok_or(vgpu::ERR_UNSUPPORTED)?;
-        if expected == 0 || expected != rgba.len() || expected > self.texture_capacity {
+        if rgba.is_empty()
+            || rgba.len() > self.dynamic_texture_capacity
+            || (expected != rgba.len() && expected != self.texture_capacity)
+        {
             return Err(vgpu::ERR_UNSUPPORTED);
         }
 
@@ -199,7 +218,12 @@ impl ReelDraw {
         range: Range<usize>,
     ) -> std::result::Result<(), i32> {
         let pixels = &rgba[range.clone()];
-        if let Err(error) = self.write(self.texture, self.texture_capacity, range.start, pixels) {
+        if let Err(error) = self.write(
+            self.texture,
+            self.dynamic_texture_capacity,
+            range.start,
+            pixels,
+        ) {
             // An earlier range or part of this range may already be on the device.
             self.uploaded_atlas.clear();
             return Err(error);
