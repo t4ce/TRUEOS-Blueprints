@@ -1,9 +1,15 @@
 use glam::Vec3;
 
+use crate::obstacle::HAIR_CLEARANCE;
+
 const EXTRA_TIP_POINTS: usize = 3;
 const EXTRA_FOLLOWER_ROOT_POINTS: usize = 3;
 const ROOT_TURN_TRIM: f32 = 0.72;
 const MAX_ROOT_TURN_TRIM: f32 = 0.045;
+// Start the launch fillet below the upright headband's 15° cone limit.
+const ROOT_TURN_START_COSINE: f32 = 0.995;
+const SHOULDER_TURN_START_COSINE: f32 = 0.94;
+const FULL_TURN_COSINE: f32 = 0.5;
 const MAX_ROUNDING: f32 = 0.0015;
 const MAX_LINK_ROUNDING: f32 = 0.08;
 
@@ -19,6 +25,30 @@ pub(crate) enum RootRounding {
     Follower,
 }
 
+pub(crate) fn smooth_root_knots(points: &mut [StrandPoint], root: RootRounding) {
+    let first = match root {
+        RootRounding::Launch { .. } => 2, // Keep the authored scalp and launch fixed.
+        RootRounding::Follower => 1,      // Keep the staggered attachment fixed.
+    };
+    let first_tip_link = points.len().saturating_sub(1 + EXTRA_TIP_POINTS);
+    if first >= first_tip_link {
+        return;
+    }
+    let mut before = points[first - 1].position;
+    for (index, weight) in (first..first_tip_link).zip([0.5, 0.5, 0.5, 0.25]) {
+        let joint = points[index].position;
+        let after = points[index + 1].position;
+        let incoming = before.distance(joint);
+        let outgoing = joint.distance(after);
+        let chord = before.lerp(after, incoming / (incoming + outgoing).max(f32::EPSILON));
+        let max_shift = (0.25 * incoming.min(outgoing)).min(0.5 * HAIR_CLEARANCE);
+        // Soften the headband-to-free-link handoff without adding draw pieces.
+        // Read the original neighbors and leave room for the solver's clearance.
+        points[index].position += ((chord - joint) * weight).clamp_length_max(max_shift);
+        before = joint;
+    }
+}
+
 /// Emit render spans with optional root and tip samples.
 /// Opacity still uses the original link index counting from the tip.
 pub(crate) fn for_each_rounded_span(
@@ -32,7 +62,13 @@ pub(crate) fn for_each_rounded_span(
     let mut pieces = 0;
     if let RootRounding::Launch { fade_links } = root
         && first_tip_link >= 2
-        && let Some(turn) = rounded_turn(points[0], points[1], points[2], MAX_ROOT_TURN_TRIM)
+        && let Some(turn) = rounded_turn(
+            points[0],
+            points[1],
+            points[2],
+            MAX_ROOT_TURN_TRIM,
+            ROOT_TURN_START_COSINE,
+        )
     {
         if links - 2 >= fade_links {
             let [first, second] = turn.thirds();
@@ -102,7 +138,13 @@ pub(crate) fn shoulder_fillet(before: Vec3, joint: Vec3, after: Vec3) -> Option<
         position,
         progress: 0.0,
     };
-    let turn = rounded_turn(point(before), point(joint), point(after), 0.020)?;
+    let turn = rounded_turn(
+        point(before),
+        point(joint),
+        point(after),
+        0.020,
+        SHOULDER_TURN_START_COSINE,
+    )?;
     Some([
         turn.entry.position,
         turn.middle.position,
@@ -115,13 +157,15 @@ fn rounded_turn(
     joint: StrandPoint,
     end: StrandPoint,
     max_trim: f32,
+    start_cosine: f32,
 ) -> Option<RootTurn> {
     let incoming = joint.position - start.position;
     let outgoing = end.position - joint.position;
     let direction_in = incoming.try_normalize()?;
     let direction_out = outgoing.try_normalize()?;
-    // Ease the trim in between about 20° and 60° of bend.
-    let strength = ((0.94 - direction_in.dot(direction_out)) / 0.44).clamp(0.0, 1.0);
+    let strength = ((start_cosine - direction_in.dot(direction_out))
+        / (start_cosine - FULL_TURN_COSINE))
+        .clamp(0.0, 1.0);
     let trim = strength * (ROOT_TURN_TRIM * incoming.length().min(outgoing.length())).min(max_trim);
     if trim < 0.0001 {
         return None;
@@ -247,6 +291,54 @@ mod tests {
             assert_eq!(end.position, points[index + 1].position);
         }
         assert_eq!(pieces, 11);
+    }
+
+    #[test]
+    fn an_upright_launch_can_round_below_the_headband_cone_limit() {
+        let angle = 12.0_f32.to_radians();
+        let outgoing = Vec3::new(angle.sin(), -angle.cos(), 0.0) * 0.05;
+        let launch = Vec3::NEG_Y * 0.05;
+        let points = strand(std::array::from_fn::<_, 9, _>(|index| match index {
+            0 => Vec3::ZERO,
+            _ => launch + outgoing * (index - 1) as f32,
+        }));
+        let mut path = vec![points[0]];
+        let pieces = for_each_rounded_span(&points, LAUNCH, |_, end, midpoint, _| {
+            path.extend(midpoint);
+            path.push(end);
+        });
+        assert_eq!(pieces, 8 + 3 + EXTRA_TIP_POINTS);
+        assert!(path.iter().all(|point| point.position != launch));
+        for turn in path[..=5].windows(3) {
+            let incoming = (turn[1].position - turn[0].position).normalize();
+            let outgoing = (turn[2].position - turn[1].position).normalize();
+            assert!(incoming.dot(outgoing) > angle.cos());
+        }
+    }
+
+    #[test]
+    fn early_knot_smoothing_reduces_zigzags_with_fixed_attachments_and_tips() {
+        let points = strand(std::array::from_fn::<_, 10, _>(|index| {
+            let x = [0.0, 0.0, 0.006, -0.006, 0.006, -0.006, 0.0, 0.0, 0.0, 0.0][index];
+            Vec3::new(x, -0.04 * index as f32, 0.0)
+        }));
+        let turn = |points: &[StrandPoint], index: usize| {
+            let incoming = points[index].position - points[index - 1].position;
+            let outgoing = points[index + 1].position - points[index].position;
+            incoming.normalize().dot(outgoing.normalize())
+        };
+        for (root, first) in [(LAUNCH, 2), (RootRounding::Follower, 1)] {
+            let mut smooth = points;
+            smooth_root_knots(&mut smooth, root);
+            assert!(turn(&smooth, 4) > turn(&points, 4) + 0.08);
+            for (index, (before, after)) in points.iter().zip(smooth).enumerate() {
+                assert_eq!(before.progress, after.progress);
+                if !(first..first + 4).contains(&index) {
+                    assert_eq!(before.position, after.position);
+                }
+                assert!(before.position.distance(after.position) <= 0.5 * HAIR_CLEARANCE + 1e-7);
+            }
+        }
     }
 
     #[test]

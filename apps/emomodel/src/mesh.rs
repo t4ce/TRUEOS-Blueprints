@@ -20,7 +20,7 @@ const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair
 #[cfg(any(target_os = "trueos", test))]
 const BACK_HAIR_FACE: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-face.bin");
 #[cfg(any(target_os = "trueos", test))]
-const AUTHORED_FACE_TRIANGLES: usize = 3_440;
+const AUTHORED_FACE_TRIANGLES: usize = 3_446;
 const BODY_TRIANGLES_BEFORE_TOENAILS: usize = 9_932;
 #[cfg(any(target_os = "trueos", test))]
 const AUTHORED_BODY_TRIANGLES: usize =
@@ -687,7 +687,7 @@ mod tests {
             );
         }
         let source_triangles = source_indices.as_chunks::<3>().0;
-        let (face, body_and_hair) = source_triangles.split_at(3_440);
+        let (face, body_and_hair) = source_triangles.split_at(AUTHORED_FACE_TRIANGLES);
         let (body, hair) = body_and_hair.split_at(AUTHORED_BODY_TRIANGLES);
         assert_eq!(hair.len(), 2_352);
         let mesh = prepare(glb, 640, 560).unwrap();

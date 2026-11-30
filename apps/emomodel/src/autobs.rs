@@ -128,13 +128,17 @@ impl ObserverPose {
             ))
     }
 
-    #[cfg(target_os = "trueos")]
     pub(super) fn rendered_zoom(self) -> f32 {
         let (zoom, departure) = self.flight.map_or_else(
             || (self.framed_zoom(), self.departure_scale()),
             |view| (view.zoom, view.departure_scale),
         );
         zoom / departure
+    }
+
+    pub(super) fn close_up_amount(self) -> f32 {
+        let span = self.face_zoom - self.portrait_zoom;
+        ((self.rendered_zoom() - self.portrait_zoom) / span).clamp(0.0, 1.0)
     }
 
     pub(super) fn rendered_distance(self) -> f32 {
@@ -724,6 +728,7 @@ mod tests {
             let (view, projection, _, forward) = observer.matrices(pose, REFERENCE);
             assert!(forward.abs_diff_eq(head.transform_vector3(Vec3::Z), 1e-6));
             assert!(pose.framed_zoom() > 3.0 * pose.portrait_zoom);
+            assert!((pose.close_up_amount() - 1.0).abs() < 1e-6);
 
             let projected = (projection * view).project_point3(head.transform_point3(FACE_CENTER));
             assert!(projected.truncate().length() < 1e-5);
@@ -733,6 +738,24 @@ mod tests {
             * Mat4::from_rotation_y(2.8)
             * Mat4::from_rotation_x(-0.4);
         check(&mut observer, turned, 22_222_222);
+    }
+
+    #[test]
+    fn close_up_amount_follows_the_rendered_zoom() {
+        let mut observer = observer();
+        assert_eq!(observer.pose(0).close_up_amount(), 0.0);
+        observer.select_preset(CameraPreset::Portrait, 0);
+        assert!(observer.pose(PRESET_GLIDE_NS).close_up_amount() < 1e-6);
+        observer.select_preset(CameraPreset::Face, PRESET_GLIDE_NS);
+        let halfway = observer.pose(3 * PRESET_GLIDE_NS / 2);
+        assert!((halfway.close_up_amount() - 0.5).abs() < 1e-6);
+
+        let settled = observer.pose(2 * PRESET_GLIDE_NS);
+        let pulled_back = ObserverPose {
+            departure: 1.0,
+            ..settled
+        };
+        assert!((0.0..1.0).contains(&pulled_back.close_up_amount()));
     }
 
     #[test]

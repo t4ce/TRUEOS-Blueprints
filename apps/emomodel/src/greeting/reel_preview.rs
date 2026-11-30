@@ -563,7 +563,6 @@ impl<'a> Preview<'a> {
         let eye_detail = EyeDetail::load(glb).await?;
         let iris = EyeSprite::load(eyes).await?;
         let eyes = EyeMotion::new(
-            glb,
             mesh.material_vertices[0].clone(),
             mesh.material_vertices[3].clone(),
             trueos::rng::u64() ^ clock::monotonic_nanos(),
@@ -1988,6 +1987,7 @@ impl<'a> Preview<'a> {
                 &self.hair_lines.strokes,
                 view_projection,
                 viewport,
+                camera_pose.close_up_amount(),
                 next_vertex,
                 |position, color, shade| {
                     let uv = back_hair::live_palette_uv(

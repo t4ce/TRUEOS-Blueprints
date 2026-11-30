@@ -13,6 +13,7 @@ const PNG: &[u8] = include_bytes!("../../assets/lily-eyes.png");
 const SOURCE_SIZE: usize = 512;
 const STYLES: usize = 3;
 pub(super) const SIZE: usize = 128;
+const EYELID_SHADOW: &[u8; SIZE] = include_bytes!("../../assets/eyelid-shadow.r8");
 const IRIS_SIZE: usize = 96;
 const WHITE_MARGIN: usize = (SIZE - IRIS_SIZE) / 2;
 const RIM: u32 = 48;
@@ -27,7 +28,13 @@ const WHITE_CORNERS: [Vec2; 4] = [
     Vec2::new(1.76, 1.40),
     Vec2::new(-1.76, 1.40),
 ];
-const WHITE_UV: [f32; 2] = [0.5, 0.5];
+// Sample between two identical columns in the eye tile's unused left margin.
+const WHITE_UVS: [[f32; 2]; 4] = [
+    [1.0, 0.5],
+    [1.0, 0.5],
+    [1.0, SIZE as f32 - 0.5],
+    [1.0, SIZE as f32 - 0.5],
+];
 const KEY_STEPS: f32 = 64.0;
 const IRIS_VERTEX_COUNT: u32 = 2 * (1 + RIM);
 pub(super) const VERTEX_COUNT: u32 = IRIS_VERTEX_COUNT + 2 * WHITE_CORNERS.len() as u32;
@@ -153,6 +160,9 @@ impl EyeSprite {
         for alpha in rgba[3..].iter_mut().step_by(4) {
             *alpha = 255;
         }
+        for (row, &shade) in rgba.chunks_exact_mut(SIZE * 4).zip(EYELID_SHADOW) {
+            row[..8].copy_from_slice(&[shade, shade, shade, 255, shade, shade, shade, 255]);
+        }
         let pixel_scale = IRIS_SIZE as f32 / SOURCE_SIZE as f32;
         let (pupil_center, pupil_radii) = PUPILS[cell];
         let pupil_center =
@@ -248,7 +258,10 @@ impl EyeSprite {
         };
         let white = self.planes(positions, white_pose).flat_map(move |eye| {
             let scale = Vec2::new(self.half_extent.y / self.half_extent.x, 1.0);
-            WHITE_CORNERS.map(|corner| (eye.project(corner * scale, WHITE_DEPTH), WHITE_UV))
+            WHITE_CORNERS
+                .into_iter()
+                .zip(WHITE_UVS)
+                .map(move |(corner, uv)| (eye.project(corner * scale, WHITE_DEPTH), uv))
         });
         iris.chain(white)
     }
@@ -278,7 +291,7 @@ impl EyeSprite {
     ) -> impl Iterator<Item = EyePlane> + 'a {
         ANCHORS.into_iter().enumerate().map(move |(eye, anchors)| {
             let [center, left, right, top, bottom] =
-                anchors.map(|index| pose.turns[eye].point(Vec3::from_array(positions[index])));
+                anchors.map(|index| Vec3::from_array(positions[index]));
             let down = (bottom - top) * 0.5;
             let right = (right - left) * (0.5 * self.half_extent.x / self.half_extent.y);
             let front = down.cross(right).normalize_or_zero();
@@ -287,7 +300,7 @@ impl EyeSprite {
             let open = if pose.blink < 0.98 { 1.0 } else { 0.0 };
             let mirror = if eye == 0 { 1.0 } else { -1.0 };
             EyePlane {
-                center,
+                center: center + pose.offsets[eye],
                 right: right * (mirror * open),
                 down: down * open,
                 front,

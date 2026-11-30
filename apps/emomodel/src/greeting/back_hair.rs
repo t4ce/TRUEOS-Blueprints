@@ -32,6 +32,7 @@ const ROOT_FADE: f32 = 0.05;
 const BAND_HALF_WIDTH: f32 = 0.10;
 const BAND_FADE: f32 = 0.05;
 const BAND_PLATEAU: f32 = BAND_HALF_WIDTH - BAND_FADE;
+const CLOSE_UP_ROOT_WIDTH_PX: f32 = 4.5;
 pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
 const SAIYAJIN_COLORS: [[u8; 3]; 2] = [[221, 169, 34], [255, 227, 71]];
@@ -205,11 +206,14 @@ pub(super) fn clip_strokes(
     strokes: &[HairLine],
     view: Mat4,
     viewport: (u32, u32),
+    close_up: f32,
     first_vertex: u32,
     vertex: impl FnMut(Vec3, [u8; 3], f32),
     indices: impl FnMut([u32; 6]),
 ) -> u32 {
     let half_viewport = 0.5 * Vec2::new(viewport.0.max(1) as f32, viewport.1.max(1) as f32);
+    // Scale only the width above the one-pixel tip floor.
+    let width_boost = (CLOSE_UP_ROOT_WIDTH_PX - ROOT_LINE_WIDTH_PX) / (ROOT_LINE_WIDTH_PX - 1.0);
     expand_strokes::<true>(
         strokes,
         |point| view.transform_point3(point),
@@ -220,6 +224,7 @@ pub(super) fn clip_strokes(
             .extend(0.0)
         },
         (0.5 / half_viewport).extend(0.0),
+        width_boost * close_up,
         first_vertex,
         vertex,
         indices,
@@ -239,6 +244,7 @@ pub(super) fn world_strokes(
         |point| point,
         |delta| delta.cross(view_back).normalize_or_zero(),
         Vec3::splat(units_per_pixel * 0.5),
+        0.0,
         first_vertex,
         |position, color, _| vertex(position, color),
         indices,
@@ -250,6 +256,7 @@ fn expand_strokes<const LIVE: bool>(
     project: impl Fn(Vec3) -> Vec3,
     side: impl Fn(Vec3) -> Vec3,
     half_pixel: Vec3,
+    width_boost: f32,
     mut next_vertex: u32,
     mut vertex: impl FnMut(Vec3, [u8; 3], f32),
     mut indices: impl FnMut([u32; 6]),
@@ -257,7 +264,9 @@ fn expand_strokes<const LIVE: bool>(
     let mut pair = |point: Vec3, width: f32, normal: Vec3, stroke: &HairLine, progress: f32| {
         // The native opaque depth pass uses fractional stroke coverage for
         // the five-link fade. Live MSAA resolves the subpixel edges.
-        let offset = normal * half_pixel * width.clamp(1.0, ROOT_LINE_WIDTH_PX) * stroke.opacity;
+        let width = width.clamp(1.0, ROOT_LINE_WIDTH_PX);
+        let width = width + (width - 1.0) * width_boost;
+        let offset = normal * half_pixel * width * stroke.opacity;
         let shade = if LIVE {
             color_coordinate(progress, stroke.root_fade_start)
         } else {

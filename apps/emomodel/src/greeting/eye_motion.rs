@@ -1,7 +1,7 @@
 use std::ops::Range;
 
-use anyhow::{Context, Result, ensure};
-use glam::{Mat4, Quat, Vec2, Vec3};
+use anyhow::{Result, ensure};
+use glam::{Mat4, Vec2, Vec3};
 
 use super::{reel::PlacedPose, saiyajin_pose::SoftRng};
 
@@ -10,7 +10,6 @@ pub(super) const ANCHORS: [[usize; 5]; 2] = [
     [1239, 1252, 1292, 1198, 1223],
     [1109, 1226, 1190, 1131, 1255],
 ];
-const EYE_NAMES: [&str; 2] = ["J_Adj_R_FaceEye", "J_Adj_L_FaceEye"];
 const DELTAS: &[u8] = include_bytes!("../../assets/AvatarSample_B-blink.bin");
 
 const MIN_INTERVAL_NS: u64 = 5_000_000_000;
@@ -19,49 +18,23 @@ const CLOSE_NS: u64 = 70_000_000;
 const CLOSED_NS: u64 = 35_000_000;
 const OPEN_NS: u64 = 110_000_000;
 const BLINK_NS: u64 = CLOSE_NS + CLOSED_NS + OPEN_NS;
-const GAZE_RESPONSE_SECONDS: f32 = 0.075;
-const CURSOR_DEPTH: f32 = 0.58;
-const MIN_FOCUS_DISTANCE: f32 = 0.50;
-const INWARD_LIMIT: f32 = 8.0_f32.to_radians();
-const OUTWARD_LIMIT: f32 = 12.0_f32.to_radians();
-const PITCH_LIMIT: f32 = 10.0_f32.to_radians();
-
-#[derive(Clone, Copy)]
-pub(super) struct EyeTurn {
-    pivot: Vec3,
-    rotation: Quat,
-}
-
-impl EyeTurn {
-    const NEUTRAL: Self = Self {
-        pivot: Vec3::ZERO,
-        rotation: Quat::IDENTITY,
-    };
-
-    pub(super) fn point(self, point: Vec3) -> Vec3 {
-        self.pivot + self.rotation * (point - self.pivot)
-    }
-}
+const CURSOR_DISTANCE_IN_EYE_SPANS: f32 = 3.0;
+const INWARD_TRAVEL_GAIN: f32 = 1.0 / 3.0;
 
 #[derive(Clone, Copy)]
 pub(super) struct EyePose {
-    pub(super) turns: [EyeTurn; 2],
+    pub(super) offsets: [Vec3; 2],
     pub(super) blink: f32,
 }
 
 impl EyePose {
     pub(super) const NEUTRAL: Self = Self {
-        turns: [EyeTurn::NEUTRAL; 2],
+        offsets: [Vec3::ZERO; 2],
         blink: 0.0,
     };
 }
 
 pub(super) struct EyeMotion {
-    eye_nodes: [usize; 2],
-    // Target in head space relative to the eye midpoint, stored as
-    // (x / depth, y / depth, 1 / depth). Zero is a straight-ahead distant gaze.
-    gaze: Vec3,
-    previous_ns: Option<u64>,
     blink_at: Option<u64>,
     rng: SoftRng,
     deltas: Vec<Vec3>,
@@ -69,25 +42,11 @@ pub(super) struct EyeMotion {
 }
 
 impl EyeMotion {
-    pub(super) fn new(
-        glb: &[u8],
-        face: Range<usize>,
-        face_mouth: Range<usize>,
-        seed: u64,
-    ) -> Result<Self> {
+    pub(super) fn new(face: Range<usize>, face_mouth: Range<usize>, seed: u64) -> Result<Self> {
         ensure!(
             face.start == 0 && face.len() == face_mouth.len(),
             "unexpected eye geometry layout"
         );
-        let asset = gltf::Gltf::from_slice(glb).context("parse eye rig")?;
-        let find = |name| {
-            asset
-                .nodes()
-                .find(|node| node.name() == Some(name))
-                .map(|node| node.index())
-                .with_context(|| format!("missing eye joint {name}"))
-        };
-        let eye_nodes = [find(EYE_NAMES[0])?, find(EYE_NAMES[1])?];
         let (records, remainder) = DELTAS.as_chunks::<16>();
         ensure!(
             !records.is_empty() && remainder.is_empty(),
@@ -116,9 +75,6 @@ impl EyeMotion {
             previous = Some(index);
         }
         Ok(Self {
-            eye_nodes,
-            gaze: Vec3::ZERO,
-            previous_ns: None,
             blink_at: None,
             rng: SoftRng::new(seed),
             deltas,
@@ -134,63 +90,29 @@ impl EyeMotion {
         inverse_view_projection: Mat4,
         pose: &PlacedPose<'_>,
     ) -> EyePose {
+        let offsets = cursor.map_or([Vec3::ZERO; 2], |cursor| {
+            let [left, right] =
+                ANCHORS.map(|[center, ..]| Vec3::from_array(pose.positions[center]));
+            let midpoint = (left + right) * 0.5;
+            let depth = view_projection.project_point3(midpoint).z;
+            let on_eye_plane = inverse_view_projection.project_point3(cursor.extend(depth));
+            // A mouse supplies only a ray. Use one plane in front of the
+            // face so both eyes receive the same 3D point.
+            let toward_camera = inverse_view_projection
+                .transform_vector3(Vec3::NEG_Z)
+                .normalize();
+            let target = on_eye_plane
+                + toward_camera * (left.distance(right) * CURSOR_DISTANCE_IN_EYE_SPANS);
+            let forward = pose
+                .head_from_bind
+                .transform_vector3(Vec3::NEG_Z)
+                .normalize();
+            gaze_offsets(pose.positions, forward, target)
+        });
         EyePose {
-            turns: self.turns(
-                now_ns,
-                cursor,
-                view_projection,
-                inverse_view_projection,
-                pose,
-            ),
+            offsets,
             blink: self.blink(now_ns),
         }
-    }
-
-    fn turns(
-        &mut self,
-        now_ns: u64,
-        cursor: Option<Vec2>,
-        view_projection: Mat4,
-        inverse_view_projection: Mat4,
-        pose: &PlacedPose<'_>,
-    ) -> [EyeTurn; 2] {
-        let dt = self
-            .previous_ns
-            .replace(now_ns)
-            .map_or(1.0 / 45.0, |previous| {
-                now_ns.saturating_sub(previous) as f32 * 1e-9
-            });
-        if cursor.is_none() && self.gaze == Vec3::ZERO {
-            return [EyeTurn::NEUTRAL; 2];
-        }
-        let (_, head, _) = pose.head_from_bind.to_scale_rotation_translation();
-        let head = head.normalize();
-        let centers = ANCHORS.map(|[center, ..]| Vec3::from_array(pose.positions[center]));
-        let midpoint = (centers[0] + centers[1]) * 0.5;
-        let offsets = centers.map(|center| head.conjugate() * (center - midpoint));
-        let target = cursor.map_or(Vec3::ZERO, |cursor| {
-            // The orthographic cursor supplies a ray. Put its target between
-            // the camera's near plane (clip depth zero) and the eyes.
-            let clip_depth = view_projection.project_point3(midpoint).z * CURSOR_DEPTH;
-            let world = inverse_view_projection.project_point3(cursor.extend(clip_depth));
-            let local = head.conjugate() * (world - midpoint);
-            if local.z >= 0.0 {
-                return Vec3::ZERO;
-            }
-            Vec3::new(local.x, local.y, 1.0) / (-local.z).max(MIN_FOCUS_DISTANCE)
-        });
-        self.gaze = self
-            .gaze
-            .lerp(target, 1.0 - (-dt / GAZE_RESPONSE_SECONDS).exp());
-        if cursor.is_none() && self.gaze.length_squared() < 1e-6 {
-            self.gaze = Vec3::ZERO;
-            return [EyeTurn::NEUTRAL; 2];
-        }
-        let rotations = focus_rotations(self.gaze, offsets);
-        std::array::from_fn(|eye| EyeTurn {
-            pivot: pose.joint_world[self.eye_nodes[eye]].w_axis.truncate() + pose.world_offset,
-            rotation: head * rotations[eye] * head.conjugate(),
-        })
     }
 
     fn blink(&mut self, now_ns: u64) -> f32 {
@@ -242,31 +164,26 @@ impl EyeMotion {
     }
 }
 
-fn focus_rotations(gaze: Vec3, offsets: [Vec3; 2]) -> [Quat; 2] {
-    let inward = INWARD_LIMIT.tan();
-    let outward = OUTWARD_LIMIT.tan();
-    // Keep the center of the focus plane reachable by both eyes even if the
-    // face scale changes. Work at unit depth, so zero inverse depth is valid.
-    let offset = offsets[0].abs().max(offsets[1].abs());
-    let min_depth = offset.z + offset.x.max(offset.y) / inward;
-    let inverse_depth = gaze.z.min(min_depth.max(MIN_FOCUS_DISTANCE).recip());
-    let origins = offsets.map(|offset| offset * inverse_depth);
-    let [left, right] = origins;
-    let [left_depth, right_depth] = [1.0 + left.z, 1.0 + right.z];
-    // Limit the common target instead of clamping two independent rotations.
-    let min_x = (left.x - left_depth * inward).max(right.x - right_depth * outward);
-    let max_x = (left.x + left_depth * outward).min(right.x + right_depth * inward);
-    let x = gaze.x.clamp(min_x.min(0.0), max_x.max(0.0));
-    let pitch = PITCH_LIMIT.tan();
-    let [left_height, right_height] = origins.map(|eye| (x - eye.x).hypot(1.0 + eye.z) * pitch);
-    let min_y = (left.y - left_height).max(right.y - right_height);
-    let max_y = (left.y + left_height).min(right.y + right_height);
-    let y = gaze.y.clamp(min_y.min(0.0), max_y.max(0.0));
-    origins.map(|eye| {
-        let delta = Vec3::new(x, y, -1.0) - eye;
-        let yaw = delta.x.atan2(-delta.z);
-        let pitch = delta.y.atan2(delta.x.hypot(delta.z));
-        Quat::from_rotation_y(-yaw) * Quat::from_rotation_x(pitch)
+pub(super) fn gaze_offsets(positions: &[[f32; 3]], forward: Vec3, target: Vec3) -> [Vec3; 2] {
+    let [first, second] = ANCHORS.map(|[center, ..]| Vec3::from_array(positions[center]));
+    let midpoint = (first + second) * 0.5;
+    ANCHORS.map(|anchors| {
+        let [center, left, right, top, bottom] =
+            anchors.map(|index| Vec3::from_array(positions[index]));
+        let across = right - left;
+        let radius = 0.5 * across.length();
+        let pivot = center - forward * radius;
+        let direction = (target - pivot).normalize_or_zero();
+        // Project the point on the eye globe onto the existing iris plane.
+        // Keep its depth relative to the white backing as the iris moves.
+        let travel = direction - forward * direction.dot(forward);
+        let plane = (bottom - top).cross(across).normalize_or_zero();
+        let offset = travel - plane * travel.dot(plane);
+        let toward_nose = midpoint - center;
+        let inward_axis = (toward_nose - plane * toward_nose.dot(plane)).normalize_or_zero();
+        let inward = offset.dot(inward_axis).max(0.0);
+        // Increase inward travel smoothly as the iris approaches the inner corner.
+        radius * (offset + inward_axis * (INWARD_TRAVEL_GAIN * inward * inward))
     })
 }
 
@@ -283,7 +200,7 @@ mod tests {
     use super::*;
 
     fn motion() -> EyeMotion {
-        EyeMotion::new(crate::HUMANOID_GLB, 0..4_171, 15_079..19_250, 0x1234_abcd).unwrap()
+        EyeMotion::new(0..4_171, 15_079..19_250, 0x1234_abcd).unwrap()
     }
 
     #[test]
@@ -303,80 +220,83 @@ mod tests {
         }
     }
 
+    fn face_positions() -> Vec<[f32; 3]> {
+        let glb = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
+        let face = glb
+            .meshes()
+            .flat_map(|mesh| mesh.primitives())
+            .find(|part| part.material().name() == Some(crate::mesh::FACE_MATERIAL))
+            .unwrap();
+        face.reader(|_| glb.blob.as_deref())
+            .read_positions()
+            .unwrap()
+            .collect()
+    }
+
     #[test]
-    fn cursor_tracks_sideways_and_converges_more_with_a_closer_camera() {
+    fn the_nose_draws_both_irises_inward_and_down() {
+        let face = face_positions();
+        let tip = Vec3::from_array(face[1532]);
+        let close = gaze_offsets(&face, Vec3::NEG_Z, tip);
+        let far = gaze_offsets(&face, Vec3::NEG_Z, tip - Vec3::Z);
+        assert!(close[0].x < 0.0 && close[1].x > 0.0);
+        for (close, far) in close.into_iter().zip(far) {
+            assert!(close.y < 0.0);
+            assert!(close.x.abs() > far.x.abs());
+        }
+    }
+
+    #[test]
+    fn even_extreme_targets_keep_irises_on_their_planes() {
+        let face = face_positions();
+        for target in [
+            Vec3::new(0.0, 5.0, -0.1),
+            Vec3::new(0.0, -2.0, -0.1),
+            Vec3::new(-7.0, 1.37, -0.1),
+            Vec3::new(7.0, 1.37, -0.1),
+        ] {
+            for (anchors, offset) in
+                ANCHORS
+                    .into_iter()
+                    .zip(gaze_offsets(&face, Vec3::NEG_Z, target))
+            {
+                let [_, left, right, top, bottom] =
+                    anchors.map(|index| Vec3::from_array(face[index]));
+                let across = right - left;
+                let plane = (bottom - top).cross(across).normalize();
+                assert!(offset.dot(plane).abs() < 1e-6);
+                assert!(
+                    offset.length() <= 0.5 * across.length() * (1.0 + INWARD_TRAVEL_GAIN) + 1e-6
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn the_cursor_drives_both_eyes_through_one_view_plane() {
+        use glam::Quat;
         use glam::camera::rh::{proj::directx::orthographic, view::look_at_mat4};
 
-        let mut motion = motion();
-        let mut positions = vec![[0.0; 3]; motion.deltas.len()];
-        let mut joints = vec![Mat4::IDENTITY; motion.eye_nodes.into_iter().max().unwrap() + 1];
-        for (eye, side) in [1.0, -1.0].into_iter().enumerate() {
-            positions[ANCHORS[eye][0]] = [side * 0.04, 0.0, -0.03];
-            joints[motion.eye_nodes[eye]] = Mat4::from_translation(Vec3::X * (side * 0.04));
-        }
+        let positions = face_positions();
         let pose = PlacedPose {
             positions: &positions,
             normals: &[],
             head_from_bind: Mat4::IDENTITY,
             body_yaw: Quat::IDENTITY,
-            joint_world: &joints,
+            joint_world: &[],
             world_offset: Vec3::ZERO,
         };
-        let projection = orthographic(-0.22, 0.22, -0.18, 0.18, 0.05, 16.0);
-        let view = |distance| look_at_mat4(Vec3::NEG_Z * distance, Vec3::ZERO, Vec3::Y);
-        let mut sample = |time, cursor, distance| {
-            let view_projection = projection * view(distance);
-            motion.sample(
-                time,
-                cursor,
-                view_projection,
-                view_projection.inverse(),
-                &pose,
-            )
-        };
-        let eyes = sample(0, Some(Vec2::new(0.8, 0.0)), 2.0);
-        for (eye, turn) in eyes.turns.into_iter().enumerate() {
-            let center = Vec3::from_array(positions[ANCHORS[eye][0]]);
-            assert!(
-                view(2.0).transform_point3(turn.point(center)).x
-                    > view(2.0).transform_point3(center).x
-            );
-        }
-        let near = sample(1_000_000_000, Some(Vec2::ZERO), 2.0);
-        let far = sample(2_000_000_000, Some(Vec2::ZERO), 4.0);
-        for (eye, sign) in [-1.0_f32, 1.0].into_iter().enumerate() {
-            let toward_center = |pose: EyePose| sign * (pose.turns[eye].rotation * Vec3::NEG_Z).x;
-            assert!(toward_center(far) > 0.0 && toward_center(near) > toward_center(far));
-        }
-        let rest = sample(3_000_000_000, None, 2.0);
-        assert!(
-            rest.turns
-                .iter()
-                .all(|turn| turn.rotation == Quat::IDENTITY)
+        let center = Vec3::new(0.0, 1.37, 0.0);
+        let view = look_at_mat4(center + Vec3::NEG_Z * 2.0, center, Vec3::Y);
+        let view_projection = orthographic(-0.22, 0.22, -0.18, 0.18, 0.05, 16.0) * view;
+        let mut motion = motion();
+        let right = motion.sample(
+            0,
+            Some(Vec2::new(0.8, 0.0)),
+            view_projection,
+            view_projection.inverse(),
+            &pose,
         );
-    }
-
-    #[test]
-    fn bounded_gaze_keeps_both_optical_axes_on_the_same_target() {
-        let offsets = [
-            Vec3::new(0.04, -0.002, 0.001),
-            Vec3::new(-0.04, 0.002, -0.001),
-        ];
-        for cursor in [Vec2::new(-4.0, 4.0), Vec2::ZERO, Vec2::new(4.0, -4.0)] {
-            let inverse_depth = 2.0;
-            let axes = focus_rotations(cursor.extend(inverse_depth), offsets)
-                .map(|rotation| rotation * Vec3::NEG_Z);
-            let points = std::array::from_fn::<_, 2, _>(|eye| {
-                let axis = axes[eye];
-                let yaw = axis.x.atan2(-axis.z);
-                let pitch = axis.y.atan2(axis.x.hypot(axis.z));
-                let inward_yaw = if eye == 0 { -yaw } else { yaw };
-                assert!((-OUTWARD_LIMIT - 1e-6..=INWARD_LIMIT + 1e-6).contains(&inward_yaw));
-                assert!(pitch.abs() <= PITCH_LIMIT + 1e-6);
-                let origin = offsets[eye] * inverse_depth;
-                origin + axis * ((-1.0 - origin.z) / axis.z)
-            });
-            assert!(points[0].distance(points[1]) < 1e-6);
-        }
+        assert!(right.offsets.iter().all(|offset| offset.x < 0.0));
     }
 }

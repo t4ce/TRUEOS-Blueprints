@@ -6,7 +6,9 @@ use crate::{
     guide_neighbors::{GuideNeighbors, is_accent_guide},
     hair_rope::{MAX_SEGMENTS, rod_rest_units},
     obstacle::{BODY_OBSTACLES, Ellipsoid, HAIR_CLEARANCE, HEAD, preview_body_contact},
-    tip_rounding::{RootRounding, StrandPoint, for_each_rounded_span, shoulder_fillet},
+    tip_rounding::{
+        RootRounding, StrandPoint, for_each_rounded_span, shoulder_fillet, smooth_root_knots,
+    },
 };
 
 pub const ROOT_LINE_WIDTH_PX: f32 = 3.0;
@@ -228,7 +230,8 @@ impl BackHairLines {
                 ROOT_LINE_WIDTH_PX
                     - (ROOT_LINE_WIDTH_PX - 1.0) * (progress - TAPER_START) * taper_scale
             };
-            let mut draw_strand = |points: &[StrandPoint], root| {
+            let mut draw_strand = |points: &mut [StrandPoint], root| {
+                smooth_root_knots(points, root);
                 let first = self.strokes.len();
                 let pieces = for_each_rounded_span(points, root, |from, to, mid, tip_link| {
                     let midpoint_progress =
@@ -267,7 +270,7 @@ impl BackHairLines {
                 };
             }
             counts[0] += draw_strand(
-                &strand[..points.len()],
+                &mut strand[..points.len()],
                 RootRounding::Launch {
                     fade_links: TIP_ALPHA_LINKS,
                 },
@@ -297,7 +300,7 @@ impl BackHairLines {
                             count += 1;
                         },
                     );
-                    counts[1] += draw_strand(&strand[..count], RootRounding::Follower);
+                    counts[1] += draw_strand(&mut strand[..count], RootRounding::Follower);
                 }
             }
         }

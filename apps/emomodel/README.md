@@ -51,9 +51,10 @@ blackbody color curve.
 
 Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
 the procedural back hair. The live reel draws 225 simulated guides and two
-interpolated followers per guide. The two-tone lines round the turn at the scalp,
-hold 3 px through the first half of the strand, and taper to 1 px. The last
-five links fade through reduced stroke coverage in the native depth pass.
+interpolated followers per guide. The two-tone lines round the launch and ease
+the first few bends. The widths hold at 3 px through the first half of each
+strand, grow to 4.5 px in the face close-up, and taper to 1 px in every view.
+The last five links fade through reduced stroke coverage in the native depth pass.
 The solver samples at 10 Hz with 130% guide spread, on a TRUEOS worker lane
 when one is available. Side-to-side spread reaches full weight 65% down each
 strand along the avatar's local X axis. The scalp and launch follow the exact
