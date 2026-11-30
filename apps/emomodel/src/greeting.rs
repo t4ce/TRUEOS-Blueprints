@@ -68,6 +68,7 @@ mod metal_wire;
 mod normal_detail;
 mod pelvis_detail;
 mod pupil;
+mod pupil_warp;
 mod reel;
 mod reel_draw;
 mod reel_hair;
@@ -759,8 +760,7 @@ impl AvatarRenderer {
         let eye_black = palette.eye_black();
         let hair_cutout_base = u32::try_from(source_vertices.len())?;
         let eye_base = hair_cutout_base + u32::try_from(hair_cutout.len())?;
-        let pupil_base = eye_base + eye_sprite::VERTEX_COUNT;
-        let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT;
+        let detail_base = eye_base + eye_sprite::VERTEX_COUNT;
         let lash_base = detail_base + u32::try_from(eye.len())?;
         let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT;
         let star_base = hairband_base + u32::try_from(hairband.len())?;
@@ -795,7 +795,6 @@ impl AvatarRenderer {
             .map(|triangle| triangle.map(|index| cross_base + index));
         let detail_indices: Vec<_> = iris
             .indices(eye_base)
-            .chain(eye_sprite::EyeSprite::pupil_indices(pupil_base))
             .chain(eye_details)
             .chain(hairband_triangles)
             .chain(hair_cutout_triangles)
@@ -953,14 +952,10 @@ impl AvatarRenderer {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), hair_uv);
                 }
                 let eyes = iris.posed(head, eye_motion::EyePose::NEUTRAL);
-                for (position, [u, v]) in eyes.vertices() {
+                let area = pupil::retained_area(motion, nod_duration, greeting_duration.is_some());
+                for (position, [u, v]) in eyes.vertices(Some(pupil::expansion(area))) {
                     let uv = [u / palette_width, (iris_row as f32 + v) / palette_height];
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), uv);
-                }
-                let pupil_area =
-                    pupil::retained_area(motion, nod_duration, greeting_duration.is_some());
-                for position in eyes.pupil_vertices(pupil_area) {
-                    append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), eye_black);
                 }
                 for (position, uv) in eye.vertices(|index| sample.positions[index]) {
                     append_vertex(position, Vec3::NEG_Z.to_array(), eye_uv(uv));

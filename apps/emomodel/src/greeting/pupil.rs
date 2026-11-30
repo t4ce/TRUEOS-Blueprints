@@ -83,6 +83,10 @@ pub(super) fn retained_area(sample: MotionSample, nod_duration: f32, has_greetin
     }
 }
 
+pub(super) fn expansion(area: f32) -> f32 {
+    (area - Stage::Neutral.area()) / (Stage::Wide.area() - Stage::Neutral.area())
+}
+
 fn nod_edge(duration: f32) -> f32 {
     TRANSITION_SECONDS.min(duration * 0.25).max(f32::EPSILON)
 }

@@ -13,6 +13,7 @@ const RIBBON_END: u8 = 12;
 const LAST_GROUP: u8 = 27;
 const MAX_FRAME_SECONDS: f32 = 0.25;
 const SHELL_BIND_VERTICES: Range<usize> = 1086..1496;
+const SHC7_TIP_WIRE_VERTICES: Range<usize> = 1491..1494;
 
 struct FlexVertex {
     index: usize,
@@ -76,8 +77,10 @@ impl ShortHair {
             .enumerate()
             .filter_map(|(index, (&point, &label))| {
                 // The replacement shell retains old attachment positions in
-                // unused bind slots so they can still pin the flexing curls.
-                let retained_anchor = label.is_none() && SHELL_BIND_VERTICES.contains(&index);
+                // unused bind slots. Skip the old wire at shc7's free tip.
+                let retained_anchor = label.is_none()
+                    && SHELL_BIND_VERTICES.contains(&index)
+                    && !SHC7_TIP_WIRE_VERTICES.contains(&index);
                 (label == Some(0) || retained_anchor).then(|| position_key(point))
             })
             .collect();
@@ -275,6 +278,17 @@ mod tests {
                 .to_array();
         }
         hair.update(&posed, &normals, head, 22_222_222, Vec3::Z * 4.0);
+        for index in [1833, 1844, 1873].map(|index| start + index) {
+            let tip = Vec3::from_array(hair.position_at(index, &posed));
+            assert!(
+                tip.distance(Vec3::from_array(posed[index])) > 0.0005,
+                "shc7 tip vertex {} is pinned",
+                index - start
+            );
+        }
+        for index in [1810, 1811, 1838].map(|index| start + index) {
+            assert_eq!(hair.position_at(index, &posed), posed[index]);
+        }
         for group in 0..usize::from(LAST_GROUP) {
             let mut moved = false;
             let mut anchored = false;

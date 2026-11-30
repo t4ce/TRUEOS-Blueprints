@@ -611,8 +611,7 @@ impl<'a> Preview<'a> {
         compact_indices.drain(nail_triangles.start * 3..nail_triangles.end * 3);
         let hair_cutout_base = source_vertices.len() + body_tint.vertex_count();
         let eye_base = hair_cutout_base + hair_cutout.len();
-        let pupil_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
-        let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT as usize;
+        let detail_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let lash_base = detail_base + eye_detail.len();
         let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT as usize;
         let star_base = hairband_base + hairband.len();
@@ -677,7 +676,6 @@ impl<'a> Preview<'a> {
             (compact_indices.len()
                 + hair_cutout.indices().len()
                 + eye_sprite::INDEX_COUNT
-                + eye_sprite::PUPIL_INDEX_COUNT
                 + eye_detail.indices().len()
                 + eye_lash_triangles::INDEX_COUNT
                 + eye_highlight_curves::INDEX_COUNT
@@ -697,7 +695,6 @@ impl<'a> Preview<'a> {
         );
         indices.extend(
             iris.indices(u32::try_from(eye_base)?)
-                .chain(EyeSprite::pupil_indices(u32::try_from(pupil_base)?))
                 .flatten()
                 .flat_map(u32::to_le_bytes),
         );
@@ -1686,7 +1683,9 @@ impl<'a> Preview<'a> {
         } else {
             light::DIFFUSE_WIDTH
         };
-        let iris = self.iris.lit_rgba(pose.head_from_bind, sky);
+        let iris = self
+            .iris
+            .lit_rgba(pose.head_from_bind, sky, pupil::expansion(pupil_area));
         for (column, start_row, source_width, pixels) in [
             (0, EYE_ROW, eye_detail::WIDTH, self.eye_detail.rgba()),
             (IRIS_COLUMN, IRIS_ROW, eye_sprite::SIZE, iris),
@@ -1948,7 +1947,7 @@ impl<'a> Preview<'a> {
             }
         }
         let posed_eyes = self.iris.posed(pose.head_from_bind, eyes);
-        for (position, [u, v]) in posed_eyes.vertices() {
+        for (position, [u, v]) in posed_eyes.vertices(None) {
             append(
                 position,
                 [
@@ -1958,9 +1957,6 @@ impl<'a> Preview<'a> {
             );
         }
         let eye_black = palette.eye_black();
-        for position in posed_eyes.pupil_vertices(pupil_area) {
-            append(position, eye_black);
-        }
         for (position, [u, v]) in self.eye_detail.vertices(position_at) {
             let uv = [
                 u * eye_detail::WIDTH as f32 / width as f32,

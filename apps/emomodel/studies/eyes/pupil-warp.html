@@ -1,0 +1,607 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Pupil warp · EmoModel</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 16px/1.45 system-ui, sans-serif;
+    color: #ece9fa;
+    background: #141221;
+    --panel: #1d192c;
+    --line: #464058;
+    --muted: #c2bad4;
+    --accent: #cdb5ff;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 1030px; margin: 0 auto; padding: 32px 24px; }
+  h1 { margin: 0; font-size: clamp(1.7rem, 3.6vw, 2.45rem); font-weight: 650; }
+  p { color: var(--muted); margin: 4px 0 20px; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, .76fr); gap: 20px; }
+  .preview { min-width: 0; align-self: start; border: 1px solid var(--line); background: #100e1a; border-radius: 12px; overflow: hidden; }
+  .stage { position: relative; }
+  canvas { width: 100%; aspect-ratio: 1; display: block; }
+  #guides { position: absolute; inset: 0; touch-action: none; }
+  .playback { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 14px; align-items: end; padding: 12px; border-top: 1px solid var(--line); background: var(--panel); }
+  .scrub-label { display: flex; justify-content: space-between; gap: 12px; }
+  output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type="range"] { width: 100%; margin: 4px 0 0; accent-color: var(--accent); }
+  aside { min-width: 0; display: grid; gap: 16px; align-content: start; padding: 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  fieldset { border: 0; margin: 0; padding: 0; min-width: 0; }
+  legend { margin-bottom: 6px; padding: 0; font-weight: 600; }
+  label { display: grid; gap: 4px; }
+  .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
+  button, .upload, input[type="number"], select {
+    min-height: 36px;
+    padding: 6px 9px;
+    border: 1px solid #5b536f;
+    border-radius: 6px;
+    color: inherit;
+    background: #29233b;
+    font: inherit;
+  }
+  input[type="number"], select { width: 100%; }
+  input[type="number"], th { font-variant-numeric: tabular-nums; }
+  button, .upload { cursor: pointer; }
+  button[aria-pressed="true"], #download { background: var(--accent); border-color: var(--accent); color: #251840; }
+  button:focus-visible, input:focus-visible, select:focus-visible, .upload:focus-within { outline: 2px solid #e0ccff; outline-offset: 2px; }
+  table { width: 100%; border-collapse: separate; border-spacing: 5px 5px; margin: -5px; }
+  th { text-align: left; color: var(--muted); font-size: .88rem; font-weight: 500; }
+  th:first-child { width: 36%; }
+  td button { width: 100%; white-space: nowrap; text-align: left; }
+  .display-setting { display: flex; align-items: center; gap: 8px; }
+  .display-setting input { margin: 0; accent-color: var(--accent); }
+  .actions { display: flex; flex-wrap: wrap; gap: 7px; }
+  .upload { position: relative; display: inline-flex; align-items: center; }
+  .upload input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+  #status { font-size: .9rem; }
+  #status:empty { display: none; }
+  [hidden] { display: none !important; }
+  @media (max-width: 690px) {
+    body { padding: 20px 14px; }
+    main { grid-template-columns: 1fr; gap: 14px; }
+  }
+</style>
+</head>
+<body>
+<h1>Pupil warp</h1>
+<p>Choose an iris and shape. Drag the center dot to move the pupil or the square handles to resize it.</p>
+<main>
+  <section class="preview" aria-label="Iris preview">
+    <div class="stage">
+      <canvas id="preview" width="512" height="512" aria-label="Iris with pupil warp"></canvas>
+      <canvas id="guides" width="512" height="512" aria-hidden="true"></canvas>
+    </div>
+    <div class="playback">
+      <label for="expansion">
+        <span class="scrub-label">Expansion <output id="percentage" for="expansion">0%</output></span>
+        <input id="expansion" type="range" min="0" max="100" step="1" value="0">
+      </label>
+      <button id="play" type="button">Play demo</button>
+    </div>
+  </section>
+  <aside aria-label="Pupil shape settings">
+    <label>Iris
+      <select id="style">
+        <option value="0">Amethyst</option>
+        <option value="1">Nebula</option>
+        <option value="2">Doll</option>
+      </select>
+    </label>
+    <fieldset>
+      <legend>Center in pixels</legend>
+      <div class="pair">
+        <label>X<input id="center-x" type="number" step="0.01"></label>
+        <label>Y<input id="center-y" type="number" step="0.01"></label>
+      </div>
+    </fieldset>
+    <fieldset>
+      <legend>Shape radii in pixels</legend>
+      <table>
+        <thead><tr><th>Expansion</th><th>X</th><th>Y</th></tr></thead>
+        <tbody>
+          <tr>
+            <td><button type="button" class="seed" aria-pressed="true">Neutral</button></td>
+            <td><input class="radius-x" aria-label="Neutral radius X" type="number" step="0.01"></td>
+            <td><input class="radius-y" aria-label="Neutral radius Y" type="number" step="0.01"></td>
+          </tr>
+          <tr>
+            <td><button type="button" class="seed" aria-pressed="false">Blend</button></td>
+            <td><input class="radius-x" aria-label="Blend radius X" type="number" step="0.01"></td>
+            <td><input class="radius-y" aria-label="Blend radius Y" type="number" step="0.01"></td>
+          </tr>
+          <tr>
+            <td><button type="button" class="seed" aria-pressed="false">Expanded</button></td>
+            <td><input class="radius-x" aria-label="Expanded radius X" type="number" step="0.01"></td>
+            <td><input class="radius-y" aria-label="Expanded radius Y" type="number" step="0.01"></td>
+          </tr>
+        </tbody>
+      </table>
+    </fieldset>
+    <label class="display-setting"><input id="show-guides" type="checkbox" checked> Show editing guides</label>
+    <div class="actions">
+      <button id="download" type="button">Download shapes</button>
+      <label class="upload">Load shapes<input id="import" type="file" accept=".js,text/javascript"></label>
+      <button id="reset" type="button">Reset iris</button>
+    </div>
+    <output id="status" role="status"></output>
+  </aside>
+</main>
+<script src="../../assets/eye-pupil-shapes.js"></script>
+<script>
+  "use strict";
+
+  const size = 512;
+  const support = [156, 176];
+  const initialShapes = typeof PUPIL_SHAPES === "undefined" ? [] : PUPIL_SHAPES;
+  let shapes = structuredClone(initialShapes);
+  const texture = new Image();
+  const preview = document.querySelector("#preview");
+  const guides = document.querySelector("#guides");
+  const context = preview.getContext("2d");
+  const overlay = guides.getContext("2d");
+  const sourceCanvas = document.createElement("canvas");
+  sourceCanvas.width = sourceCanvas.height = size;
+  const sourceContext = sourceCanvas.getContext("2d", { willReadFrequently: true });
+  const result = context.createImageData(size, size);
+  const style = document.querySelector("#style");
+  const centerFields = [document.querySelector("#center-x"), document.querySelector("#center-y")];
+  const radiusFields = [
+    [...document.querySelectorAll(".radius-x")],
+    [...document.querySelectorAll(".radius-y")],
+  ];
+  const seedButtons = [...document.querySelectorAll(".seed")];
+  const expansion = document.querySelector("#expansion");
+  const percentage = document.querySelector("#percentage");
+  const play = document.querySelector("#play");
+  const status = document.querySelector("#status");
+  const showGuides = document.querySelector("#show-guides");
+  const cell = () => shapes[style.selectedIndex];
+  const clamp = (value, min, max) => Math.min(max, Math.max(min, value));
+  const mix = (from, to, amount) => from + (to - from) * amount;
+  const rounded = value => Number(value.toFixed(2));
+  let seedIndex = 0;
+  let amount = 0;
+  let sourcePixels;
+  let textureReady = false;
+  let scheduled = 0;
+  let demoStarted;
+  let demoFrame = 0;
+  let drag;
+
+  function centerLimits(shape, axis) {
+    const source = shape.source[axis];
+    return [source - 10, source + 10];
+  }
+
+  function radiusLimits(shape, axis) {
+    return [rounded(.75 * shape.source[axis + 2]), rounded(.7 * support[axis])];
+  }
+
+  function targetRadii(shape) {
+    const stage = amount * 2;
+    const index = stage < 1 ? 0 : 1;
+    return [
+      mix(shape.seeds[index][0], shape.seeds[index + 1][0], stage - index),
+      mix(shape.seeds[index][1], shape.seeds[index + 1][1], stage - index),
+    ];
+  }
+
+  function geometry(shape, radii) {
+    return {
+      centerX: shape.center[0],
+      centerY: shape.center[1],
+      shiftX: shape.source[0] - shape.center[0],
+      shiftY: shape.source[1] - shape.center[1],
+      sourceRx: shape.source[2],
+      sourceRy: shape.source[3],
+      targetRx: radii[0],
+      targetRy: radii[1],
+      identity: shape.source[0] === shape.center[0] && shape.source[1] === shape.center[1]
+        && shape.source[2] === radii[0] && shape.source[3] === radii[1],
+    };
+  }
+
+  // Inverse mapping from a preview pixel to the original iris.
+  function sampleAt(x, y, warp, sample) {
+    const dx = x - warp.centerX;
+    const dy = y - warp.centerY;
+    const squared = (dx / support[0]) ** 2 + (dy / support[1]) ** 2;
+    if (warp.identity || squared >= 1) {
+      sample[0] = x;
+      sample[1] = y;
+      return;
+    }
+    if (squared === 0) {
+      sample[0] = warp.centerX + warp.shiftX;
+      sample[1] = warp.centerY + warp.shiftY;
+      return;
+    }
+    const r = Math.sqrt(squared);
+    const rayX = dx / r;
+    const rayY = dy / r;
+    const a = 1 / Math.hypot(rayX / warp.sourceRx, rayY / warp.sourceRy);
+    const b = 1 / Math.hypot(rayX / warp.targetRx, rayY / warp.targetRy);
+    let radial = r * a / b;
+    let shift = 1;
+    if (r > b) {
+      const span = 1 - b;
+      const t = (r - b) / span;
+      const delta = 1 - a;
+      const m0 = a / b * span;
+      const m1 = span;
+      radial = a + t * (m0 + t * (3 * delta - 2 * m0 - m1 + t * (m0 + m1 - 2 * delta)));
+      shift = 1 - t * t * (3 - 2 * t);
+    }
+    sample[0] = warp.centerX + rayX * radial + warp.shiftX * shift;
+    sample[1] = warp.centerY + rayY * radial + warp.shiftY * shift;
+  }
+
+  function renderPixels(warp) {
+    const input = sourcePixels.data;
+    const pixels = result.data;
+    pixels.set(input);
+    const sample = [0, 0];
+    const xMin = Math.floor(warp.centerX - support[0]);
+    const xMax = Math.ceil(warp.centerX + support[0]);
+    const yMin = Math.floor(warp.centerY - support[1]);
+    const yMax = Math.ceil(warp.centerY + support[1]);
+    for (let y = yMin; y < yMax; y += 1) {
+      for (let x = xMin; x < xMax; x += 1) {
+        sampleAt(x + .5, y + .5, warp, sample);
+        if (sample[0] === x + .5 && sample[1] === y + .5) continue;
+        const u = sample[0] - .5;
+        const v = sample[1] - .5;
+        const left = Math.floor(u);
+        const top = Math.floor(v);
+        const upper = 4 * (top * size + left);
+        const lower = upper + size * 4;
+        const dest = 4 * (y * size + x);
+        for (let channel = 0; channel < 3; channel += 1) {
+          pixels[dest + channel] = mix(
+            mix(input[upper + channel], input[upper + 4 + channel], u - left),
+            mix(input[lower + channel], input[lower + 4 + channel], u - left),
+            v - top,
+          );
+        }
+      }
+    }
+    context.putImageData(result, 0, 0);
+  }
+
+  // Local-file origins may display a sibling image without allowing its pixels
+  // to be read. Sample the same inverse map with textured triangles in that case.
+  const meshRays = Array.from({ length: 96 }, (_, index) => {
+    const angle = 2 * Math.PI * index / 96;
+    return [support[0] * Math.cos(angle), support[1] * Math.sin(angle)];
+  });
+
+  function meshPoint(warp, [dx, dy], r) {
+    const dest = [warp.centerX + dx * r, warp.centerY + dy * r];
+    const source = [0, 0];
+    sampleAt(dest[0], dest[1], warp, source);
+    return { dest, source };
+  }
+
+  function drawTriangle(first, second, third) {
+    const [sx, sy] = first.source;
+    const [dx, dy] = first.dest;
+    const su = second.source[0] - sx;
+    const sv = second.source[1] - sy;
+    const tu = third.source[0] - sx;
+    const tv = third.source[1] - sy;
+    const du = second.dest[0] - dx;
+    const dv = second.dest[1] - dy;
+    const eu = third.dest[0] - dx;
+    const ev = third.dest[1] - dy;
+    const determinant = su * tv - sv * tu;
+    if (Math.abs(determinant) < 1e-8) return;
+    const a = (du * tv - eu * sv) / determinant;
+    const b = (dv * tv - ev * sv) / determinant;
+    const c = (eu * su - du * tu) / determinant;
+    const d = (ev * su - dv * tu) / determinant;
+
+    // Overlap the antialiased triangle edges by a fraction of a pixel.
+    const centerX = (dx + second.dest[0] + third.dest[0]) / 3;
+    const centerY = (dy + second.dest[1] + third.dest[1]) / 3;
+    context.save();
+    context.beginPath();
+    for (const { dest: [x, y] } of [first, second, third]) {
+      const radius = Math.hypot(x - centerX, y - centerY);
+      const bleed = .8 / radius;
+      context.lineTo(x + (x - centerX) * bleed, y + (y - centerY) * bleed);
+    }
+    context.closePath();
+    context.clip();
+    context.setTransform(a, b, c, d, dx - a * sx - c * sy, dy - b * sx - d * sy);
+    context.drawImage(sourceCanvas, 0, 0);
+    context.restore();
+  }
+
+  function renderMesh(warp) {
+    context.clearRect(0, 0, size, size);
+    context.drawImage(sourceCanvas, 0, 0);
+    const center = meshPoint(warp, meshRays[0], 0);
+    const rings = 20;
+    let inner;
+    for (let ring = 1; ring <= rings; ring += 1) {
+      const outer = meshRays.map(ray => meshPoint(warp, ray, ring / rings));
+      for (let index = 0; index < outer.length; index += 1) {
+        const next = (index + 1) % outer.length;
+        drawTriangle(inner ? inner[index] : center, outer[index], outer[next]);
+        if (inner) drawTriangle(inner[index], outer[next], inner[next]);
+      }
+      inner = outer;
+    }
+  }
+
+  function handlePoints([x, y], [rx, ry]) {
+    return [[x, y], [x + rx, y], [x, y + ry]];
+  }
+
+  function drawGuides(shape, radii) {
+    overlay.clearRect(0, 0, size, size);
+    if (!showGuides.checked) return;
+    overlay.lineWidth = 1.4;
+    overlay.setLineDash([6, 5]);
+    overlay.beginPath();
+    overlay.ellipse(...shape.center, ...support, 0, 0, 2 * Math.PI);
+    overlay.strokeStyle = "#cec1ec88";
+    overlay.stroke();
+    overlay.setLineDash([]);
+    overlay.beginPath();
+    overlay.ellipse(...shape.center, ...radii, 0, 0, 2 * Math.PI);
+    overlay.strokeStyle = "#e3d0ff";
+    overlay.stroke();
+    const [center, ...ends] = handlePoints(shape.center, radii);
+    overlay.beginPath();
+    overlay.arc(...center, 4, 0, 2 * Math.PI);
+    overlay.fillStyle = "#e3d0ff";
+    overlay.fill();
+    if (seedIndex !== null) {
+      for (const [x, y] of ends) overlay.fillRect(x - 3.5, y - 3.5, 7, 7);
+    }
+  }
+
+  function draw() {
+    scheduled = 0;
+    if (!textureReady || !cell()) return;
+    const shape = cell();
+    const radii = targetRadii(shape);
+    const warp = geometry(shape, radii);
+    if (warp.identity) {
+      context.clearRect(0, 0, size, size);
+      context.drawImage(sourceCanvas, 0, 0);
+    } else if (sourcePixels) renderPixels(warp);
+    else renderMesh(warp);
+    drawGuides(shape, radii);
+  }
+
+  function update() {
+    if (!scheduled) scheduled = requestAnimationFrame(draw);
+  }
+
+  function loadCell() {
+    if (!textureReady) return;
+    sourceContext.clearRect(0, 0, size, size);
+    sourceContext.drawImage(texture, style.selectedIndex * size, 0, size, size, 0, 0, size, size);
+    try {
+      sourcePixels = sourceContext.getImageData(0, 0, size, size);
+    } catch (error) {
+      if (error.name !== "SecurityError") throw error;
+      sourcePixels = undefined;
+    }
+    update();
+  }
+
+  function syncFields() {
+    const shape = cell();
+    centerFields.forEach((field, axis) => {
+      [field.min, field.max] = centerLimits(shape, axis);
+      field.value = shape.center[axis];
+    });
+    radiusFields.forEach((fields, axis) => fields.forEach((field, index) => {
+      [field.min, field.max] = radiusLimits(shape, axis);
+      field.value = shape.seeds[index][axis];
+    }));
+  }
+
+  function setAmount(value) {
+    amount = value;
+    const percent = Math.round(value * 100);
+    expansion.value = percent;
+    percentage.value = percent + "%";
+    seedIndex = value === 0 ? 0 : value === .5 ? 1 : value === 1 ? 2 : null;
+    seedButtons.forEach((button, index) => {
+      button.setAttribute("aria-pressed", index === seedIndex);
+    });
+    update();
+  }
+
+  function stopDemo() {
+    cancelAnimationFrame(demoFrame);
+    demoFrame = 0;
+    demoStarted = undefined;
+    play.textContent = "Play demo";
+  }
+
+  function advanceDemo(now) {
+    demoStarted ??= now - Math.acos(1 - 2 * amount) * 1400 / Math.PI;
+    setAmount((1 - Math.cos((now - demoStarted) * Math.PI / 1400)) / 2);
+    demoFrame = requestAnimationFrame(advanceDemo);
+  }
+
+  function pointer(event) {
+    const rect = guides.getBoundingClientRect();
+    return [(event.clientX - rect.left) * size / rect.width, (event.clientY - rect.top) * size / rect.height];
+  }
+
+  function hitHandle([x, y]) {
+    if (!showGuides.checked || !cell()) return -1;
+    const shape = cell();
+    const hitRadius = 11 * size / guides.clientWidth;
+    const handles = seedIndex === null ? [shape.center] : handlePoints(shape.center, shape.seeds[seedIndex]);
+    return handles
+      .findIndex(([handleX, handleY]) => Math.hypot(handleX - x, handleY - y) < hitRadius);
+  }
+
+  function setCenter(axis, value) {
+    cell().center[axis] = rounded(clamp(value, ...centerLimits(cell(), axis)));
+  }
+
+  function setRadius(index, axis, value) {
+    cell().seeds[index][axis] = rounded(clamp(value, ...radiusLimits(cell(), axis)));
+  }
+
+  function importShapes(text) {
+    const match = text.match(/^\s*const\s+PUPIL_SHAPES\s*=\s*(\[[\s\S]*\])\s*;?\s*$/);
+    if (!match) throw new Error("Choose an eye-pupil-shapes.js export.");
+    const input = JSON.parse(match[1]);
+    if (input.length !== initialShapes.length) throw new Error("The file needs all three irises.");
+    return input.map((shape, index) => {
+      const original = initialShapes[index];
+      const sameSource = Array.isArray(shape?.source) && shape.source.length === 4
+        && shape.source.every((value, axis) => value === original.source[axis]);
+      if (shape?.style !== original.style || !sameSource) {
+        throw new Error("The iris name and source pupil must match the atlas.");
+      }
+      const inRange = (value, [min, max]) => Number.isFinite(value) && value >= min && value <= max;
+      const pair = (values, limits) => Array.isArray(values) && values.length === 2
+        && values.every((value, axis) => inRange(value, limits(original, axis)));
+      if (!pair(shape.center, centerLimits) || !Array.isArray(shape.seeds) || shape.seeds.length !== 3
+          || !shape.seeds.every(values => pair(values, radiusLimits))) {
+        throw new Error("The file contains center or radius values outside the editor's range.");
+      }
+      return { style: shape.style, source: shape.source, center: shape.center, seeds: shape.seeds };
+    });
+  }
+
+  if (!initialShapes.length) {
+    status.value = "Could not load eye-pupil-shapes.js from the EmoModel assets folder.";
+    document.querySelectorAll("button, input, select").forEach(field => field.disabled = true);
+  } else {
+    style.addEventListener("change", () => {
+      syncFields();
+      loadCell();
+      status.value = "";
+    });
+    seedButtons.forEach((button, index) => button.addEventListener("click", () => {
+      stopDemo();
+      setAmount(index / 2);
+    }));
+    expansion.addEventListener("input", () => {
+      stopDemo();
+      setAmount(expansion.valueAsNumber / 100);
+    });
+    play.addEventListener("click", () => {
+      if (demoFrame) stopDemo();
+      else {
+        play.textContent = "Pause demo";
+        demoFrame = requestAnimationFrame(advanceDemo);
+      }
+    });
+    showGuides.addEventListener("change", update);
+
+    centerFields.forEach((field, axis) => field.addEventListener("change", () => {
+      stopDemo();
+      if (Number.isFinite(field.valueAsNumber)) setCenter(axis, field.valueAsNumber);
+      syncFields();
+      update();
+    }));
+    radiusFields.forEach((fields, axis) => fields.forEach((field, index) => {
+      field.addEventListener("change", () => {
+        stopDemo();
+        if (Number.isFinite(field.valueAsNumber)) setRadius(index, axis, field.valueAsNumber);
+        syncFields();
+        setAmount(index / 2);
+      });
+    }));
+
+    guides.addEventListener("pointerdown", event => {
+      if (event.button !== 0 || drag) return;
+      const origin = pointer(event);
+      const handle = hitHandle(origin);
+      if (handle < 0) return;
+      stopDemo();
+      drag = {
+        id: event.pointerId, handle, origin, index: seedIndex,
+        center: [...cell().center], radii: targetRadii(cell()),
+      };
+      guides.setPointerCapture(event.pointerId);
+    });
+    guides.addEventListener("pointermove", event => {
+      const point = pointer(event);
+      const cursor = ["grab", "ew-resize", "ns-resize"];
+      if (!drag) {
+        guides.style.cursor = cursor[hitHandle(point)] ?? "";
+        return;
+      }
+      if (drag.id !== event.pointerId) return;
+      if (drag.handle === 0) {
+        for (const axis of [0, 1]) setCenter(axis, drag.center[axis] + point[axis] - drag.origin[axis]);
+        guides.style.cursor = "grabbing";
+      } else {
+        const axis = drag.handle - 1;
+        setRadius(drag.index, axis, drag.radii[axis] + point[axis] - drag.origin[axis]);
+      }
+      syncFields();
+      update();
+    });
+    for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+      guides.addEventListener(name, event => {
+        if (drag?.id === event.pointerId) {
+          drag = undefined;
+          guides.style.cursor = "";
+        }
+      });
+    }
+
+    document.querySelector("#reset").addEventListener("click", () => {
+      stopDemo();
+      shapes[style.selectedIndex] = structuredClone(initialShapes[style.selectedIndex]);
+      syncFields();
+      setAmount(0);
+      status.value = cell().style + " restored to its saved shape.";
+    });
+    document.querySelector("#download").addEventListener("click", () => {
+      const source = "const PUPIL_SHAPES = " + JSON.stringify(shapes, null, 2) + ";\n";
+      const url = URL.createObjectURL(new Blob([source], { type: "text/javascript" }));
+      const link = document.createElement("a");
+      link.href = url;
+      link.download = "eye-pupil-shapes.js";
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      status.value = "Downloaded eye-pupil-shapes.js.";
+    });
+    document.querySelector("#import").addEventListener("change", async event => {
+      const file = event.target.files[0];
+      if (!file) return;
+      try {
+        shapes = importShapes(await file.text());
+        stopDemo();
+        syncFields();
+        update();
+        status.value = "Loaded shapes for all three irises.";
+      } catch (error) {
+        status.value = error instanceof SyntaxError ? "The file contains invalid shape data." : error.message;
+      } finally {
+        event.target.value = "";
+      }
+    });
+
+    syncFields();
+    texture.addEventListener("load", () => {
+      textureReady = texture.naturalWidth === 3 * size && texture.naturalHeight === size;
+      if (textureReady) loadCell();
+      else status.value = "The iris atlas must contain three 512 × 512 cells.";
+    });
+    texture.addEventListener("error", () => {
+      status.value = "Could not load lily-eyes.png from the EmoModel assets folder.";
+    });
+    texture.src = "../../assets/lily-eyes.png";
+  }
+</script>
+</body>
+</html>

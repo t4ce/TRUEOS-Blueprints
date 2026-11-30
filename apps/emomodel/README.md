@@ -260,10 +260,17 @@ Pass `--eyes` to pick a specific style.
 | `nebula` | Indigo and cyan with a prismatic lower arc |
 | `doll` | Soft lavender, pink, and glassy reflections |
 
-Each iris has a black pupil fitted to the artwork and curved to its eye surface.
-Its four stages cover 1×, 2×, 3×, and 4× the neutral pupil area. The pupil eases between
-animation cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico
-dance. The eyelash and decoration cutouts stay in front of the eyes.
+Three ellipse seeds shape each style's pupil at neutral, halfway, and full
+expansion. The pupil pulls the original dark gradient outward and compresses the
+surrounding iris while the outer eye stays fixed. It eases between the animation
+cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico Dance.
+Both eyes sample one tile from the Lily atlas. The eyelash and decoration cutouts
+stay in front of the eyes.
+
+Open the [pupil warp editor](studies/eyes/pupil-warp.html) to position the ellipse
+center, edit the three seeds, and scrub or play the expansion. Download the
+shapes, replace `assets/eye-pupil-shapes.js` with that file, then rebuild Emomodel
+to use the updated shapes.
 The eyebrow strokes follow the authored `EyeLCurve` and `EyeRCurve` paths
 and share the short-hair color.
 Each eye's five lower lash marks use the authored black triangles from

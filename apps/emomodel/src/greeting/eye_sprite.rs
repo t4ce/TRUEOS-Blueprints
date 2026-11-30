@@ -6,6 +6,7 @@ use super::{
     eye_motion::{ANCHORS, EyePose},
     eye_surface::{self, EyeSurface},
     gpu_error,
+    pupil_warp::PupilProfile,
     sky_light::{Key, SkyLight, encode_rgb, linear_rgb},
 };
 use crate::{EyeStyle, light::AMBIENT};
@@ -17,38 +18,25 @@ pub(super) const SIZE: usize = 128;
 const IRIS_SIZE: usize = 96;
 const WHITE_MARGIN: usize = (SIZE - IRIS_SIZE) / 2;
 const RIM_ALPHA: u8 = 160;
-const PUPIL_RIM: u32 = 24;
-const PUPIL_RINGS: u32 = 3;
-const PUPIL_DEPTH: f32 = 0.000_2;
 const BLINK_RECESS: f32 = 0.001_4;
 const KEY_STEPS: f32 = 64.0;
 pub(super) const VERTEX_COUNT: u32 = 2 * eye_surface::VERTEX_COUNT as u32;
 pub(super) const INDEX_COUNT: usize = 2 * eye_surface::INDEX_COUNT;
-const PUPIL_VERTICES_PER_EYE: u32 = 1 + PUPIL_RIM * PUPIL_RINGS;
-pub(super) const PUPIL_VERTEX_COUNT: u32 = 2 * PUPIL_VERTICES_PER_EYE;
-pub(super) const PUPIL_INDEX_COUNT: usize = (2 * PUPIL_RIM * (2 * PUPIL_RINGS - 1) * 3) as usize;
-
-// Pupil center and radii in each source atlas cell, in EyeStyle order.
-const PUPILS: [([f32; 2], [f32; 2]); STYLES] = [
-    ([255.5, 246.0], [40.0, 63.0]),
-    ([257.5, 242.5], [58.0, 75.0]),
-    ([256.0, 233.5], [16.0, 58.0]),
-];
 
 pub(super) struct EyeSprite {
     rgba: Vec<u8>,
     lit_rgba: Vec<u8>,
+    warped_rgba: Vec<u8>,
     baked_light: Option<(Key, u8)>,
+    baked_expansion: Option<f32>,
     surfaces: [EyeSurface; 2],
     mappings: [EyeMapping; 2],
     iris_center: Vec2,
-    pupil_center: Vec2,
-    pupil_rim: [Vec2; PUPIL_RIM as usize],
+    pupil: PupilProfile,
 }
 
 struct EyeMapping {
     origin: Vec2,
-    from_pixels: Mat2,
     to_pixels: Mat2,
     front: Vec3,
 }
@@ -70,7 +58,6 @@ impl EyeMapping {
         );
         Ok(Self {
             origin: center.truncate(),
-            from_pixels,
             to_pixels: from_pixels.inverse(),
             front,
         })
@@ -173,24 +160,21 @@ impl EyeSprite {
                 "eye surface exceeds the iris tile padding per triangle"
             );
         }
-        let pixel_scale = IRIS_SIZE as f32 / SOURCE_SIZE as f32;
-        let (pupil_center, pupil_radii) = PUPILS[cell];
-        let pupil_center =
-            Vec2::from_array(pupil_center) * pixel_scale + Vec2::splat(WHITE_MARGIN as f32);
-        let pupil_radii = Vec2::from_array(pupil_radii) * pixel_scale;
-        let pupil_rim = std::array::from_fn(|i| {
-            let angle = std::f32::consts::TAU * i as f32 / PUPIL_RIM as f32;
-            Vec2::from_angle(angle) * pupil_radii
-        });
+        let pupil = PupilProfile::load(
+            cell,
+            IRIS_SIZE as f32 / SOURCE_SIZE as f32,
+            WHITE_MARGIN as f32,
+        )?;
         Ok(Self {
             rgba,
             lit_rgba: Vec::new(),
+            warped_rgba: Vec::new(),
             baked_light: None,
+            baked_expansion: None,
             surfaces,
             mappings,
             iris_center,
-            pupil_center,
-            pupil_rim,
+            pupil,
         })
     }
 
@@ -198,7 +182,7 @@ impl EyeSprite {
         &self.rgba
     }
 
-    pub(super) fn lit_rgba(&mut self, head: Mat4, sky: &SkyLight) -> &[u8] {
+    pub(super) fn lit_rgba(&mut self, head: Mat4, sky: &SkyLight, expansion: f32) -> &[u8] {
         // Light the tile from the head so gaze changes don't pulse the whites.
         let normal = head
             .transform_vector3(self.mappings[0].front + self.mappings[1].front)
@@ -226,8 +210,19 @@ impl EyeSprite {
                 ];
             }
             self.baked_light = Some(light);
+            self.baked_expansion = None;
         }
-        &self.lit_rgba
+        let warp = self.pupil.warp(expansion);
+        if warp.is_identity() {
+            return &self.lit_rgba;
+        }
+        // The live draw shares this one tile between both eyes. Updating the
+        // texels keeps narrow pupils smooth as gaze moves across the eye mesh.
+        if self.baked_expansion != Some(expansion) {
+            warp.rasterize(&self.lit_rgba, &mut self.warped_rgba, SIZE);
+            self.baked_expansion = Some(expansion);
+        }
+        &self.warped_rgba
     }
 
     pub(super) fn indices(&self, base: u32) -> impl Iterator<Item = [u32; 3]> + '_ {
@@ -241,25 +236,6 @@ impl EyeSprite {
                     .iter()
                     .map(move |triangle| triangle.map(|index| first + u32::from(index)))
             })
-    }
-
-    pub(super) fn pupil_indices(base: u32) -> impl Iterator<Item = [u32; 3]> {
-        (0..2).flat_map(move |eye| {
-            let center = base + eye * PUPIL_VERTICES_PER_EYE;
-            let rim = move |ring, point| center + 1 + ring * PUPIL_RIM + point;
-            let wind = move |[a, b, c]: [u32; 3]| if eye == 0 { [a, c, b] } else { [a, b, c] };
-            let inner =
-                (0..PUPIL_RIM).map(move |i| wind([center, rim(0, i), rim(0, (i + 1) % PUPIL_RIM)]));
-            let rings = (1..PUPIL_RINGS).flat_map(move |ring| {
-                (0..PUPIL_RIM).flat_map(move |i| {
-                    let j = (i + 1) % PUPIL_RIM;
-                    let [a, b] = [rim(ring - 1, i), rim(ring - 1, j)];
-                    let [c, d] = [rim(ring, i), rim(ring, j)];
-                    [wind([a, c, d]), wind([a, d, b])]
-                })
-            });
-            inner.chain(rings)
-        })
     }
 
     pub(super) fn posed(&self, head: Mat4, pose: EyePose) -> PosedEyes<'_> {
@@ -290,7 +266,12 @@ pub(super) struct PosedEyes<'a> {
 }
 
 impl PosedEyes<'_> {
-    pub(super) fn vertices(&self) -> impl Iterator<Item = (Vec3, [f32; 2])> + '_ {
+    pub(super) fn vertices(
+        &self,
+        retained_expansion: Option<f32>,
+    ) -> impl Iterator<Item = (Vec3, [f32; 2])> + '_ {
+        // Retained poses share an immutable tile and bake the warp into UVs.
+        let warp = retained_expansion.map(|expansion| self.sprite.pupil.warp(expansion));
         self.sprite
             .surfaces
             .iter()
@@ -301,32 +282,9 @@ impl PosedEyes<'_> {
                 surface.positions().iter().map(move |&point| {
                     let pixel =
                         self.sprite.iris_center + mapping.to_pixels * (point.truncate() - origin);
+                    let pixel = warp.map_or(pixel, |warp| warp.sample(pixel));
                     let uv = pixel.clamp(Vec2::splat(0.5), Vec2::splat(SIZE as f32 - 0.5));
                     (self.head.transform_point3(point), uv.to_array())
-                })
-            })
-    }
-
-    pub(super) fn pupil_vertices(&self, area: f32) -> impl Iterator<Item = Vec3> + '_ {
-        let radius = area.clamp(1.0, 4.0).sqrt();
-        self.sprite
-            .surfaces
-            .iter()
-            .enumerate()
-            .flat_map(move |(eye, surface)| {
-                let mapping = &self.sprite.mappings[eye];
-                let center = mapping.origin
-                    + self.gaze[eye]
-                    + mapping.from_pixels * (self.sprite.pupil_center - self.sprite.iris_center);
-                // Short radial spans follow the curvature and keep the pupil in
-                // front of the same surface that carries its iris.
-                let rings = (1..=PUPIL_RINGS).flat_map(move |ring| {
-                    let scale = radius * ring as f32 / PUPIL_RINGS as f32;
-                    self.sprite.pupil_rim.map(|radial| radial * scale)
-                });
-                std::iter::once(Vec2::ZERO).chain(rings).map(move |radial| {
-                    let point = surface.project(center + mapping.from_pixels * radial);
-                    self.head.transform_point3(point - Vec3::Z * PUPIL_DEPTH)
                 })
             })
     }
