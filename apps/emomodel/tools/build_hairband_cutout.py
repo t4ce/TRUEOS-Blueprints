@@ -1,4 +1,4 @@
-"""Regenerate the native accessory cutout from the embedded avatar and packed mask."""
+"""Regenerate the native hairband cutout from the authored UVs and band alpha."""
 
 import argparse
 import json
@@ -14,17 +14,9 @@ from build_eye_cutout import ALPHA_CUTOFF, QUANTIZATION, area_squared, clip_rect
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 HAIR_MATERIAL = "N00_000_Hair_00_HAIR_01 (Instance)"
 BAND_SIZE = (215, 268)
-CLIP_CROP = (0, 1632, 312, 1940)
-CLIP_ORIGIN = (BAND_SIZE[0], 0)
-ATLAS_SIZE = (BAND_SIZE[0] + (CLIP_CROP[2] - CLIP_CROP[0]) // 2, BAND_SIZE[1])
-REPLACED_STAR_TEXELS = ((217, 45, 270, 108), (160, 25, 213, 88))
-# The band and the remaining clips share the Blender Hair image.
-# Each half-resolution patch records its source crop and packed atlas origin.
-PATCHES = (
-    (range(154, 322), (754, 1514), (0, 0)),
-    (range(18, 34), CLIP_CROP[:2], CLIP_ORIGIN),
-    (range(130, 154), CLIP_CROP[:2], CLIP_ORIGIN),
-)
+BAND_CROP = (754, 1514)
+BAND_VERTICES = range(154, 322)
+BAND_TRIANGLES = range(34, 241)
 
 
 def read_hair(path):
@@ -60,49 +52,12 @@ def read_hair(path):
     return values(attrs["POSITION"]), values(attrs["TEXCOORD_0"]), triangles
 
 
-def packed_uv(u, v, crop, origin):
+def packed_uv(u, v):
     # Fit from embedded GLB UVs to pixels in the Blender Hair image. The
     # maximum error across the selected vertices is below 0.0001 source pixel.
     x = 2423.343360565823 * u - 1207.5302461756564
     y = 2422.3530352237667 * v - 303.38564347216993
-    return ((x - crop[0]) / 2 + origin[0], (y - crop[1]) / 2 + origin[1])
-
-
-def pack_clips(atlas, source):
-    if CLIP_CROP[2] > source.width or CLIP_CROP[3] > source.height:
-        raise ValueError("Hair image does not contain the accessory crop")
-    crop = source.convert("RGBA").crop(CLIP_CROP)
-    width, height = crop.width // 2, crop.height // 2
-    reduced = Image.new("RGBA", (width, height))
-    for y in range(height):
-        for x in range(width):
-            samples = [crop.getpixel((2 * x + dx, 2 * y + dy)) for dy in range(2) for dx in range(2)]
-            weight = sum(pixel[3] for pixel in samples)
-            if weight:
-                rgb = tuple(
-                    (sum(pixel[c] * pixel[3] for pixel in samples) + weight // 2) // weight
-                    for c in range(3)
-                )
-                reduced.putpixel((x, y), (*rgb, (weight + 2) // 4))
-
-    # Pad the cutout edges by one texel for linear filtering.
-    padded = reduced.copy()
-    for y in range(height):
-        for x in range(width):
-            if reduced.getpixel((x, y))[3]:
-                continue
-            neighbors = (
-                reduced.getpixel((nx, ny))
-                for ny in range(max(0, y - 1), min(height, y + 2))
-                for nx in range(max(0, x - 1), min(width, x + 2))
-            )
-            rgb = max(neighbors, key=lambda pixel: pixel[3])[:3]
-            padded.putpixel((x, y), (*rgb, 0))
-
-    packed = Image.new("RGBA", ATLAS_SIZE)
-    packed.paste(atlas.crop((0, 0, *BAND_SIZE)), (0, 0))
-    packed.paste(padded, CLIP_ORIGIN)
-    return packed
+    return ((x - BAND_CROP[0]) / 2, (y - BAND_CROP[1]) / 2)
 
 
 def opaque_rectangles(mask):
@@ -126,19 +81,16 @@ def opaque_rectangles(mask):
 
 
 def build(positions, source_uv, triangles, mask):
-    packed = {
-        i: packed_uv(*source_uv[i], crop, origin)
-        for vertices, crop, origin in PATCHES
-        for i in vertices
-    }
-    selected = [triangle for triangle in triangles if all(i in packed for i in triangle)]
-    if len(selected) != 241 or set(packed) != {i for triangle in selected for i in triangle}:
-        raise ValueError("unexpected hair accessory topology")
-    if any(
-        any(i in packed for i in triangle) and not all(i in packed for i in triangle)
-        for triangle in triangles
-    ):
-        raise ValueError("accessories and hair share a render vertex")
+    packed = {i: packed_uv(*source_uv[i]) for i in BAND_VERTICES}
+    selected = []
+    for i, triangle in enumerate(triangles):
+        on_band = [corner in packed for corner in triangle]
+        if any(on_band) and not all(on_band):
+            raise ValueError("the hairband and neighboring objects share a render vertex")
+        if all(on_band):
+            selected.append(i)
+    if selected != list(BAND_TRIANGLES):
+        raise ValueError("unexpected hairband topology")
 
     rectangles = list(opaque_rectangles(mask))
     vertices = []
@@ -154,7 +106,7 @@ def build(positions, source_uv, triangles, mask):
         largest = max(range(3), key=weights.__getitem__)
         weights[largest] += QUANTIZATION - sum(weights)
         influences = sorted(zip(source, weights), key=lambda pair: (pair[1] != 0, pair[0]))
-        uv = tuple(round(p / size * QUANTIZATION) for p, size in zip(point, ATLAS_SIZE))
+        uv = tuple(round(p / size * QUANTIZATION) for p, size in zip(point, BAND_SIZE))
         key = (tuple(pair for pair in influences if pair[1]), uv)
         index = keys.get(key)
         if index is None:
@@ -163,14 +115,15 @@ def build(positions, source_uv, triangles, mask):
             corners, weights = zip(*influences)
             target_uv = tuple(coord / QUANTIZATION for coord in uv)
             vertices.append((*corners, weights[0] / QUANTIZATION, weights[1] / QUANTIZATION, *target_uv))
-            output_uv.append(tuple(coord * size for coord, size in zip(target_uv, ATLAS_SIZE)))
+            output_uv.append(tuple(coord * size for coord, size in zip(target_uv, BAND_SIZE)))
             output_positions.append(tuple(
                 sum(positions[i][axis] * weight for i, weight in influences) / QUANTIZATION
                 for axis in range(3)
             ))
         return index
 
-    for source in selected:
+    for index in selected:
+        source = triangles[index]
         a, b, c = triangle = tuple(packed[i] for i in source)
         area = cross(a, b, c)
         if not math.isfinite(area) or abs(area) < 1e-7:
@@ -206,23 +159,13 @@ def build(positions, source_uv, triangles, mask):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=ASSETS / "AvatarSample_B-hairband-cutout.bin")
-    parser.add_argument("--source-hair", type=Path, help="original packed Blender Hair PNG for the clip crop")
     args = parser.parse_args()
     positions, uv, triangles = read_hair(ASSETS / "AvatarSample_B.glb")
-    atlas_path = ASSETS / "AvatarSample_B-hairband.png"
-    with Image.open(atlas_path) as image:
-        atlas = image.copy()
-    if atlas.mode != "RGBA" or atlas.size not in (BAND_SIZE, ATLAS_SIZE):
-        raise ValueError("unexpected packed accessory atlas format")
-    if args.source_hair:
-        with Image.open(args.source_hair) as source:
-            atlas = pack_clips(atlas, source)
-    if atlas.size != ATLAS_SIZE:
-        raise ValueError("accessory atlas is missing the clip crop")
-    for rect in REPLACED_STAR_TEXELS:
-        atlas.paste((0, 0, 0, 0), rect)
-    vertices, indices = build(positions, uv, triangles, atlas.getchannel("A"))
-    atlas.save(atlas_path, optimize=True)
+    with Image.open(ASSETS / "AvatarSample_B-hairband.png") as atlas:
+        if atlas.mode != "RGBA" or atlas.size != BAND_SIZE:
+            raise ValueError("unexpected hairband atlas format")
+        mask = atlas.getchannel("A")
+    vertices, indices = build(positions, uv, triangles, mask)
     payload = bytearray(struct.pack("<II", len(vertices), len(indices)))
     for vertex in vertices:
         payload.extend(struct.pack("<IIIffff", *vertex))

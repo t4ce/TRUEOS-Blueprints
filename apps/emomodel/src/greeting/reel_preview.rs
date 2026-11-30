@@ -15,11 +15,12 @@ use super::{
     dance::Dance,
     dress::{self, Dress},
     eye_detail::{self, EyeDetail},
+    eye_motion::EyeMotion,
     eye_sprite::{self, EyeSprite},
-    face_tint::FaceTint,
     fire_light::FireLight,
     floor, floor_material,
     foot_contact::FootProbe,
+    hair_crosses::{self, HairCrosses},
     hair_stars::{self, HairStars},
     hairband::{self, Hairband},
     hand_contact::HandProbe,
@@ -32,7 +33,9 @@ use super::{
     reel_hair::{LiveHair, Reset as HairReset},
     report,
     saiyajin_aura::{self, Aura},
+    saiyajin_cloud,
     saiyajin_pose::SaiyajinPose,
+    saiyajin_ride,
     skin_study::{self, Lighting, Material},
     skirt_heart,
     sky_light::{Key, Levels, SkyLight},
@@ -41,11 +44,13 @@ use super::{
 use crate::{
     EyeStyle,
     animation::{Animation, RigPose},
-    autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
+    autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS, SAIYAJIN_OUTFIT_CUE_NS},
+    cutout::Cutout,
     hair_body::BodyBack,
     light,
     mesh::{
-        FINGERNAIL_COUNT, Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count, white_nail_rim_step,
+        FINGERNAIL_COUNT, Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count,
+        white_nail_rim_step,
     },
     short_hair::ShortHair,
     top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
@@ -75,16 +80,13 @@ const SPARK_EDGE: [Vec2; 8] = [
 const SPARK_VERTICES: usize = 1 + SPARK_EDGE.len();
 const SPARK_INDICES: usize = 3 * SPARK_EDGE.len();
 const HAIRBAND_ROW: usize = EYE_ROW + eye_detail::HEIGHT;
-const BODY_MARKS_COLUMN: usize = hairband::WIDTH + 1;
+const CROSS_COLUMN: usize = hairband::WIDTH + 1;
+const BODY_MARKS_COLUMN: usize = CROSS_COLUMN + metal_wire::RAMP_WIDTH + 1;
 const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
 const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::LIVE_PALETTE_WIDTH + 1;
 const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
-const FACE_TINT_ORIGIN: [usize; 2] = [
-    HAIR_PALETTE_COLUMN + back_hair::PALETTE_WIDTH + 1,
-    HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT,
-];
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
@@ -94,15 +96,15 @@ const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
 const MAX_ATLAS_WIDTH: usize = 1024;
 const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
 const AURA_COLUMN: usize = ATLAS_WIDTHS[0];
+const CLOUD_ROW: usize = saiyajin_aura::HEIGHT;
 const AURA_ATLAS_WIDTHS: [usize; 2] = [AURA_COLUMN + saiyajin_aura::WIDTH, MAX_ATLAS_WIDTH];
 const MODE_BLEND_NS: u64 = 400_000_000;
-const SAIYAJIN_OUTFIT_NS: u64 = 2 * SECOND_NS;
-const SAIYAJIN_WIND_RAMP_NS: u64 = 700_000_000;
+const SAIYAJIN_POWER_RAMP_NS: u64 = 700_000_000;
 const SAIYAJIN_SKIRT_NS: u64 = 400_000_000;
 const BUTTERFLY_HOLD_NS: u64 = 800_000_000;
 // Reserve nine groups for consecutive sketches with overlapping flights.
 const MAX_LIVE_BUTTERFLIES: usize = 9 * BUTTERFLIES_PER_SKETCH;
-const SKETCH_OUTLINE_SLOT: usize = floor_material::WHITE_NAIL_SLOT + 1;
+const SKETCH_OUTLINE_SLOT: usize = floor_material::SWATCH_COUNT;
 const LIVE_FILL_SLOT: usize = SKETCH_OUTLINE_SLOT + 1;
 const LIVE_OUTLINE_SLOT: usize = LIVE_FILL_SLOT + MAX_LIVE_BUTTERFLIES;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
@@ -122,10 +124,9 @@ const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= IRIS_COLUMN);
 const _: () = assert!(LIGHT_ROW + body_tint::BELLY_TILE_EXTENT[1] <= EYE_ROW);
 const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WIDTHS[0]);
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
+const _: () = assert!(HAIRBAND_ROW + hair_crosses::PALETTE_ROWS <= CONTACT_ROW);
 const _: () = assert!(HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
-const _: () = assert!(FACE_TINT_ORIGIN[0] + eye_detail::FACE_WIDTH <= ATLAS_WIDTHS[0]);
-const _: () = assert!(FACE_TINT_ORIGIN[1] + eye_detail::FACE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SPARK_COLUMN + SPARK_SIZE <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_ROW + SPARK_SIZE <= HAIRBAND_ROW);
 const _: () = assert!(EYE_ROW + sky_palette::HEIGHT <= HAIRBAND_ROW);
@@ -135,7 +136,8 @@ const _: () = assert!((LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4 <= ATLAS_WI
 const _: () = assert!(AURA_COLUMN >= SPARK_COLUMN + SPARK_SIZE);
 const _: () = assert!(AURA_COLUMN >= BODY_TINT_COLUMN + body_tint::WIDTH);
 const _: () = assert!(AURA_COLUMN >= DRESS_COLUMN + light::DIFFUSE_WIDTH);
-const _: () = assert!(saiyajin_aura::HEIGHT <= CONTACT_ROW);
+const _: () = assert!(CLOUD_ROW + saiyajin_cloud::HEIGHT <= CONTACT_ROW);
+const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(AURA_ATLAS_WIDTHS[0] <= MAX_ATLAS_WIDTH);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -346,7 +348,9 @@ impl Motion {
             Self::Butterfly { variants, artwork } => variants[*artwork].sample(frame),
             Self::Still(rig) => {
                 rig.apply(0.0);
-                let head_from_bind = rig.head_from_bind().context("missing rest-pose head joint")?;
+                let head_from_bind = rig
+                    .head_from_bind()
+                    .context("missing rest-pose head joint")?;
                 let body_yaw = rig.body_yaw().context("missing rest-pose hips joint")?;
                 let pose = rig.skin();
                 Ok(PlacedPose {
@@ -432,6 +436,7 @@ struct SaiyajinReturn {
     skirt: f32,
     wind: Vec3,
     aura_started_ns: Option<u64>,
+    aura_gain: f32,
 }
 
 fn ramp(now_ns: u64, started_ns: u64, duration_ns: u64) -> f32 {
@@ -474,11 +479,13 @@ pub(super) struct Preview<'a> {
     body_tint: BodyTint,
     material_slots: Vec<Option<usize>>,
     hairband: Hairband,
+    hair_crosses: HairCrosses,
     hair_stars: HairStars,
     short_hair: ShortHair,
+    hair_cutout: Cutout,
     eye_detail: EyeDetail,
-    face_tint: FaceTint,
     iris: EyeSprite,
+    eyes: EyeMotion,
     pupil: pupil::Transition,
     body_start: usize,
     hair_enabled: bool,
@@ -521,6 +528,7 @@ impl<'a> Preview<'a> {
         glb: &[u8],
         studying_skin: bool,
         eyes: EyeStyle,
+        hair_cutout: Cutout,
     ) -> Result<Self> {
         let is_butterfly = matches!(&motion, Motion::Butterfly { .. });
         let sketch_seed = is_butterfly.then(roll_butterfly);
@@ -534,7 +542,7 @@ impl<'a> Preview<'a> {
             .then(|| Dance::new(glb, &super::MATERIALS))
             .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;
-        let saiyajin_pose = SaiyajinPose::new(glb)?;
+        let mut saiyajin_pose = SaiyajinPose::new(glb)?;
         let portrait_hips = blend_rig
             .hips_joint()
             .context("missing portrait hips joint")?;
@@ -553,8 +561,13 @@ impl<'a> Preview<'a> {
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
         let eye_detail = EyeDetail::load(glb).await?;
-        let face_tint = FaceTint::prepare(glb, mesh, eye_detail.face_rgba())?;
         let iris = EyeSprite::load(eyes).await?;
+        let eyes = EyeMotion::new(
+            glb,
+            mesh.material_vertices[0].clone(),
+            mesh.material_vertices[3].clone(),
+            trueos::rng::u64() ^ clock::monotonic_nanos(),
+        )?;
         let body_tint = BodyTint::load(
             glb,
             mesh,
@@ -566,6 +579,8 @@ impl<'a> Preview<'a> {
         let hairband = Hairband::load(glb, mesh).await?;
         let hair_stars =
             HairStars::new(blend_rig.bind_positions(2), mesh.material_vertices[2].start)?;
+        let hair_crosses =
+            HairCrosses::new(blend_rig.bind_positions(2), mesh.material_vertices[2].start)?;
         let short_hair = ShortHair::new(glb, mesh.material_vertices[2].clone())?;
         let dress = Dress::load().await?;
         let (mut source_vertices, mut compact_indices, [satin_start, nail_start]) =
@@ -577,12 +592,14 @@ impl<'a> Preview<'a> {
         // Static and baked views keep the full fans. The live draw inserts
         // each adaptive fan after the fixed body and wardrobe indices.
         compact_indices.drain(nail_triangles.start * 3..nail_triangles.end * 3);
-        let eye_base = source_vertices.len() + body_tint.vertex_count();
+        let hair_cutout_base = source_vertices.len() + body_tint.vertex_count();
+        let eye_base = hair_cutout_base + hair_cutout.len();
         let pupil_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let detail_base = pupil_base + eye_sprite::PUPIL_VERTEX_COUNT as usize;
         let hairband_base = detail_base + eye_detail.len();
         let star_base = hairband_base + hairband.len();
-        let geometry_vertices = u32::try_from(star_base + hair_stars.vertex_count())?;
+        let cross_base = star_base + hair_stars.vertex_count();
+        let geometry_vertices = u32::try_from(cross_base + hair_crosses.vertex_count())?;
         let skin_materials = studying_skin
             .then(|| skin_materials(&motion, mesh))
             .transpose()?;
@@ -594,7 +611,11 @@ impl<'a> Preview<'a> {
         let gesture = butterfly.as_ref().unwrap_or(&motion);
         let (stroke_pairs, stroke_indices) = gesture.stroke_capacity();
         let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
+        let has_greeting = matches!(motion, Motion::Reel(_));
         let initial = motion.sample(0)?;
+        if has_greeting {
+            saiyajin_pose.set_cloud_seat(&initial, &feet);
+        }
         let portrait_target = portrait_focus(&initial, portrait_hips);
         let body_triangles = mesh.material_triangles[1].clone();
         let body_indices = mesh.indices[body_triangles.start * 3..body_triangles.end * 3]
@@ -622,28 +643,37 @@ impl<'a> Preview<'a> {
             + 4 * floor::CONTACTS
             + 2 * stroke_pairs
             + SPARK_VERTICES
-            + 4 // Aura billboard.
+            + 8 // Aura and cloud billboards.
             + LIVE_VERTICES;
         let transient_indices = floor::CONTACTS * 6
             + nail_triangles.len() * 3
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
-            + 6 // Aura billboard.
+            + 12 // Aura and cloud billboards.
             + LIVE_VERTICES
             + dress.indices().len()
             + dress.heart().indices().len();
         let mut indices = Vec::with_capacity(
             (compact_indices.len()
+                + hair_cutout.indices().len()
                 + eye_sprite::INDEX_COUNT
                 + eye_sprite::PUPIL_INDEX_COUNT
                 + eye_detail.indices().len()
                 + hairband.indices().len()
                 + hair_stars.indices().len()
+                + hair_crosses.indices().len()
                 + transient_indices)
                 * size_of::<u32>(),
         );
         indices.extend(compact_indices.into_iter().flat_map(u32::to_le_bytes));
+        let hair_cutout_base = u32::try_from(hair_cutout_base)?;
+        indices.extend(
+            hair_cutout
+                .indices()
+                .iter()
+                .flat_map(|&index| (hair_cutout_base + index).to_le_bytes()),
+        );
         indices.extend(
             EyeSprite::indices(u32::try_from(eye_base)?)
                 .chain(EyeSprite::pupil_indices(u32::try_from(pupil_base)?))
@@ -671,9 +701,19 @@ impl<'a> Preview<'a> {
                 .iter()
                 .flat_map(|&index| (star_base + index).to_le_bytes()),
         );
+        let cross_base = u32::try_from(cross_base)?;
+        indices.extend(
+            hair_crosses
+                .indices()
+                .iter()
+                .flat_map(|&index| (cross_base + index).to_le_bytes()),
+        );
         let mut material_slots = vec![None; mesh.vertex_count()];
         for (slot, vertices) in mesh.material_vertices[2..].iter().enumerate() {
             material_slots[vertices.clone()].fill(Some(slot));
+        }
+        for &vertex in &mesh.mouth_teeth {
+            material_slots[vertex] = Some(floor_material::TEETH_SLOT);
         }
         let geometry_index_bytes = indices.len();
         let draw = ReelDraw::new(
@@ -737,11 +777,13 @@ impl<'a> Preview<'a> {
             body_tint,
             material_slots,
             hairband,
+            hair_crosses,
             hair_stars,
             short_hair,
+            hair_cutout,
             eye_detail,
-            face_tint,
             iris,
+            eyes,
             pupil: pupil::Transition::default(),
             body_start,
             hair_enabled: true,
@@ -824,24 +866,31 @@ impl<'a> Preview<'a> {
         true
     }
 
-    pub(super) fn stop_saiyajin(&mut self, now_ns: u64, elapsed_ns: u64) {
+    pub(super) fn stop_saiyajin(&mut self, now_ns: u64, elapsed_ns: u64, ride_finished: bool) {
         self.saiyajin_return = Some(SaiyajinReturn {
             started_ns: now_ns,
             power: self.saiyajin_power(now_ns),
             skirt: self.saiyajin_skirt(now_ns),
             wind: self.saiyajin_wind(now_ns),
             aura_started_ns: self.saiyajin_aura_started(),
+            aura_gain: self.saiyajin_aura_gain(now_ns),
         });
         self.saiyajin = None;
         self.clock.select(self.dance_clue.is_some(), elapsed_ns);
         self.blend_from_displayed(elapsed_ns);
-        report(format_args!("avatar mode=saiyajin-exit source=key-5"));
+        let source = if ride_finished { "cloud-ride" } else { "key-5" };
+        report(format_args!("avatar mode=saiyajin-exit source={source}"));
+    }
+
+    pub(super) fn saiyajin_finished(&self, now_ns: u64) -> bool {
+        self.saiyajin_ride_elapsed(now_ns)
+            .is_some_and(saiyajin_ride::finished)
     }
 
     pub(super) fn cue_saiyajin_outfit(&mut self, now_ns: u64) -> bool {
         if let Some(mode) = &mut self.saiyajin
             && mode.outfit_ns.is_none()
-            && now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_OUTFIT_NS
+            && now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_OUTFIT_CUE_NS
         {
             mode.outfit_ns = Some(now_ns);
             report(format_args!("avatar saiyajin=outfit"));
@@ -865,7 +914,7 @@ impl<'a> Preview<'a> {
     fn saiyajin_power(&self, now_ns: u64) -> f32 {
         if let Some(mode) = &self.saiyajin {
             return mode.wind.as_ref().map_or(0.0, |wind| {
-                ramp(now_ns, wind.started_ns, SAIYAJIN_WIND_RAMP_NS)
+                ramp(now_ns, wind.started_ns, SAIYAJIN_POWER_RAMP_NS)
             });
         }
         self.saiyajin_return.as_ref().map_or(0.0, |exit| {
@@ -880,9 +929,9 @@ impl<'a> Preview<'a> {
                 .as_mut()
                 .map_or(Vec3::ZERO, |wind| wind.sample(now_ns));
         }
-        self.saiyajin_return
-            .as_ref()
-            .map_or(Vec3::ZERO, |exit| exit.wind)
+        self.saiyajin_return.as_ref().map_or(Vec3::ZERO, |exit| {
+            exit.wind * (1.0 - ramp(now_ns, exit.started_ns, MODE_BLEND_NS))
+        })
     }
 
     fn saiyajin_aura_started(&self) -> Option<u64> {
@@ -892,6 +941,19 @@ impl<'a> Preview<'a> {
         self.saiyajin_return
             .as_ref()
             .and_then(|exit| exit.aura_started_ns)
+    }
+
+    fn saiyajin_ride_elapsed(&self, now_ns: u64) -> Option<u64> {
+        let wind = self.saiyajin.as_ref()?.wind.as_ref()?;
+        saiyajin_ride::elapsed(now_ns.saturating_sub(wind.started_ns))
+    }
+
+    fn saiyajin_aura_gain(&self, now_ns: u64) -> f32 {
+        if let Some(exit) = &self.saiyajin_return {
+            return exit.aura_gain;
+        }
+        self.saiyajin_ride_elapsed(now_ns)
+            .map_or(1.0, saiyajin_ride::aura_gain)
     }
 
     fn saiyajin_skirt(&self, now_ns: u64) -> f32 {
@@ -1178,6 +1240,7 @@ impl<'a> Preview<'a> {
         now_ns: u64,
         samples: u8,
         levels: Levels,
+        cursor_ndc: Option<Vec2>,
     ) -> Result<(super::RenderWork, ObserverPose, RetainedCamera), i32> {
         let info = surface.info();
         let stage_started = clock::monotonic_nanos();
@@ -1189,6 +1252,7 @@ impl<'a> Preview<'a> {
             elapsed_ns,
             now_ns,
             levels,
+            cursor_ndc,
             &mut phases,
         ) {
             Ok(staged) => staged,
@@ -1222,13 +1286,19 @@ impl<'a> Preview<'a> {
         elapsed_ns: u64,
         now_ns: u64,
         levels: Levels,
+        cursor_ndc: Option<Vec2>,
         phases: &mut super::StageWork,
     ) -> Result<([u32; 2], ObserverPose, RetainedCamera)> {
         let hair_power = self.saiyajin_power(now_ns);
-        let updraft = self.saiyajin_wind(now_ns) * hair_power;
+        let updraft = self.saiyajin_wind(now_ns);
+        let aura_gain = hair_power * self.saiyajin_aura_gain(now_ns);
         let aura_visible = self
             .saiyajin_aura_started()
-            .is_some_and(|start| self.aura.update(now_ns.saturating_sub(start), hair_power));
+            .is_some_and(|start| self.aura.update(now_ns.saturating_sub(start), aura_gain));
+        let ride_elapsed = self.saiyajin_ride_elapsed(now_ns);
+        let mut sample_camera = Some(sample_camera);
+        let mut ride_camera = None;
+        let mut ride = None;
         let skirt = self.saiyajin_skirt(now_ns);
         let saiyajin = self.saiyajin.as_ref();
         let butterfly = self.butterfly_started_ns.is_some();
@@ -1284,6 +1354,26 @@ impl<'a> Preview<'a> {
             };
             self.saiyajin_pose
                 .apply(&mut self.blend_rig, &mode.from, seconds);
+            if let Some(elapsed) = ride_elapsed {
+                // Track the parked hover, then move the rig independently
+                // of the camera while the cloud is in flight.
+                let head = self
+                    .blend_rig
+                    .head_from_bind()
+                    .context("missing Saiyajin hover head joint")?;
+                let camera = sample_camera.take().expect("sample ride camera once")(head);
+                let half_width = Mat4::from_cols_array(&camera.1.projection).x_axis.x.recip();
+                let sample = saiyajin_ride::sample(elapsed, half_width);
+                self.saiyajin_pose.apply_cloud(
+                    &mut self.blend_rig,
+                    sample.support,
+                    sample.yaw,
+                    sample.seat,
+                    sample.jump,
+                );
+                ride = Some(sample);
+                ride_camera = Some(camera);
+            }
             None
         } else {
             let pose = if let (Some((dance, _)), Some(seconds)) = (&mut self.lico, dance_seconds) {
@@ -1320,7 +1410,14 @@ impl<'a> Preview<'a> {
                 .iter()
                 .map(|&index| skin.positions[index][1])
                 .fold(f32::INFINITY, f32::min);
-            let lift = (GROUND_Y - lowest).max(0.0);
+            let floor = ride.as_ref().map_or(GROUND_Y, |sample| {
+                if sample.seat > 0.0 {
+                    GROUND_Y + (sample.support.y - GROUND_Y) * (1.0 - sample.jump)
+                } else {
+                    GROUND_Y
+                }
+            });
+            let lift = (floor - lowest).max(0.0);
             let world_offset = Vec3::Y * lift;
             let positions = if lift > 0.0 {
                 self.lifted_positions.clear();
@@ -1341,25 +1438,28 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
-        self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
-        let (camera_pose, camera) = sample_camera(pose.head_from_bind);
+        let (camera_pose, camera) = ride_camera.unwrap_or_else(|| {
+            self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
+            sample_camera.expect("sample preview camera once")(pose.head_from_bind)
+        });
+        let cloud = ride.as_ref().filter(|sample| sample.cloud_gain > 0.0);
         let back = super::camera_view_back(camera);
         let sky = &SkyLight::new(back, levels);
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
-            let loop_blend = if opening || dancing || self.transition.is_some() || saiyajin.is_some()
-            {
-                0.0
-            } else {
-                if self.previous_pose.is_some_and(|previous| frame < previous) {
-                    self.hair.reset(HairReset::Opening);
-                }
-                let blend_start = frame_count.saturating_sub(super::HZ as usize);
-                let t =
-                    (frame.saturating_sub(blend_start) as f32 / super::HZ as f32).clamp(0.0, 1.0);
-                t * t * (3.0 - 2.0 * t)
-            };
+            let loop_blend =
+                if opening || dancing || self.transition.is_some() || saiyajin.is_some() {
+                    0.0
+                } else {
+                    if self.previous_pose.is_some_and(|previous| frame < previous) {
+                        self.hair.reset(HairReset::Opening);
+                    }
+                    let blend_start = frame_count.saturating_sub(super::HZ as usize);
+                    let t = (frame.saturating_sub(blend_start) as f32 / super::HZ as f32)
+                        .clamp(0.0, 1.0);
+                    t * t * (3.0 - 2.0 * t)
+                };
             self.hair.update(
                 elapsed_ns,
                 &pose.positions[self.mesh.material_vertices[1].clone()],
@@ -1391,6 +1491,13 @@ impl<'a> Preview<'a> {
         self.live_butterflies
             .retain(|butterfly| !butterfly.has_departed(now_ns));
         let view_projection = Mat4::from_cols_array(&camera.view_projection);
+        let eyes = self.eyes.sample(
+            now_ns,
+            cursor_ndc,
+            view_projection,
+            Mat4::from_cols_array(&camera.inverse_view_projection),
+            &pose,
+        );
         let aura_center = aura_visible.then(|| {
             let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
             view_projection
@@ -1432,7 +1539,7 @@ impl<'a> Preview<'a> {
             self.hands.sample(pose.positions),
         );
         let finish_rows = self.top_finish.rows;
-        let atlas_widths = if aura_visible {
+        let atlas_widths = if aura_visible || cloud.is_some() {
             &AURA_ATLAS_WIDTHS
         } else {
             &ATLAS_WIDTHS
@@ -1467,6 +1574,16 @@ impl<'a> Preview<'a> {
         if aura_visible {
             self.aura.blit(&mut self.texture, stride, AURA_COLUMN);
         }
+        if let Some(cloud) = cloud {
+            saiyajin_cloud::blit(
+                &mut self.texture,
+                stride,
+                AURA_COLUMN,
+                CLOUD_ROW,
+                ride_elapsed.unwrap_or_default(),
+                cloud.cloud_gain,
+            );
+        }
         if self.satin_start < self.source_vertices.len() {
             let powered_ramp;
             let ramp = if hair_power > 0.0 {
@@ -1493,9 +1610,10 @@ impl<'a> Preview<'a> {
         } else {
             light::DIFFUSE_WIDTH
         };
+        let iris = self.iris.lit_rgba(pose.positions, sky);
         for (column, start_row, source_width, pixels) in [
             (0, EYE_ROW, eye_detail::WIDTH, self.eye_detail.rgba()),
-            (IRIS_COLUMN, IRIS_ROW, eye_sprite::SIZE, self.iris.rgba()),
+            (IRIS_COLUMN, IRIS_ROW, eye_sprite::SIZE, iris),
             (TOP_COLUMN, LIGHT_ROW, top_width, self.top_pixels.as_slice()),
             (SKY_COLUMN, EYE_ROW, sky_palette::WIDTH, &skin_palette.rgba),
             (0, HAIRBAND_ROW, hairband::WIDTH, self.hairband.rgba()),
@@ -1504,6 +1622,11 @@ impl<'a> Preview<'a> {
                 let start = (start_row + row) * stride + column * 4;
                 self.texture[start..start + colors.len()].copy_from_slice(colors);
             }
+        }
+        for (row, ramp) in self.hair_crosses.palette().iter().enumerate() {
+            let pixels = ramp.as_flattened();
+            let start = (HAIRBAND_ROW + row) * stride + CROSS_COLUMN * 4;
+            self.texture[start..start + pixels.len()].copy_from_slice(pixels);
         }
         let accessory_started = clock::monotonic_nanos();
         self.hairband.shade(
@@ -1552,7 +1675,8 @@ impl<'a> Preview<'a> {
             let gold = self.heart_metal_ramp.as_flattened();
             self.texture[start..start + gold.len()].copy_from_slice(gold);
         }
-        let swatches = [palette.swatch(0), palette.swatch(1)];
+        let swatches: [[f32; 2]; floor_material::SWATCH_COUNT] =
+            std::array::from_fn(|slot| palette.swatch(slot));
         let diffuse_direction = sky.key_direction();
         let lighting = Lighting::with_key(diffuse_direction, back);
         let skin = self
@@ -1672,18 +1796,18 @@ impl<'a> Preview<'a> {
         };
         let skin_started = clock::monotonic_nanos();
         let dimensions = Vec2::new(width as f32, height as f32);
-        let face_origin = Vec2::new(FACE_TINT_ORIGIN[0] as f32, FACE_TINT_ORIGIN[1] as f32);
+        let position_at = |index| {
+            self.eyes.position(
+                index,
+                self.short_hair.position_at(index, pose.positions),
+                pose.head_from_bind,
+                eyes.blink,
+            )
+        };
         for &index in &self.source_vertices[..self.satin_start] {
             let uv = shade_uv(index);
             self.skin_uvs[index] = uv;
-            let material_uv = self
-                .face_tint
-                .coordinates(index)
-                .map_or(uv, |point| ((face_origin + point) / dimensions).to_array());
-            append(
-                Vec3::from_array(self.short_hair.position_at(index, pose.positions)),
-                material_uv,
-            );
+            append(Vec3::from_array(position_at(index)), uv);
         }
         for &index in &self.source_vertices[self.satin_start..] {
             let normal = Vec3::from_array(pose.normals[index]);
@@ -1696,12 +1820,6 @@ impl<'a> Preview<'a> {
                 ],
             );
         }
-        self.face_tint.write(
-            &mut self.texture,
-            [width as usize, height as usize],
-            FACE_TINT_ORIGIN,
-            &self.skin_uvs,
-        );
         self.body_tint.write_tiles(
             &mut self.texture,
             [width as usize, height as usize],
@@ -1715,7 +1833,26 @@ impl<'a> Preview<'a> {
                 (uv / dimensions).to_array(),
             );
         }
-        for (position, [u, v]) in self.iris.vertices(pose.positions) {
+        let hair_start = self.mesh.material_vertices[2].start;
+        let hair_positions = self.hair_cutout.interpolate(|index| {
+            Vec3::from_array(
+                self.short_hair
+                    .position_at(hair_start + index, pose.positions),
+            )
+        });
+        if hair_power > 0.0 {
+            let hair_uvs = self
+                .hair_cutout
+                .interpolate(|index| Vec2::from_array(shade_uv(hair_start + index)));
+            for (position, uv) in hair_positions.zip(hair_uvs) {
+                append(position, uv.to_array());
+            }
+        } else {
+            for position in hair_positions {
+                append(position, swatches[0]);
+            }
+        }
+        for (position, [u, v]) in self.iris.vertices(pose.positions, eyes) {
             append(
                 position,
                 [
@@ -1725,10 +1862,10 @@ impl<'a> Preview<'a> {
             );
         }
         let pupil_uv = palette.pupil();
-        for position in self.iris.pupil_vertices(pose.positions, pupil_area) {
+        for position in self.iris.pupil_vertices(pose.positions, pupil_area, eyes) {
             append(position, pupil_uv);
         }
-        for (position, [u, v]) in self.eye_detail.vertices(pose.positions) {
+        for (position, [u, v]) in self.eye_detail.vertices(position_at) {
             let uv = [
                 u * eye_detail::WIDTH as f32 / width as f32,
                 (v * eye_detail::HEIGHT as f32 + EYE_ROW as f32) / height as f32,
@@ -1755,6 +1892,20 @@ impl<'a> Preview<'a> {
                 [
                     (DRESS_COLUMN as f32 + column) / width as f32,
                     (STAR_METAL_ROW as f32 + 0.5) / height as f32,
+                ],
+            );
+        }
+        for (position, _, [u, v]) in self.hair_crosses.vertices(
+            |index| Vec3::from_array(self.short_hair.position_at(index, pose.positions)),
+            diffuse_direction,
+            metal_half,
+            back,
+        )? {
+            append(
+                position,
+                [
+                    (CROSS_COLUMN as f32 + u) / width as f32,
+                    (HAIRBAND_ROW as f32 + v) / height as f32,
                 ],
             );
         }
@@ -1980,17 +2131,39 @@ impl<'a> Preview<'a> {
                 AURA_COLUMN + saiyajin_aura::WIDTH - 1,
                 saiyajin_aura::HEIGHT - 1,
             );
-            let corners = saiyajin_aura::clip_corners(center, scale);
-            for (position, uv) in corners
-                .into_iter()
-                .zip([[u0, v1], [u1, v1], [u0, v0], [u1, v0]])
-            {
-                append_clip_vertex(output, position, uv);
+            append_billboard(
+                output,
+                &mut self.indices,
+                next_vertex,
+                saiyajin_aura::clip_corners(center, scale),
+                [u0, v0],
+                [u1, v1],
+            );
+            next_vertex += 4;
+        }
+        if let Some(cloud) = cloud {
+            let (corners, mirror) = saiyajin_cloud::quad(
+                cloud.cloud,
+                cloud.travel,
+                cloud.size,
+                view_projection,
+                viewport,
+            );
+            let [mut u0, v0] = palette.texel_uv(AURA_COLUMN, CLOUD_ROW);
+            let [mut u1, v1] = palette.texel_uv(
+                AURA_COLUMN + saiyajin_cloud::WIDTH - 1,
+                CLOUD_ROW + saiyajin_cloud::HEIGHT - 1,
+            );
+            if mirror {
+                std::mem::swap(&mut u0, &mut u1);
             }
-            self.indices.extend(
-                [0, 1, 2, 2, 1, 3]
-                    .into_iter()
-                    .flat_map(|corner| (next_vertex + corner).to_le_bytes()),
+            append_billboard(
+                output,
+                &mut self.indices,
+                next_vertex,
+                corners,
+                [u0, v0],
+                [u1, v1],
             );
         }
         Ok(([width, height], camera_pose, camera))
@@ -2001,6 +2174,27 @@ fn append_clip_vertex(vertices: &mut Vec<u8>, position: Vec3, uv: [f32; 2]) {
     for value in position.to_array().into_iter().chain(uv) {
         vertices.extend_from_slice(&value.to_le_bytes());
     }
+}
+
+fn append_billboard(
+    vertices: &mut Vec<u8>,
+    indices: &mut Vec<u8>,
+    base: u32,
+    corners: [Vec3; 4],
+    [u0, v0]: [f32; 2],
+    [u1, v1]: [f32; 2],
+) {
+    for (position, uv) in corners
+        .into_iter()
+        .zip([[u0, v1], [u1, v1], [u0, v0], [u1, v0]])
+    {
+        append_clip_vertex(vertices, position, uv);
+    }
+    indices.extend(
+        [0, 1, 2, 2, 1, 3]
+            .into_iter()
+            .flat_map(|corner| (base + corner).to_le_bytes()),
+    );
 }
 
 fn paint_spark_tile(texture: &mut [u8], stride: usize, color: [u8; 4]) {

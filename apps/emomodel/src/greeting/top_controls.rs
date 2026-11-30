@@ -5,6 +5,8 @@ use crate::top::{
     BottomStyle, ClothingColor, OutfitAppearance, Surface, TopStyle, space_sock_length,
 };
 
+const SAIYAJIN_OUTFIT_DURATION_NS: u64 = 2_200_000_000;
+
 #[derive(Default)]
 pub(super) struct TopControls {
     pub(super) style: TopStyle,
@@ -55,7 +57,13 @@ impl TopControls {
             chest_emblem: true,
             ..rolled_full_outfit(trueos::rng::u64(), self.style.shoe_color)
         };
-        self.restore_outfit(current, style, now_ns);
+        self.style = style;
+        self.motion = Some(OutfitMotion::with_duration(
+            current,
+            style,
+            now_ns,
+            SAIYAJIN_OUTFIT_DURATION_NS,
+        ));
     }
 
     pub(super) fn restore_outfit(

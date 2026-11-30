@@ -29,8 +29,10 @@ mod greeting {
     mod butterfly;
     mod dance;
     mod dress;
+    mod eye_motion;
     mod fire_light;
     mod foot_contact;
+    mod hair_crosses;
     mod hair_stars;
     mod hairband;
     mod hand_contact;
@@ -41,8 +43,11 @@ mod greeting {
     mod pupil;
     mod reel;
     mod saiyajin_aura;
+    mod saiyajin_cloud;
     mod saiyajin_pose;
+    mod saiyajin_ride;
     mod saiyajin_wind;
+    mod short_hair_cutout;
     mod skirt_heart;
     pub(super) mod sky_light;
 }

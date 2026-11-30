@@ -20,7 +20,7 @@ pub(super) struct Mount {
 }
 
 impl Mount {
-    pub(super) fn new(triangle: [usize; 3], weights: Vec3) -> Self {
+    pub(super) const fn new(triangle: [usize; 3], weights: Vec3) -> Self {
         Self { triangle, weights }
     }
 
@@ -126,7 +126,10 @@ pub(super) fn decode_vector(sample: &[u8; 12]) -> Vec3 {
 }
 
 pub(super) fn ramp(base: [u8; 3]) -> [[u8; 4]; RAMP_WIDTH] {
-    let color = linear_rgb(base);
+    linear_ramp(linear_rgb(base))
+}
+
+pub(super) fn linear_ramp(color: Vec3) -> [[u8; 4]; RAMP_WIDTH] {
     std::array::from_fn(|i| {
         let energy = PEAK * i as f32 / (RAMP_WIDTH - 1) as f32;
         let [r, g, b] = encode_rgb(color * energy);

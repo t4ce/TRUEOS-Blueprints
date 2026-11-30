@@ -5,7 +5,7 @@ use glam::Vec3;
 
 use crate::{
     cutout::Cutout,
-    mesh::{HAIR_MATERIAL, is_hair_accessory_triangle},
+    mesh::{HAIR_ACCESSORY_TRIANGLES, HAIR_MATERIAL},
 };
 
 #[cfg(target_os = "trueos")]
@@ -15,83 +15,25 @@ use trueos::vmedia::{self, ImageFormat};
 
 use super::sky_light::{SkyLight, encode_rgb, linear_rgb};
 
-pub(super) const WIDTH: usize = 371;
+pub(super) const WIDTH: usize = 215;
 pub(super) const HEIGHT: usize = 268;
 const PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-hairband.png");
 const CUTOUT: &[u8] = include_bytes!("../../assets/AvatarSample_B-hairband-cutout.bin");
-
-#[derive(Clone, Copy)]
-struct Finish {
-    roughness: f32,
-    metallic: f32,
-}
-
-const PLASTIC: Finish = Finish {
-    roughness: 0.65,
-    metallic: 0.0,
-};
-const METAL: Finish = Finish {
-    roughness: 0.24,
-    metallic: 0.9,
-};
-
-impl Finish {
-    fn lighting(self, normal: Vec3, view: Vec3, sky: &SkyLight) -> (Vec3, Vec3) {
-        let key = sky.key_direction();
-        let direct = normal.dot(key).clamp(0.0, 1.0);
-        let half = (key + view).normalize_or_zero();
-        let exponent = 2.0 / self.roughness.powi(2);
-        let highlight = normal.dot(half).clamp(0.0, 1.0).powf(exponent) * direct;
-        let dielectric = 1.0 - self.metallic;
-        let tint = sky.key.color();
-        let base = Vec3::splat(0.68)
-            + tint * (0.48 * direct * dielectric + 0.84 * highlight * self.metallic);
-        (base, tint * (0.08 * highlight * dielectric))
-    }
-}
-
-struct PieceLayout {
-    // Local render vertices from the canonical hair primitive.
-    vertices: Range<usize>,
-    finish: Finish,
-    source: [usize; 2],
-    size: [usize; 2],
-    target: [usize; 2],
-}
-
-const PINS: [usize; 2] = [329, 21];
-const PIN_SIZE: [usize; 2] = [39, 121];
-// The three pin assemblies reuse texels. The spare tiles give each piece
-// its own lighting in the same atlas.
-const PIECES: [PieceLayout; 3] = [
-    PieceLayout {
-        vertices: 18..34,
-        finish: PLASTIC,
-        source: PINS,
-        size: PIN_SIZE,
-        target: PINS,
-    },
-    PieceLayout {
-        vertices: 130..142,
-        finish: PLASTIC,
-        source: PINS,
-        size: PIN_SIZE,
-        target: [271, 145],
-    },
-    PieceLayout {
-        vertices: 142..154,
-        finish: PLASTIC,
-        source: PINS,
-        size: PIN_SIZE,
-        target: [312, 145],
-    },
-];
+const BAND_TRIANGLES: Range<usize> = 34..HAIR_ACCESSORY_TRIANGLES;
 const CLASP_VERTICES: [usize; 5] = [249, 251, 258, 263, 270];
 
-struct Piece {
-    vertices: Vec<usize>,
-    finish: Finish,
-    texels: Vec<Texel>,
+fn clasp_lighting(normal: Vec3, view: Vec3, sky: &SkyLight) -> (Vec3, Vec3) {
+    let key = sky.key_direction();
+    let direct = normal.dot(key).clamp(0.0, 1.0);
+    let half = (key + view).normalize_or_zero();
+    let exponent = 2.0 / 0.24_f32.powi(2);
+    let highlight = normal.dot(half).clamp(0.0, 1.0).powf(exponent) * direct;
+    let metallic = 0.9;
+    let dielectric = 1.0 - metallic;
+    let tint = sky.key.color();
+    let base =
+        Vec3::splat(0.68) + tint * (0.48 * direct * dielectric + 0.84 * highlight * metallic);
+    (base, tint * (0.08 * highlight * dielectric))
 }
 
 struct Texel {
@@ -102,9 +44,9 @@ struct Texel {
 
 pub(super) struct Hairband {
     cutout: Cutout,
+    first_vertex: usize,
     rgba: Vec<u8>,
-    uvs: Vec<[f32; 2]>,
-    pieces: Vec<Piece>,
+    clasp_texels: Vec<Texel>,
 }
 
 impl Hairband {
@@ -115,68 +57,19 @@ impl Hairband {
         let image = vmedia::decode(ImageFormat::Png, PNG)
             .await
             .map_err(super::gpu_error)
-            .context("decode the hair accessory texture")?;
+            .context("decode the hairband texture")?;
         ensure!(
             image.info.width as usize == WIDTH
                 && image.info.height as usize == HEIGHT
                 && image.info.stride_bytes as usize == WIDTH * 4
                 && image.rgba.len() == WIDTH * HEIGHT * 4,
-            "unexpected hair accessory texture extent"
+            "unexpected hairband texture extent"
         );
         Ok(Self::from_rgba(cutout, hair.start, image.rgba))
     }
 
     fn from_rgba(cutout: Cutout, first_vertex: usize, mut rgba: Vec<u8>) -> Self {
-        let [width, height] = [WIDTH as f32, HEIGHT as f32];
-        let uvs = cutout
-            .source_uvs()
-            .map(|(vertex, uv)| {
-                PIECES
-                    .iter()
-                    .find(|piece| piece.vertices.contains(&(vertex - first_vertex)))
-                    .map_or(uv, |piece| {
-                        let [x, y] = piece.source;
-                        let [u, v] = piece.target;
-                        [
-                            uv[0] + (u as f32 - x as f32) / width,
-                            uv[1] + (v as f32 - y as f32) / height,
-                        ]
-                    })
-            })
-            .collect();
-        let mut pieces: Vec<_> = PIECES
-            .iter()
-            .map(|layout| {
-                let mut texels = Vec::new();
-                for y in 0..layout.size[1] {
-                    for x in 0..layout.size[0] {
-                        let from = 4 * ((layout.source[1] + y) * WIDTH + layout.source[0] + x);
-                        let xy = [layout.target[0] + x, layout.target[1] + y];
-                        let to = 4 * (xy[1] * WIDTH + xy[0]);
-                        let [r, g, b, a] = rgba[from..from + 4].try_into().unwrap();
-                        rgba[to..to + 4].copy_from_slice(&[r, g, b, a]);
-                        // Include the edge colors used by bilinear filtering.
-                        if [r, g, b, a] != [0; 4] {
-                            texels.push(Texel {
-                                xy,
-                                base: linear_rgb([r, g, b]),
-                                coverage: 1.0,
-                            });
-                        }
-                    }
-                }
-                Piece {
-                    vertices: layout
-                        .vertices
-                        .clone()
-                        .map(|index| first_vertex + index)
-                        .collect(),
-                    finish: layout.finish,
-                    texels,
-                }
-            })
-            .collect();
-        let mut clasp = Vec::new();
+        let mut clasp_texels = Vec::new();
         // The clasp shares the ribbon's mesh. Its isolated bright texels give
         // it a material boundary while retaining the dark fabric around it.
         for y in 191..=214 {
@@ -185,7 +78,7 @@ impl Hairband {
                 let [r, g, b, a] = rgba[i..i + 4].try_into().unwrap();
                 let coverage = ((f32::from(r.min(g).min(b)) - 65.0) / 25.0).clamp(0.0, 1.0);
                 if a >= 128 && coverage > 0.0 {
-                    clasp.push(Texel {
+                    clasp_texels.push(Texel {
                         xy: [x, y],
                         base: linear_rgb([r, g, b]),
                         coverage,
@@ -193,20 +86,15 @@ impl Hairband {
                 }
             }
         }
-        pieces.push(Piece {
-            vertices: CLASP_VERTICES.map(|index| first_vertex + index).to_vec(),
-            finish: METAL,
-            texels: clasp,
-        });
         // The cutout mesh supplies coverage for both depth-writing renderers.
         for pixel in rgba.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         Self {
             cutout,
+            first_vertex,
             rgba,
-            uvs,
-            pieces,
+            clasp_texels,
         }
     }
 
@@ -229,10 +117,7 @@ impl Hairband {
         &self,
         position_at: impl Fn(usize) -> [f32; 3],
     ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> {
-        self.cutout
-            .vertices_at(position_at)
-            .zip(&self.uvs)
-            .map(|((position, _), &uv)| (position, uv))
+        self.cutout.vertices_at(position_at)
     }
 
     pub(super) fn rgba(&self) -> &[u8] {
@@ -248,26 +133,21 @@ impl Hairband {
         view: Vec3,
         sky: &SkyLight,
     ) {
-        for piece in &self.pieces {
-            let normal = piece
-                .vertices
-                .iter()
-                .map(|&index| Vec3::from_array(normal_at(index)))
-                .sum::<Vec3>()
-                .normalize_or_zero();
-            // Each clip is a small, nearly planar piece. Evaluate the light
-            // once per piece, then apply it to the original texture colors.
-            let (base, highlight) = piece.finish.lighting(normal, view, sky);
-            for &Texel {
-                xy: [x, y],
-                base: albedo,
-                coverage,
-            } in &piece.texels
-            {
-                let i = (top + y) * stride + (left + x) * 4;
-                let lit = albedo.lerp(albedo * base + highlight, coverage);
-                rgba[i..i + 3].copy_from_slice(&encode_rgb(lit));
-            }
+        let normal = CLASP_VERTICES
+            .iter()
+            .map(|&index| Vec3::from_array(normal_at(self.first_vertex + index)))
+            .sum::<Vec3>()
+            .normalize_or_zero();
+        let (base, highlight) = clasp_lighting(normal, view, sky);
+        for &Texel {
+            xy: [x, y],
+            base: albedo,
+            coverage,
+        } in &self.clasp_texels
+        {
+            let i = (top + y) * stride + (left + x) * 4;
+            let lit = albedo.lerp(albedo * base + highlight, coverage);
+            rgba[i..i + 3].copy_from_slice(&encode_rgb(lit));
         }
     }
 }
@@ -299,11 +179,10 @@ fn cutout(glb: &[u8], vertices: Range<usize>) -> Result<Cutout> {
     let (triangles, extra) = indices.as_chunks::<3>();
     ensure!(extra.is_empty(), "invalid hair mesh triangle indices");
     let selected = triangles
-        .iter()
-        .enumerate()
-        .filter(|&(index, _)| is_hair_accessory_triangle(index))
-        .map(|(_, &triangle)| triangle);
-    Cutout::read(CUTOUT, selected, vertices.start).context("read the hair accessory cutout")
+        .get(BAND_TRIANGLES)
+        .context("missing hairband triangles")?;
+    Cutout::read(CUTOUT, selected.iter().copied(), vertices.start)
+        .context("read the hairband cutout")
 }
 
 #[cfg(test)]
@@ -312,23 +191,20 @@ mod tests {
     use crate::{HUMANOID_GLB, animation::Animation, mesh::PREVIEW_MATERIALS};
 
     #[test]
-    fn metal_highlight_is_tighter_and_tinted_by_its_base_color() {
+    fn clasp_has_a_directional_metal_highlight() {
         let view = Vec3::NEG_Z;
         let sky = SkyLight::new(view, Default::default());
         let key = sky.key_direction();
         let facing = (key + view).normalize();
         let tilted = (facing + 0.55 * facing.cross(key).normalize()).normalize();
-        let (metal_on, metal_glint) = METAL.lighting(facing, view, &sky);
-        let (metal_off, _) = METAL.lighting(tilted, view, &sky);
-        let (plastic_on, plastic_glint) = PLASTIC.lighting(facing, view, &sky);
-        let (plastic_off, _) = PLASTIC.lighting(tilted, view, &sky);
-        assert!(metal_on.x - metal_off.x > 0.4);
-        assert!((plastic_on.x - plastic_off.x).abs() < 0.09);
-        assert!(metal_glint.x < plastic_glint.x * 0.11);
+        let (base_on, highlight_on) = clasp_lighting(facing, view, &sky);
+        let (base_off, highlight_off) = clasp_lighting(tilted, view, &sky);
+        assert!(base_on.x - base_off.x > 0.4);
+        assert!(highlight_on.x > highlight_off.x);
     }
 
     #[test]
-    fn authored_accessory_cutout_follows_the_skinned_hair() {
+    fn authored_hairband_cutout_follows_the_skinned_hair() {
         let mut avatar = Animation::nod(HUMANOID_GLB, &PREVIEW_MATERIALS, None).unwrap();
         let first_hair = avatar.bind_positions(0).len() + avatar.bind_positions(1).len();
         let hair_vertices = first_hair..first_hair + avatar.bind_positions(2).len();
@@ -337,20 +213,6 @@ mod tests {
         assert_eq!([size(16) as usize, size(20) as usize], [WIDTH, HEIGHT]);
         let pixels = [170, 140, 120, 255].repeat(WIDTH * HEIGHT);
         let band = Hairband::from_rgba(cutout, first_hair, pixels);
-        for ((vertex, original), &remapped) in band.cutout.source_uvs().zip(&band.uvs) {
-            if let Some(piece) = PIECES
-                .iter()
-                .find(|piece| piece.vertices.contains(&(vertex - first_hair)))
-            {
-                for (axis, extent) in [WIDTH, HEIGHT].into_iter().enumerate() {
-                    let px = remapped[axis] * extent as f32;
-                    assert!(px > piece.target[axis] as f32);
-                    assert!(px < (piece.target[axis] + piece.size[axis]) as f32);
-                }
-            } else {
-                assert_eq!(remapped, original);
-            }
-        }
         let mut shaded = band.rgba().to_vec();
         let view = Vec3::NEG_Z;
         let sky = SkyLight::new(view, Default::default());
@@ -363,13 +225,11 @@ mod tests {
             view,
             &sky,
         );
-        for piece in &band.pieces {
-            assert!(piece.texels.iter().any(|texel| {
-                let [x, y] = texel.xy;
-                let start = (y * WIDTH + x) * 4;
-                shaded[start..start + 3] != band.rgba()[start..start + 3]
-            }));
-        }
+        assert!(band.clasp_texels.iter().any(|texel| {
+            let [x, y] = texel.xy;
+            let start = (y * WIDTH + x) * 4;
+            shaded[start..start + 3] != band.rgba()[start..start + 3]
+        }));
         let cloth = (30 * WIDTH + 50) * 4;
         assert_eq!(shaded[cloth..cloth + 4], band.rgba()[cloth..cloth + 4]);
         let before: Vec<_> = band.vertices(avatar.skin().positions).collect();
@@ -377,18 +237,20 @@ mod tests {
         let after: Vec<_> = band.vertices(avatar.skin().positions).collect();
 
         assert_eq!(before.len(), band.len());
-        assert!(band.indices().len() > crate::mesh::HAIR_ACCESSORY_TRIANGLES * 3);
-        assert!(before.iter().any(|&(_, [u, _])| u * WIDTH as f32 > 215.0));
+        assert!(band.indices().len() > BAND_TRIANGLES.len() * 3);
+        assert!(
+            before
+                .iter()
+                .zip(&after)
+                .all(|(&(_, original_uv), &(_, posed_uv))| original_uv == posed_uv)
+        );
         assert!(
             before
                 .iter()
                 .zip(after)
-                .all(|(&(_, original_uv), (_, posed_uv))| original_uv == posed_uv)
+                .any(|(&(original, _), (posed, _))| {
+                    Vec3::from_array(posed).distance(Vec3::from_array(original)) > 0.005
+                })
         );
-        assert!(band.vertices(avatar.skin().positions).zip(before).any(
-            |((posed, _), (original, _))| {
-                glam::Vec3::from_array(posed).distance(glam::Vec3::from_array(original)) > 0.005
-            }
-        ));
     }
 }

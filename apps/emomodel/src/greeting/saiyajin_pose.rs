@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
-use glam::{Quat, Vec3};
+use glam::{Mat4, Quat, Vec3};
 
+use super::{foot_contact::FootProbe, reel::PlacedPose};
 use crate::animation::{Animation, RigPose, mirrored_arm_rotations};
 
 const FINGERS: [(&str, [f32; 3]); 5] = [
@@ -10,7 +11,7 @@ const FINGERS: [(&str, [f32; 3]); 5] = [
     ("Ring", [68.0, 80.0, 38.0]),
     ("Little", [72.0, 83.0, 40.0]),
 ];
-const HOVER_HEIGHT: f32 = 0.19;
+pub(super) const HOVER_HEIGHT: f32 = 0.19;
 pub(super) const HOVER_BOB_START: f32 = 1.9;
 pub(super) const HOVER_BOB_RATE: f32 = 2.2;
 pub(super) const HOVER_BOB_AMPLITUDE: f32 = 0.010;
@@ -101,6 +102,9 @@ pub(super) struct SaiyajinPose {
     rotations: Vec<(usize, Quat)>,
     settled: RigPose,
     arm_sway: ArmSway,
+    cloud_seat: RigPose,
+    cloud_placed: RigPose,
+    cloud_hover: RigPose,
 }
 
 struct Side {
@@ -165,12 +169,104 @@ impl SaiyajinPose {
             rotations: Vec::with_capacity(3 + 2 * (3 + 3 + FINGERS.len() * 3)),
             settled: RigPose::default(),
             arm_sway: ArmSway::new(1),
+            cloud_seat: RigPose::default(),
+            cloud_placed: RigPose::default(),
+            cloud_hover: RigPose::default(),
         })
     }
 
     #[cfg(target_os = "trueos")]
     pub(super) fn restart_arm_sway(&mut self, seed: u64) {
         self.arm_sway = ArmSway::new(seed);
+    }
+
+    /// Keep the opening Greeting crouch in cloud-local coordinates.
+    pub(super) fn set_cloud_seat(&mut self, pose: &PlacedPose<'_>, feet: &FootProbe) {
+        let points = feet.sample(pose.positions).map(|foot| foot.points());
+        let mut center = points.iter().flatten().map(|point| point.0).sum::<Vec3>() / 4.0;
+        center.y = points
+            .iter()
+            .flatten()
+            .map(|point| point.0.y)
+            .fold(f32::INFINITY, f32::min);
+        let recenter = Mat4::from_quat(pose.body_yaw.conjugate())
+            * Mat4::from_translation(pose.world_offset - center);
+        self.cloud_seat.joints.clear();
+        self.cloud_seat
+            .joints
+            .extend(pose.joint_world.iter().map(|&joint| recenter * joint));
+    }
+
+    /// Mix the current hover into the ride and back through the jump.
+    pub(super) fn apply_cloud(
+        &mut self,
+        rig: &mut Animation,
+        support: Vec3,
+        yaw: f32,
+        seat: f32,
+        jump: f32,
+    ) {
+        if seat <= 0.0 || jump >= 1.0 {
+            return;
+        }
+        let jump = jump.max(0.0);
+        self.cloud_hover.save(
+            rig.joint_transforms(),
+            Vec3::Y * (1.55 * jump * (1.0 - jump).powi(2)),
+        );
+        if self.cloud_seat.joints.is_empty() {
+            self.prepare_cloud_fallback(rig);
+        }
+        let turn = Mat4::from_rotation_y(yaw);
+        self.cloud_placed.joints.clear();
+        self.cloud_placed
+            .joints
+            .extend(self.cloud_seat.joints.iter().map(|&joint| turn * joint));
+        self.cloud_placed.offset = support + self.cloud_hover.offset;
+        rig.blend_pose(
+            &self.cloud_hover,
+            &self.cloud_placed.joints,
+            self.cloud_placed.offset,
+            seat * (1.0 - ease(jump, 0.0, 1.0)),
+        );
+    }
+
+    fn prepare_cloud_fallback(&mut self, rig: &mut Animation) {
+        rig.apply(0.0);
+        let ankles = self.sides.each_ref().map(|side| side.leg[2]);
+        let rest_ankle_height = rig.joint_position(ankles[0]).y;
+        self.rotations.clear();
+        self.rotations.extend([
+            (self.spine, pitch(-22.0)),
+            (self.chest, pitch(-14.0)),
+            (self.head, pitch(28.0)),
+        ]);
+        for side in &self.sides {
+            let [thigh, shin, _] = side.leg;
+            let stance = Quat::from_rotation_z((-side.sign * 5.0).to_radians());
+            self.rotations
+                .extend([(thigh, stance * pitch(84.0)), (shin, pitch(-140.0))]);
+            let arms = mirrored_arm_rotations(
+                side.sign,
+                [[0.48, -0.82, -0.30], [-0.08, -0.86, -0.48]],
+                [0.0, 4.0],
+            );
+            self.rotations.extend(side.arm.into_iter().zip(arms));
+        }
+        rig.apply_procedural(self.hips, Vec3::ZERO, &self.rotations);
+        for ankle in ankles {
+            rig.orient_joint(ankle, Quat::IDENTITY);
+        }
+        let [left, right] = ankles.map(|ankle| rig.joint_position(ankle));
+        let center = Vec3::new(
+            (left.x + right.x) * 0.5,
+            left.y.min(right.y) - rest_ankle_height,
+            (left.z + right.z) * 0.5 - 0.06,
+        );
+        let recenter = Mat4::from_translation(-center);
+        self.cloud_seat
+            .joints
+            .extend(rig.joint_transforms().iter().map(|&joint| recenter * joint));
     }
 
     /// Take over from the captured preview pose. Zero seconds is the end of the orbit.

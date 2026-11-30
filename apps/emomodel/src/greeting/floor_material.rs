@@ -4,12 +4,15 @@ use std::ops::Range;
 pub(super) const CLEAR_RGBA: u32 = 0;
 pub(super) const SWATCH_ROWS: usize = 4;
 pub(super) const WHITE_NAIL_SLOT: usize = 3;
+pub(super) const TEETH_SLOT: usize = 4;
+pub(super) const SWATCH_COUNT: usize = TEETH_SLOT + 1;
 pub(super) const HAIR_SRGB: [u8; 3] = [0x2a, 0x20, 0x3d];
-const SWATCHES: [[u8; 3]; WHITE_NAIL_SLOT + 1] = [
+const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     HAIR_SRGB,
-    [0xd0, 0xc8, 0xbe], // Mouth
-    [0, 0, 0],          // Pupil
-    [255, 255, 255],    // Fingernail
+    [107, 52, 58],   // Mouth interior
+    [0, 0, 0],       // Pupil
+    [255, 255, 255], // Fingernail
+    [190, 177, 168], // Teeth
 ];
 pub(super) struct Palette {
     size: [usize; 2],
@@ -22,7 +25,7 @@ impl Palette {
             size: [width, height],
             pixels: vec![[0; 4]; width * height],
         };
-        for (slot, color) in SWATCHES.into_iter().enumerate() {
+        for (slot, color) in SWATCHES.into_iter().take(width / 4).enumerate() {
             for y in 0..SWATCH_ROWS {
                 for x in slot * 4..(slot + 1) * 4 {
                     image.set(x, y, color);
@@ -141,6 +144,7 @@ mod tests {
         let mut atlas = Vec::new();
         let mut previous_width = 16;
         let mut original = Palette::new(previous_width, 8);
+        assert_eq!(original.pixel(0, SWATCH_ROWS), [0; 4]);
         for row in rows.clone() {
             for column in 0..previous_width {
                 original.set_rgba(column, row, [column as u8, row as u8, 13, 255]);

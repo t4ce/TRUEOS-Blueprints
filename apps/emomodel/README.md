@@ -97,17 +97,19 @@ current outfit before growing into the next fit and palette.
 
 When **Saiyajin** mode is enabled, number-row `5` starts it in the avatar window. The observer
 sweeps around the avatar for seven seconds, rising behind her before settling
-front-on. Two seconds into the flight, the Space transition rolls an orange
-outfit with navy trim and a small lightning badge. At 4.5 seconds, the opaque
-display backdrop starts fading from its current color to sky blue. The blue
-stays after the flight until the display color is changed again. After the
-orbit and outfit change finish, an updraft lifts the hair as it turns two
-shades of yellow and the headband fixation eases to zero. The avatar rises
-into a V stance, curls both fists, then lowers her arms while hovering.
+front-on. At 4.5 seconds, as the camera sweeps around her side, the outfit
+rolls to orange with navy trim and a small lightning badge over 2.2 seconds.
+The opaque display backdrop starts fading from its current color to sky blue
+at the same cue. The blue stays after the flight until the display color is
+changed again. After the orbit and outfit change finish, an updraft lifts the
+hair as it turns two shades of yellow and the headband fixation eases to
+zero. The avatar rises into a V stance, curls both fists, then lowers her arms
+while hovering.
 In the idle hover, both arms sway between 5° and 10° farther out, easing
 through both turnarounds. Every 2–4 seconds, they pause for 0.5–1 second or
-sway at half speed for two seconds. The updraft repeats three-pulse bursts at
-3 Hz up to 62.5 m/s², each followed by a random 0.5–1 second calm. Its direction
+sway at half speed for two seconds. The opening updraft gives four pulses at
+3 Hz up to 125 m/s². Subsequent bursts give three pulses at 3 Hz up to
+62.5 m/s². Each burst is followed by a random 0.5–1 second calm. The direction
 snaps to a new random angle within 15° of vertical every half-second.
 As the avatar powers up, a yellow-white aura fades in behind her. The outline
 alternates large and small upward zigzags, with one extra tiny point on the
@@ -117,7 +119,12 @@ larger stroke in each group. Neighboring groups ease between sizes and
 overlap at their soft edges. The center forms a clear oval, and the two
 sides fade out separately near her feet.
 The aura plays at 30 fps from a single embedded 80-frame 180 × 272 R8 sprite.
-Press `5` again to return to the previous playback and outfit.
+After 7.5 seconds in the final hover, a gold cloud curls in and parks beneath
+her feet. Over 2.6 seconds she eases into the opening Greeting crouch as the
+aura fades. The wind and transformed hair carry through the ride. She turns
+as the cloud flies out of view, curves back near center, then jumps back into
+her hover. The sequence restores the previous playback and outfit after the
+landing. Press `5` again at any point to exit early.
 
 The sock roll adds a 20% margin on each side of the partial-overlap range.
 The cuffs slide together as they meet. The waistband fades as the pants
@@ -217,15 +224,19 @@ generated 64 × 64 lookup that refreshes with the camera and sky levels. Two
 1024 × 1024 RGB normal atlases from AvatarSample_B add face and body detail.
 Startup decodes them to RGBA8 and samples them at the original skin UVs in
 bind space. Playback skins the adjusted vertex normals through the existing
-diffuse pass. The hair strands and mouth geometry sample solid palette colors.
-The headband and crossed pins sample the packed accessory atlas. Their cutouts
-follow the skinned hair vertices during animation. The three star clips use
-the authored [wire curves](assets/hair-star-curves.bin) with the same metal
-shading as the skirt heart and a silver base color. The two front clips follow
-the short lock beneath them. Star3 follows the outer ribbon at its attachment.
+diffuse pass. The hair strands, teeth, and mouth interior sample solid
+palette colors.
+The headband and clasp sample the packed accessory atlas. The three crossed
+pins follow the authored [Bézier paths](assets/hair-cross-curves.bin) in gold
+and silver, with a dark edge and a narrow highlight. In the live preview, the
+large pin follows curl `hc4` and the two small pins follow `shc5`.
+The three star clips use the authored [wire curves](assets/hair-star-curves.bin)
+with the same metal shading as the skirt heart and a silver base color.
+The two front clips follow the short lock beneath them. Star3 follows the
+outer ribbon at its attachment.
 
 The animated previews use the irises from [the Lily sprite atlas](assets/lily-eyes.png)
-with AvatarSample_B's sclera and eye decorations. The crossed and uncrossed
+with AvatarSample_B's eye decorations. The crossed and uncrossed
 Lily portraits supplied the baseline eye shape and violet palette. The atlas
 contains three 512 × 512 RGBA cells, in order from left to right. Each cell is
 drawn twice, with one eye mirrored in the renderer. On an animated launch,
@@ -242,16 +253,17 @@ Each iris has a black pupil overlay fitted to the artwork. Its four stages
 cover 1×, 2×, 3×, and 4× the neutral pupil area. The pupil eases between
 animation cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico
 dance. The eyelash and decoration cutouts stay in front of both sprite layers.
+Select the live avatar window and move the pointer to direct its gaze.
+The lids blink every 5–10 seconds using AvatarSample_B's closed-eye shape.
 
 The lit avatar gets its ear color from the skin mesh. The
 [ear height map](assets/AvatarSample_B-ear-height.png) adds soft folds to the
 front ear normals. Both ears sample the same texture, using reflected UVs on
 the opposite side.
 
-The [packed face detail atlas](assets/AvatarSample_B-face-detail.png) stores the
-eyebrow and lash art beside a 128 × 144 RGB tint from the source face atlas.
-Skin, Reel, and Butterfly blend the tint into the lit face using the original
-skin UVs. The tint tile fits in the existing draw atlas.
+The [packed face detail atlas](assets/AvatarSample_B-face-detail.png) stores
+the eyebrow and lash art. Skin, Reel, and Butterfly shade the face through
+the shared skin-light lookup.
 
 The default skin preview also samples a [32 × 32 belly normal crop](assets/AvatarSample_B-belly-normal.png)
 from the authored body atlas. It adds the original navel relief to the nearby

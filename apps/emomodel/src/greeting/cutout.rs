@@ -1,4 +1,7 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    ops::{Add, Mul},
+};
 
 use anyhow::{Context, Result, ensure};
 use glam::Vec3;
@@ -89,23 +92,24 @@ impl Cutout {
         &self.indices
     }
 
-    pub(super) fn source_uvs(&self) -> impl Iterator<Item = (usize, [f32; 2])> + '_ {
-        self.vertices
-            .iter()
-            .map(|vertex| (vertex.sources[0], vertex.uv))
-    }
-
     pub(super) fn vertices_at(
         &self,
         position_at: impl Fn(usize) -> [f32; 3],
     ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> {
+        self.interpolate(move |index| Vec3::from_array(position_at(index)))
+            .zip(self.vertices.iter().map(|vertex| vertex.uv))
+            .map(|(position, uv)| (position.to_array(), uv))
+    }
+
+    pub(super) fn interpolate<T>(&self, value_at: impl Fn(usize) -> T) -> impl Iterator<Item = T>
+    where
+        T: Add<Output = T> + Mul<f32, Output = T>,
+    {
         self.vertices.iter().map(move |vertex| {
-            // Interpolate the posed triangle with the weights used to cut its UVs.
-            let [a, b, c] = vertex
-                .sources
-                .map(|index| Vec3::from_array(position_at(index)));
+            // Use the weights from the alpha cut for every posed attribute.
+            let [a, b, c] = vertex.sources.map(&value_at);
             let [u, v, w] = vertex.weights;
-            ((a * u + b * v + c * w).to_array(), vertex.uv)
+            a * u + b * v + c * w
         })
     }
 }

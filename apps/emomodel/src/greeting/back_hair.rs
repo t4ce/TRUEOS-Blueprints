@@ -36,7 +36,7 @@ pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
 const SAIYAJIN_COLORS: [[u8; 3]; 2] = [[221, 169, 34], [255, 227, 71]];
 const SAIYAJIN_HIGHLIGHT: [u8; 3] = [255, 245, 146];
-const SAIYAJIN_UPDRAFT_CAP: f32 = 62.5;
+const SAIYAJIN_REGULAR_UPDRAFT_PEAK: f32 = 62.5;
 const SAIYAJIN_HEADING_NS: u64 = SECOND_NS / 2;
 
 pub(super) struct SaiyajinWind {
@@ -63,7 +63,7 @@ impl SaiyajinWind {
             self.direction = roll_wind_direction();
             self.heading_interval = interval;
         }
-        self.direction * (SAIYAJIN_UPDRAFT_CAP * self.gusts.sample(elapsed))
+        self.direction * (SAIYAJIN_REGULAR_UPDRAFT_PEAK * self.gusts.sample(elapsed))
     }
 }
 

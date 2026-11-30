@@ -8,26 +8,39 @@ pub(crate) struct OutfitMotion {
     from: OutfitAppearance,
     target: OutfitAppearance,
     started_ns: u64,
+    duration_ns: u64,
 }
 
 impl OutfitMotion {
     pub(crate) fn new(from: OutfitAppearance, target: TopStyle, now_ns: u64) -> Self {
+        Self::with_duration(from, target, now_ns, FINISH_NS)
+    }
+
+    pub(crate) fn with_duration(
+        from: OutfitAppearance,
+        target: TopStyle,
+        now_ns: u64,
+        duration_ns: u64,
+    ) -> Self {
         Self {
             from,
             target: OutfitAppearance::from_style(target),
             started_ns: now_ns,
+            duration_ns,
         }
     }
 
     pub(crate) fn is_active(&self, now_ns: u64) -> bool {
-        now_ns.saturating_sub(self.started_ns) < FINISH_NS
+        now_ns.saturating_sub(self.started_ns) < self.duration_ns
     }
 
     pub(crate) fn sample(&self, now_ns: u64) -> OutfitAppearance {
         let elapsed = now_ns.saturating_sub(self.started_ns);
-        if elapsed >= FINISH_NS {
+        if elapsed >= self.duration_ns {
             return self.target;
         }
+        // Keep the same fit, palette, and easing at every point in the roll.
+        let elapsed = (elapsed as f64 * (FINISH_NS as f64 / self.duration_ns as f64)) as u64;
 
         let has_clothing = |style: TopStyle| style.color.is_some() || style.bottoms.is_some();
         let shrink = || {
@@ -188,6 +201,27 @@ mod tests {
                 right_leg: 0.6,
                 waist: 0.4,
             }),
+        }
+    }
+
+    #[test]
+    fn longer_roll_retimes_the_existing_fit_and_fade() {
+        let skin = OutfitAppearance::from_style(TopStyle::default());
+        let clothed = OutfitAppearance::from_style(outfit(ClothingColor::Rose));
+        let target = outfit(ClothingColor::Lavender);
+        let duration_ns = 2_200_000_000;
+        let started_ns = 20;
+        for from in [skin, clothed] {
+            let normal = OutfitMotion::new(from, target, started_ns);
+            let slower = OutfitMotion::with_duration(from, target, started_ns, duration_ns);
+            for fifths in [0, 1, 2, 3, 4, 5] {
+                assert!(
+                    normal.sample(started_ns + FINISH_NS * fifths / 5)
+                        == slower.sample(started_ns + duration_ns * fifths / 5)
+                );
+            }
+            assert!(slower.is_active(started_ns + duration_ns - 1));
+            assert!(!slower.is_active(started_ns + duration_ns));
         }
     }
 

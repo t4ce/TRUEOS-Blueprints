@@ -7,9 +7,6 @@ use crate::{cutout::Cutout, mesh::FACE_MATERIAL};
 
 pub(super) const WIDTH: usize = 435;
 pub(super) const HEIGHT: usize = 78;
-pub(super) const FACE_WIDTH: usize = 128;
-pub(super) const FACE_HEIGHT: usize = 144;
-const PACKED_HEIGHT: usize = HEIGHT + FACE_HEIGHT;
 const PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-face-detail.png");
 const CUTOUT: &[u8] = include_bytes!("../../assets/AvatarSample_B-eye-cutout.bin");
 const EYE_MATERIAL: &str = "N00_000_00_EyeHighlight_00_EYE (Instance)";
@@ -28,9 +25,9 @@ impl EyeDetail {
             .context("decode the face detail atlas")?;
         ensure!(
             image.info.width as usize == WIDTH
-                && image.info.height as usize == PACKED_HEIGHT
+                && image.info.height as usize == HEIGHT
                 && image.info.stride_bytes as usize == WIDTH * 4
-                && image.rgba.len() == WIDTH * PACKED_HEIGHT * 4,
+                && image.rgba.len() == WIDTH * HEIGHT * 4,
             "unexpected face detail atlas extent"
         );
         Ok(Self {
@@ -48,18 +45,14 @@ impl EyeDetail {
     }
 
     pub(super) fn rgba(&self) -> &[u8] {
-        &self.rgba[..WIDTH * HEIGHT * 4]
-    }
-
-    pub(super) fn face_rgba(&self) -> &[u8] {
-        &self.rgba[WIDTH * HEIGHT * 4..]
+        &self.rgba
     }
 
     pub(super) fn vertices<'a>(
         &'a self,
-        positions: &'a [[f32; 3]],
+        position_at: impl Fn(usize) -> [f32; 3] + 'a,
     ) -> impl Iterator<Item = ([f32; 3], [f32; 2])> + 'a {
-        self.cutout.vertices_at(move |index| positions[index])
+        self.cutout.vertices_at(position_at)
     }
 }
 
