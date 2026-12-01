@@ -29,9 +29,11 @@ mod greeting {
     mod butterfly;
     mod dance;
     mod dress;
+    mod eye_cast;
     mod eye_highlight_curves;
     mod eye_lash_triangles;
     mod eye_motion;
+    mod eye_sprite;
     mod eye_surface;
     mod fire_light;
     mod foot_contact;

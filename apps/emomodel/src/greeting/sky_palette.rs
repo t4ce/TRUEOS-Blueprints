@@ -24,12 +24,16 @@ const MIN_KELVIN_TINT: f32 = -0.48;
 const MIN_FIREFLY_TINT: f32 = -0.72;
 const MAX_TINT: f32 = 0.36;
 const MAX_ENERGY: f32 = 2.15;
+const FIREFLY_NEUTRAL_ROW: usize = HEIGHT * 2 / 3;
+const ALIGNED_FIREFLY_MIN_TINT: f32 =
+    -MAX_TINT * FIREFLY_NEUTRAL_ROW as f32 / (HEIGHT - 1 - FIREFLY_NEUTRAL_ROW) as f32;
 
 pub(super) struct Palette {
     pub(super) base: Vec3,
     key: Key,
     firefly: Option<[[u8; 3]; 2]>,
     firefly_axis: Vec3,
+    min_firefly_tint: f32,
     min_tint: f32,
     luma_scale: f32,
     pub(super) rgba: Vec<u8>,
@@ -37,14 +41,29 @@ pub(super) struct Palette {
 
 impl Palette {
     pub(super) fn new(key: Key) -> Self {
-        Self::with_firefly(key, None)
+        Self::with_firefly(key, linear_rgb(SKIN_SRGB), MIN_FIREFLY_TINT, None)
     }
 
-    fn with_firefly(key: Key, firefly: Option<[[u8; 3]; 2]>) -> Self {
-        let base = linear_rgb(SKIN_SRGB);
+    pub(super) fn for_firefly(rgb: [u8; 3]) -> Self {
+        // Put neutral at a texel center so the material stays neutral as
+        // Firefly fades in, even when the warm and cool axes differ.
+        Self::with_firefly(
+            Key::Neutral,
+            linear_rgb(rgb),
+            ALIGNED_FIREFLY_MIN_TINT,
+            None,
+        )
+    }
+
+    fn with_firefly(
+        key: Key,
+        base: Vec3,
+        min_firefly_tint: f32,
+        firefly: Option<[[u8; 3]; 2]>,
+    ) -> Self {
         let luma_scale = base.dot(LUMA).recip();
         let min_tint = match (key, firefly) {
-            (_, Some(_)) => MIN_FIREFLY_TINT,
+            (_, Some(_)) => min_firefly_tint,
             (Key::Neutral, None) => MIN_TINT,
             (Key::Sunrise, None) => MIN_SUNRISE_TINT,
             (Key::Kelvin(_), None) => MIN_KELVIN_TINT,
@@ -95,6 +114,7 @@ impl Palette {
             key,
             firefly,
             firefly_axis: warm_axis,
+            min_firefly_tint,
             min_tint,
             luma_scale,
             rgba,
@@ -103,7 +123,7 @@ impl Palette {
 
     pub(super) fn update(&mut self, key: Key, firefly: Option<[[u8; 3]; 2]>) {
         if self.key != key || self.firefly != firefly {
-            *self = Self::with_firefly(key, firefly);
+            *self = Self::with_firefly(key, self.base, self.min_firefly_tint, firefly);
         }
     }
 

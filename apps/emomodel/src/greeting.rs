@@ -46,6 +46,7 @@ mod butterfly;
 mod dance;
 mod dress;
 mod ear_detail;
+mod eye_cast;
 mod eye_detail;
 mod eye_highlight_curves;
 mod eye_lash_triangles;
@@ -106,11 +107,14 @@ const SKIN_NORMAL_MAPS: [&[u8]; LIT_MATERIALS] = [
     include_bytes!("../assets/AvatarSample_B-body-normal-1024.png"),
 ];
 const QUAD_VERTEX_COUNT: u32 = 4;
+const RETAINED_PUPIL_STEPS: usize = 24;
+const RETAINED_EYE_PAIRS_PER_ROW: usize = 2;
 const HAIRBAND_COLUMN: usize = eye_sprite::SIZE + 1;
 const CROSS_COLUMN: usize = HAIRBAND_COLUMN + hairband::WIDTH + 1;
 const BACK_HAIR_SKIN_COLUMN: usize = back_hair::PALETTE_WIDTH + 1;
 const STAR_METAL_COLUMN: usize = floor_material::SWATCH_COUNT * 4;
 const STAR_METAL_ROW: usize = 1;
+const _: () = assert!(RETAINED_EYE_PAIRS_PER_ROW * 2 * eye_sprite::SIZE <= 512);
 const _: () = assert!(CROSS_COLUMN + metal_wire::RAMP_WIDTH <= 512);
 const _: () = assert!(hair_crosses::PALETTE_ROWS <= hairband::HEIGHT);
 const _: () = assert!(BACK_HAIR_SKIN_COLUMN + back_hair::SATIN_WIDTH <= eye_sprite::SIZE);
@@ -593,7 +597,7 @@ impl AvatarRenderer {
         let eye_curves = eye_highlight_curves::EyeHighlightCurves::new()?;
         let lash_triangles =
             eye_lash_triangles::EyeLashTriangles::new(sequence.nod.bind_positions(0))?;
-        let iris = eye_sprite::EyeSprite::load(eyes, sequence.nod.bind_positions(0)).await?;
+        let mut iris = eye_sprite::EyeSprite::load(eyes, sequence.nod.bind_positions(0)).await?;
         let hairband = hairband::Hairband::load(glb, mesh).await?;
         let hair_stars = hair_stars::HairStars::new(
             sequence.nod.bind_positions(2),
@@ -697,10 +701,37 @@ impl AvatarRenderer {
                 }
             }
         }
+        // Bake one tile pair per used 1/24 pupil step so retained poses share an immutable atlas.
+        let mut pupil_steps = Vec::new();
+        let mut pairs_by_step = [None; RETAINED_PUPIL_STEPS + 1];
+        let pose_eye_pairs: Vec<_> = (0..pose_count)
+            .map(|pose| {
+                let area = pupil::retained_area(
+                    timeline.sample(pose),
+                    nod_duration,
+                    greeting_duration.is_some(),
+                );
+                let expansion = pupil::expansion(area).clamp(0.0, 1.0);
+                let step = (expansion * RETAINED_PUPIL_STEPS as f32).round() as usize;
+                *pairs_by_step[step].get_or_insert_with(|| {
+                    let pair = pupil_steps.len();
+                    pupil_steps.push(step);
+                    pair
+                })
+            })
+            .collect();
         let eye_row = floor_material::SWATCH_ROWS;
-        let iris_row = eye_row + eye_detail::HEIGHT;
-        let hair_row = iris_row + eye_sprite::SIZE;
-        let texture_rows = iris_row + eye_sprite::SIZE.max(hairband::HEIGHT);
+        let accessory_row = eye_row + eye_detail::HEIGHT;
+        let hair_row = accessory_row + eye_sprite::SIZE;
+        let iris_row = accessory_row + hairband::HEIGHT;
+        let texture_rows =
+            iris_row + pupil_steps.len().div_ceil(RETAINED_EYE_PAIRS_PER_ROW) * eye_sprite::SIZE;
+        let iris_tile = |pair, eye| {
+            [
+                (pair % RETAINED_EYE_PAIRS_PER_ROW * 2 + eye) * eye_sprite::SIZE,
+                iris_row + pair / RETAINED_EYE_PAIRS_PER_ROW * eye_sprite::SIZE,
+            ]
+        };
         let mut palette = contacts.bake_rows(&[512, 1024, 2048], 4096, texture_rows)?;
         for (column, color) in back_hair::LINE_COLORS.into_iter().enumerate() {
             palette.set(column, hair_row, color);
@@ -713,7 +744,7 @@ impl AvatarRenderer {
         }
         for (row, ramp) in hair_crosses.palette().iter().enumerate() {
             for (column, &[r, g, b, _]) in ramp.iter().enumerate() {
-                palette.set(CROSS_COLUMN + column, iris_row + row, [r, g, b]);
+                palette.set(CROSS_COLUMN + column, accessory_row + row, [r, g, b]);
             }
         }
         let satin_lighting = skin_study::Lighting::with_key(sky.key_direction(), back);
@@ -737,10 +768,9 @@ impl AvatarRenderer {
         }
         for (column, row, width, pixels) in [
             (0, eye_row, eye_detail::WIDTH, eye.rgba()),
-            (0, iris_row, eye_sprite::SIZE, iris.rgba()),
             (
                 HAIRBAND_COLUMN,
-                iris_row,
+                accessory_row,
                 hairband::WIDTH,
                 accessories.as_slice(),
             ),
@@ -751,6 +781,19 @@ impl AvatarRenderer {
                     row + i / width,
                     [pixel[0], pixel[1], pixel[2]],
                 );
+            }
+        }
+        for (pair, step) in pupil_steps.into_iter().enumerate() {
+            let expansion = step as f32 / RETAINED_PUPIL_STEPS as f32;
+            for (eye, pixels) in iris.retained_tiles(expansion).into_iter().enumerate() {
+                let [column, row] = iris_tile(pair, eye);
+                for (i, &pixel) in pixels.as_chunks::<4>().0.iter().enumerate() {
+                    palette.set_rgba(
+                        column + i % eye_sprite::SIZE,
+                        row + i / eye_sprite::SIZE,
+                        pixel,
+                    );
+                }
             }
         }
         let palette_extent = palette.extent().map(|size| size as usize);
@@ -764,7 +807,7 @@ impl AvatarRenderer {
         let hairband_uv = |[u, v]: [f32; 2]| {
             [
                 (HAIRBAND_COLUMN as f32 + u * hairband::WIDTH as f32) / palette_width,
-                (iris_row as f32 + v * hairband::HEIGHT as f32) / palette_height,
+                (accessory_row as f32 + v * hairband::HEIGHT as f32) / palette_height,
             ]
         };
         let eye_black = palette.eye_black();
@@ -962,9 +1005,12 @@ impl AvatarRenderer {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), hair_uv);
                 }
                 let eyes = iris.posed(head, eye_motion::EyePose::NEUTRAL);
-                let area = pupil::retained_area(motion, nod_duration, greeting_duration.is_some());
-                for (position, [u, v]) in eyes.vertices(Some(pupil::expansion(area))) {
-                    let uv = [u / palette_width, (iris_row as f32 + v) / palette_height];
+                for (position, eye, [u, v]) in eyes.vertices() {
+                    let [column, row] = iris_tile(pose_eye_pairs[pose], eye);
+                    let uv = [
+                        (column as f32 + u) / palette_width,
+                        (row as f32 + v) / palette_height,
+                    ];
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), uv);
                 }
                 for (position, uv) in eye.vertices(|index| sample.positions[index]) {
@@ -1000,7 +1046,7 @@ impl AvatarRenderer {
                         normal.to_array(),
                         [
                             (CROSS_COLUMN as f32 + u) / palette_width,
-                            (iris_row as f32 + v) / palette_height,
+                            (accessory_row as f32 + v) / palette_height,
                         ],
                     );
                 }

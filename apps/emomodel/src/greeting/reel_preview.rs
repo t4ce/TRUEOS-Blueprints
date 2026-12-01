@@ -61,14 +61,13 @@ use crate::{
 
 const LIGHT_SIZE: usize = skin_study::SIZE;
 const LIGHT_ROW: usize = floor_material::SWATCH_ROWS;
-const IRIS_ROW: usize = LIGHT_ROW;
-const IRIS_COLUMN: usize = LIGHT_SIZE + 1;
-const TOP_COLUMN: usize = IRIS_COLUMN + eye_sprite::SIZE + 1;
+const TOP_COLUMN: usize = LIGHT_SIZE + eye_sprite::SIZE + 2;
 const BODY_TINT_COLUMN: usize = TOP_COLUMN + light::DIFFUSE_WIDTH + 1;
-const EYE_ROW: usize = IRIS_ROW + eye_sprite::SIZE;
+const EYE_ROW: usize = LIGHT_ROW + eye_sprite::SIZE;
 const SKY_COLUMN: usize = eye_detail::WIDTH + 1;
 const SPARK_COLUMN: usize = SKY_COLUMN + sky_palette::WIDTH;
 const SPARK_SIZE: usize = 8;
+const DRESS_FIREFLY_COLUMN: usize = SPARK_COLUMN + SPARK_SIZE;
 const SPARK_SCREEN_SCALE: f32 = 4.0;
 const SPARK_EDGE: [Vec2; 8] = [
     Vec2::X,
@@ -90,6 +89,9 @@ const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
 const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::LIVE_PALETTE_WIDTH + 1;
 const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
+// Keep the cast tiles together in the free rows below the hair palettes.
+const EYE_CAST_ROW: usize = 303;
+const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::SIZE + 1];
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
@@ -126,14 +128,20 @@ const _: () = assert!(STAR_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(LIGHT_ROW + top::COVERAGE_ROWS <= EYE_ROW);
 const _: () = assert!(BODY_TINT_COLUMN + body_tint::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(LIGHT_ROW + body_tint::HEIGHT <= EYE_ROW);
-const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= IRIS_COLUMN);
+const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= LIGHT_SIZE + 1);
 const _: () = assert!(LIGHT_ROW + body_tint::BELLY_TILE_EXTENT[1] <= EYE_ROW);
 const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WIDTHS[0]);
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
 const _: () = assert!(HAIRBAND_ROW + hair_crosses::PALETTE_ROWS <= CONTACT_ROW);
 const _: () = assert!(HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(EYE_CAST_ROW >= HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT);
+const _: () = assert!(EYE_CAST_ROW > SHORT_HAIR_COLOR_ROW);
+const _: () = assert!(EYE_CAST_ROW >= HAIRBAND_ROW + hair_crosses::PALETTE_ROWS);
+const _: () = assert!(EYE_CAST_ROW + eye_sprite::SIZE <= CONTACT_ROW);
+const _: () = assert!(EYE_CAST_COLUMNS[1] + eye_sprite::SIZE <= ATLAS_WIDTHS[0]);
 const _: () = assert!(SPARK_COLUMN + SPARK_SIZE <= ATLAS_WIDTHS[0]);
+const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_ROW + SPARK_SIZE <= HAIRBAND_ROW);
 const _: () = assert!(EYE_ROW + sky_palette::HEIGHT <= HAIRBAND_ROW);
 const _: () = assert!(hairband::WIDTH <= ATLAS_WIDTHS[0]);
@@ -517,6 +525,7 @@ pub(super) struct Preview<'a> {
     sky_palette: sky_palette::Palette,
     dress: Dress,
     dress_ramp: Vec<u8>,
+    dress_firefly_palette: sky_palette::Palette,
     heart_metal_ramp: [[u8; 4]; metal_wire::RAMP_WIDTH],
     star_metal_ramp: [[u8; 4]; metal_wire::RAMP_WIDTH],
     dress_visible: bool,
@@ -835,6 +844,7 @@ impl<'a> Preview<'a> {
             sky_palette: sky_palette::Palette::new(Key::Neutral),
             dress,
             dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
+            dress_firefly_palette: sky_palette::Palette::for_firefly(dress::PINK),
             heart_metal_ramp: metal_wire::ramp(skirt_heart::GOLD),
             star_metal_ramp: metal_wire::ramp(hair_stars::SILVER),
             dress_visible: false,
@@ -1688,12 +1698,23 @@ impl<'a> Preview<'a> {
         } else {
             light::DIFFUSE_WIDTH
         };
-        let iris = self
-            .iris
-            .lit_rgba(pose.head_from_bind, sky, pupil::expansion(pupil_area));
+        let [left_eye, right_eye] =
+            self.iris
+                .live_tiles(pose.head_from_bind, eyes, sky, pupil::expansion(pupil_area));
         for (column, start_row, source_width, pixels) in [
             (0, EYE_ROW, eye_detail::WIDTH, self.eye_detail.rgba()),
-            (IRIS_COLUMN, IRIS_ROW, eye_sprite::SIZE, iris),
+            (
+                EYE_CAST_COLUMNS[0],
+                EYE_CAST_ROW,
+                eye_sprite::SIZE,
+                left_eye,
+            ),
+            (
+                EYE_CAST_COLUMNS[1],
+                EYE_CAST_ROW,
+                eye_sprite::SIZE,
+                right_eye,
+            ),
             (TOP_COLUMN, LIGHT_ROW, top_width, self.top_pixels.as_slice()),
             (SKY_COLUMN, EYE_ROW, sky_palette::WIDTH, &skin_palette.rgba),
             (0, HAIRBAND_ROW, hairband::WIDTH, self.hairband.rgba()),
@@ -1748,9 +1769,27 @@ impl<'a> Preview<'a> {
         let silver = self.star_metal_ramp.as_flattened();
         let start = STAR_METAL_ROW * stride + DRESS_COLUMN * 4;
         self.texture[start..start + silver.len()].copy_from_slice(silver);
-        if self.dress_visible && skirt > 0.0 {
-            let start = DRESS_COLUMN * 4;
-            self.texture[start..start + self.dress_ramp.len()].copy_from_slice(&self.dress_ramp);
+        let dress_visible = self.dress_visible && skirt > 0.0;
+        let dress_firefly = fire.zip(emitter.as_ref()).filter(|_| dress_visible);
+        if dress_visible {
+            if let Some((fire, _)) = dress_firefly {
+                self.dress_firefly_palette
+                    .update(Key::Neutral, Some(fire.colors));
+                let row_bytes = sky_palette::WIDTH * 4;
+                for (row, colors) in self
+                    .dress_firefly_palette
+                    .rgba
+                    .chunks_exact(row_bytes)
+                    .enumerate()
+                {
+                    let start = (EYE_ROW + row) * stride + DRESS_FIREFLY_COLUMN * 4;
+                    self.texture[start..start + row_bytes].copy_from_slice(colors);
+                }
+            } else {
+                let start = DRESS_COLUMN * 4;
+                self.texture[start..start + self.dress_ramp.len()]
+                    .copy_from_slice(&self.dress_ramp);
+            }
             let start = HEART_METAL_ROW * stride + DRESS_COLUMN * 4;
             let gold = self.heart_metal_ramp.as_flattened();
             self.texture[start..start + gold.len()].copy_from_slice(gold);
@@ -1952,12 +1991,12 @@ impl<'a> Preview<'a> {
             }
         }
         let posed_eyes = self.iris.posed(pose.head_from_bind, eyes);
-        for (position, [u, v]) in posed_eyes.vertices(None) {
+        for (position, eye, [u, v]) in posed_eyes.vertices() {
             append(
                 position,
                 [
-                    (u + IRIS_COLUMN as f32) / width as f32,
-                    (v + IRIS_ROW as f32) / height as f32,
+                    (u + EYE_CAST_COLUMNS[eye] as f32) / width as f32,
+                    (v + EYE_CAST_ROW as f32) / height as f32,
                 ],
             );
         }
@@ -2114,7 +2153,7 @@ impl<'a> Preview<'a> {
         let mut append = |position: Vec3, uv: [f32; 2]| {
             append_clip_vertex(output, view_projection.transform_point3(position), uv);
         };
-        if self.dress_visible && skirt > 0.0 {
+        if dress_visible {
             self.indices.extend(
                 self.dress
                     .indices()
@@ -2127,15 +2166,30 @@ impl<'a> Preview<'a> {
             for (&position, &normal) in dress_pose.positions.iter().zip(dress_pose.normals) {
                 let position = place(Vec3::from_array(position));
                 let normal = Vec3::from_array(normal);
-                let projection = lighting.dielectric_projection(normal, DRESS_ROUGHNESS);
-                let column = light::diffuse_column(projection, DRESS_PROJECTION_PEAK);
-                append(
-                    position,
-                    [
-                        (DRESS_COLUMN as f32 + column) / width as f32,
-                        0.5 / height as f32,
-                    ],
-                );
+                let projection = || lighting.dielectric_projection(normal, DRESS_ROUGHNESS);
+                let uv = if let Some((fire, emitter)) = dress_firefly {
+                    let palette = &self.dress_firefly_palette;
+                    let base = palette.base;
+                    let ambient = base * light::AMBIENT;
+                    let direct = emitter
+                        .at(position)
+                        .dielectric(normal, base, DRESS_ROUGHNESS);
+                    let lit = ambient + direct * fire.gain;
+                    let color = if fire.mix < 1.0 {
+                        let energy = light::AMBIENT
+                            + (1.0 - light::AMBIENT)
+                                * projection().clamp(0.0, DRESS_PROJECTION_PEAK);
+                        (base * energy).lerp(lit, fire.mix)
+                    } else {
+                        lit
+                    };
+                    let [u, v] = palette.coordinates(color);
+                    [DRESS_FIREFLY_COLUMN as f32 + u, EYE_ROW as f32 + v]
+                } else {
+                    let column = light::diffuse_column(projection(), DRESS_PROJECTION_PEAK);
+                    [DRESS_COLUMN as f32 + column, 0.5]
+                };
+                append(position, [uv[0] / width as f32, uv[1] / height as f32]);
             }
             next_vertex += dress_pose.positions.len() as u32;
             for (position, normal) in heart.vertices(dress_pose.positions)? {

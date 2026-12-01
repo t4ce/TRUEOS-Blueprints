@@ -266,8 +266,11 @@ Three ellipse seeds shape each style's pupil at neutral, halfway, and full
 expansion. The pupil pulls the original dark gradient outward and compresses the
 surrounding iris while the outer eye stays fixed. It eases between the animation
 cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico Dance.
-Both eyes sample one tile from the Lily atlas. The eyelash and decoration cutouts
-stay in front of the eyes.
+Both eyes use the same Lily artwork. A soft upper-lid cast shades the white and
+the iris together, with opposite tilts on the two eye surfaces. The cast stays
+fixed as the iris moves underneath it. The live preview caches the shaded
+tiles in its existing material atlas and uses one texture lookup per eye fragment.
+The eyelash and decoration cutouts stay in front of the eyes.
 
 Open the [pupil warp editor](studies/eyes/pupil-warp.html) to position the ellipse
 center, edit the three seeds, and scrub or play the expansion. Download the

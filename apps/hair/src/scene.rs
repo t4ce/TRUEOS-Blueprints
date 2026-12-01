@@ -8,7 +8,11 @@ use crate::{
     hair_roots::{back_hair_roots, checked_triangles},
     hair_rope::{FRAME_SECONDS, GuidePose, HairMotion, MAX_SEGMENTS, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
-    raster::{Alpha, Camera, Finish, HairColors, HairWidths, Material, Surface, Texture, Vertex},
+    outline::OutlineMode,
+    raster::{
+        Alpha, Camera, ContourEdges, Finish, HairColors, HairWidths, Material, Surface, Texture,
+        Vertex,
+    },
     solver::{HAIR_REACH_RADIUS, Solver},
     water::WaterPass,
 };
@@ -24,6 +28,7 @@ struct Part {
     triangles: Vec<[u32; 3]>,
     material: Material,
     back_hair: bool,
+    outline_edges: Option<ContourEdges>,
     head: Option<HeadPart>,
     #[cfg(target_os = "linux")]
     curls: Option<CurlMesh>,
@@ -76,7 +81,7 @@ pub(crate) struct Scene {
     water: Option<WaterPass>,
     camera_scale: Option<f32>,
     camera_center: Option<Vec3>,
-    base_key: Option<([f32; 6], bool, bool)>,
+    base_key: Option<([f32; 6], bool, bool, OutlineMode)>,
     base_pixels: Vec<u8>,
     base_depth: Vec<f32>,
     depth: Vec<f32>,
@@ -315,6 +320,12 @@ impl Scene {
         if let Some(center) = self.camera_center {
             camera.center = center;
         }
+        let animated_avatar = controls.head_motion.is_some() || controls.curl_demo;
+        let base_outline = if layers.avatar && !animated_avatar {
+            controls.outline
+        } else {
+            OutlineMode::None
+        };
         let key = (
             [
                 controls.yaw,
@@ -326,6 +337,7 @@ impl Scene {
             ],
             layers.avatar,
             reference_hair,
+            base_outline,
         );
         if self.base_key != Some(key) {
             let mut base = Surface::new(
@@ -352,6 +364,7 @@ impl Scene {
                     );
                 }
             }
+            draw_outline(&mut base, camera, &self.parts, base_outline, false);
             self.base_key = Some(key);
         }
         pixels.copy_from_slice(&self.base_pixels);
@@ -408,6 +421,15 @@ impl Scene {
                         texture,
                     );
                 }
+            }
+            if animated_avatar {
+                draw_outline(
+                    &mut target,
+                    camera,
+                    &self.parts,
+                    controls.outline,
+                    controls.head_motion.is_some(),
+                );
             }
         }
         if layers.reach {
@@ -569,6 +591,38 @@ impl Scene {
             target.ellipsoid(camera, head, Vec3::ONE);
         }
         drawn
+    }
+}
+
+fn draw_outline(
+    surface: &mut Surface<'_>,
+    camera: Camera,
+    parts: &[Part],
+    mode: OutlineMode,
+    pose_head: bool,
+) {
+    match mode {
+        OutlineMode::None => (),
+        OutlineMode::InvertedHull => {
+            for part in parts.iter().filter(|part| part.outline_edges.is_some()) {
+                surface.outline_hull(camera, &part.vertices, &part.triangles);
+                if let Some(head) = part.head.as_ref().filter(|_| pose_head) {
+                    surface.outline_hull(camera, &head.vertices, &head.triangles);
+                }
+            }
+        }
+        OutlineMode::SelectiveContour => {
+            for part in parts {
+                if let Some(edges) = &part.outline_edges {
+                    let vertices = match &part.head {
+                        Some(head) if pose_head => &head.vertices,
+                        _ => &part.vertices,
+                    };
+                    surface.outline_contour(camera, vertices, edges);
+                }
+            }
+        }
+        OutlineMode::SoftSilhouette => surface.outline_silhouette(),
     }
 }
 
@@ -734,6 +788,11 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> 
         // The fixture packs the jacket in its own UV island, left of the skirt and shoes.
         triangles.retain(|triangle| triangle.iter().any(|&i| vertices[i as usize].uv.x >= 0.65));
     }
+    let outline_edges = matches!(
+        source.name(),
+        Some("N00_000_00_Face_00_SKIN (Instance)" | "N00_000_00_Body_00_SKIN (Instance)")
+    )
+    .then(|| ContourEdges::new(&vertices, &triangles));
     let pbr = source.pbr_metallic_roughness();
     let material = Material {
         texture: pbr
@@ -756,6 +815,7 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> 
         triangles,
         material,
         back_hair: source.name() == Some("Back Hair"),
+        outline_edges,
         head: None,
         #[cfg(target_os = "linux")]
         curls: None,
@@ -1098,6 +1158,38 @@ mod tests {
         controls.zoom = 1.0;
         scene.draw(controls, &mut pixels);
         assert_eq!(pixels, close_up);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn outline_cycle_redraws_the_cached_avatar_and_restores_the_original_frame() {
+        let mut controls = Controls {
+            yaw: core::f32::consts::PI,
+            ..Controls::default()
+        };
+        controls.layers.hair = false;
+        controls.layers.body_obstacles = false;
+        let mut scene = Scene::new(240, 180, controls).unwrap();
+        let mut pixels = vec![0; 240 * 180 * 4];
+        scene.draw(controls, &mut pixels);
+        let mut frames = vec![pixels.clone()];
+
+        for expected in [
+            OutlineMode::InvertedHull,
+            OutlineMode::SelectiveContour,
+            OutlineMode::SoftSilhouette,
+        ] {
+            controls.outline = controls.outline.next();
+            assert!(controls.outline == expected);
+            scene.draw(controls, &mut pixels);
+            assert!(!frames.contains(&pixels), "{}", expected.label());
+            frames.push(pixels.clone());
+        }
+
+        controls.outline = controls.outline.next();
+        assert!(controls.outline == OutlineMode::None);
+        scene.draw(controls, &mut pixels);
+        assert_eq!(pixels, frames[0]);
     }
 
     #[cfg(target_os = "linux")]

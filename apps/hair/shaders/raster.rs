@@ -5,6 +5,13 @@ pub(crate) use crate::geometry::{HairVertex as Vertex, Texture};
 use crate::hair_rope::MAX_ROOT_LINE_WIDTH;
 use crate::obstacle::Ellipsoid;
 
+#[path = "outline_geometry.rs"]
+mod outline_geometry;
+#[path = "outline_silhouette.rs"]
+mod outline_silhouette;
+
+pub(crate) use outline_geometry::ContourEdges;
+
 const BACKGROUND: [u8; 4] = [229, 235, 239, 255];
 const NO_JOIN_PIXELS: [usize; MAX_ROOT_LINE_WIDTH as usize] =
     [usize::MAX; MAX_ROOT_LINE_WIDTH as usize];

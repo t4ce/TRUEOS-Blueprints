@@ -59,7 +59,7 @@
 <body>
 <header>
   <h1>Eye cast light</h1>
-  <p>Align a soft upper-lid shadow. Move the gaze to see the iris slide under it.</p>
+  <p>Align the shadow on the eye to your left. The eye to your right mirrors its angle.</p>
 </header>
 <main>
   <figure class="preview">
@@ -77,17 +77,17 @@
   <form class="controls" aria-label="Eye cast light controls">
     <fieldset>
       <legend>Gradient</legend>
-      <label class="slider"><span>Angle</span><output for="angle"></output>
-        <input id="angle" type="range" min="-180" max="180" step="1" value="-8">
+      <label class="slider"><span>Left eye angle</span><output for="angle"></output>
+        <input id="angle" type="range" min="-180" max="180" step="1" value="-1">
       </label>
       <label class="slider"><span>Position</span><output for="offset"></output>
-        <input id="offset" type="range" min="-1.25" max="1.25" step=".01" value="-.28">
+        <input id="offset" type="range" min="-1.25" max="1.25" step=".01" value="-.21">
       </label>
       <label class="slider"><span>Feather</span><output for="feather"></output>
-        <input id="feather" type="range" min=".05" max="2" step=".01" value=".77">
+        <input id="feather" type="range" min=".05" max="2" step=".01" value=".55">
       </label>
       <label class="slider"><span>Shadow strength</span><output for="strength"></output>
-        <input id="strength" type="range" min="0" max="100" step="1" value="49">
+        <input id="strength" type="range" min="0" max="100" step="1" value="76">
       </label>
       <label class="row"><span>Shadow tint</span>
         <input id="tint" type="color" value="#6c527c">
@@ -170,11 +170,6 @@
     }
   }
 
-  function direction(angle) {
-    const radians = angle * Math.PI / 180;
-    return [Math.sin(radians), Math.cos(radians)];
-  }
-
   function guides(state) {
     if (overlay.width !== preview.width || overlay.height !== preview.height) {
       overlay.width = preview.width;
@@ -187,16 +182,16 @@
     ctx.setTransform(overlay.width / width, 0, 0, overlay.height / height, 0, 0);
     ctx.clearRect(0, 0, width, height);
     if (!showGuides.checked) return;
-    const [dx, dy] = direction(state.angle);
-    const point = (eye, offset, side) => {
-      const [x, y] = renderer.screenPoint(eye, dx * offset + dy * side, dy * offset - dx * side, state);
-      return [x * width, y * height];
-    };
     for (const eye of [0, 1]) {
+      const [dx, dy] = renderer.gradientDirection(eye, state.angle);
+      const point = (offset, side) => {
+        const [x, y] = renderer.screenPoint(eye, dx * offset + dy * side, dy * offset - dx * side, state);
+        return [x * width, y * height];
+      };
       for (const edge of [-1, 0, 1]) {
         const offset = state.offset + edge * state.feather * .5;
-        const start = point(eye, offset, -1.32);
-        const end = point(eye, offset, 1.32);
+        const start = point(offset, -1.32);
+        const end = point(offset, 1.32);
         ctx.beginPath();
         ctx.moveTo(...start);
         ctx.lineTo(...end);
@@ -212,7 +207,7 @@
       ctx.globalAlpha = 1;
       ctx.setLineDash([]);
       ctx.beginPath();
-      ctx.arc(...point(eye, state.offset, 0), 5, 0, 2 * Math.PI);
+      ctx.arc(...point(state.offset, 0), 5, 0, 2 * Math.PI);
       ctx.fillStyle = "#fff2ff";
       ctx.fill();
       ctx.strokeStyle = "#201528";
@@ -242,8 +237,8 @@
   function handleAt(event, state) {
     if (!renderer || !showGuides.checked) return -1;
     const [x, y] = pointer(event);
-    const [dx, dy] = direction(state.angle);
     return [0, 1].findIndex(eye => {
+      const [dx, dy] = renderer.gradientDirection(eye, state.angle);
       const [px, py] = renderer.screenPoint(eye, dx * state.offset, dy * state.offset, state);
       return Math.hypot((px - x) * overlay.clientWidth, (py - y) * overlay.clientHeight) <= 16;
     });
@@ -255,7 +250,7 @@
     const [bx, by] = renderer.screenPoint(eye, 0, 1, state).map((value, axis) => value - origin[axis]);
     const [ox, oy] = origin;
     const [x, y] = [point[0] - ox, point[1] - oy];
-    const [dx, dy] = direction(state.angle);
+    const [dx, dy] = renderer.gradientDirection(eye, state.angle);
     return (dx * (x * by - y * bx) + dy * (y * ax - x * ay)) / (ax * by - ay * bx);
   }
 

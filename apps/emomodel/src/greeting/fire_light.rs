@@ -1,6 +1,6 @@
 use glam::{Vec2, Vec3};
 
-use super::sky_light::linear_rgb;
+use super::sky_light::{dielectric_highlight, linear_rgb};
 
 const MASK_SIZE: usize = 64;
 const MASK_INDEX: usize = MASK_SIZE - 1;
@@ -89,6 +89,12 @@ impl FireSample {
         let h2 = h * h;
         let h4 = h2 * h2;
         self.light * diffuse * (skin_linear + 0.10 * h4 * h4)
+    }
+
+    pub(super) fn dielectric(&self, normal: Vec3, base: Vec3, roughness: f32) -> Vec3 {
+        let facing = normal.dot(self.incoming);
+        let highlight = dielectric_highlight(normal.dot(self.half_vector), roughness, facing);
+        self.light * base * (facing.clamp(0.0, 1.0) + 0.50 * highlight)
     }
 }
 
@@ -209,5 +215,21 @@ mod tests {
                 .direct(Vec3::X, Vec3::ONE)
                 .is_finite()
         );
+    }
+
+    #[test]
+    fn dress_reflects_the_emitter_color_and_respects_roughness() {
+        let surface = Vec3::new(0.0, 0.8, 0.0);
+        let base = linear_rgb(crate::greeting::dress::PINK);
+        let sample = |ember, flare| {
+            FireLight::new(surface + Vec3::Z, Vec3::Z, 0.3, ember, flare).at(surface)
+        };
+        let blue = sample([32, 96, 250], [70, 150, 255]);
+        let warm = sample([245, 130, 40], [255, 234, 195]);
+        let blue_lit = blue.dielectric(Vec3::Z, base, 0.55);
+        let warm_lit = warm.dielectric(Vec3::Z, base, 0.55);
+        assert!(blue_lit.z > blue_lit.x && warm_lit.x > warm_lit.z);
+        assert_eq!(blue.dielectric(Vec3::NEG_Z, base, 0.55), Vec3::ZERO);
+        assert!(blue.dielectric(Vec3::Z, base, 0.28).z > blue_lit.z);
     }
 }

@@ -1,20 +1,27 @@
-use anyhow::{Context, Result, ensure};
+#[cfg(target_os = "trueos")]
+use anyhow::Context;
+use anyhow::{Result, ensure};
 use glam::{Mat2, Mat4, Vec2, Vec3};
+#[cfg(target_os = "trueos")]
 use trueos::vmedia::{self, ImageFormat};
 
+pub(super) use super::eye_cast::SIZE;
+#[cfg(target_os = "trueos")]
+use super::gpu_error;
 use super::{
+    eye_cast::CastTile,
     eye_motion::{ANCHORS, EyePose},
     eye_surface::{self, EyeSurface},
-    gpu_error,
     pupil_warp::PupilProfile,
     sky_light::{Key, SkyLight, encode_rgb, linear_rgb},
 };
-use crate::{EyeStyle, light::AMBIENT};
+#[cfg(target_os = "trueos")]
+use crate::EyeStyle;
+use crate::light::AMBIENT;
 
 const PNG: &[u8] = include_bytes!("../../assets/lily-eyes.png");
 const SOURCE_SIZE: usize = 512;
 const STYLES: usize = 3;
-pub(super) const SIZE: usize = 128;
 const IRIS_SIZE: usize = 96;
 const WHITE_MARGIN: usize = (SIZE - IRIS_SIZE) / 2;
 const RIM_ALPHA: u8 = 160;
@@ -29,9 +36,14 @@ pub(super) struct EyeSprite {
     warped_rgba: Vec<u8>,
     baked_light: Option<(Key, u8)>,
     baked_expansion: Option<f32>,
+    baked_gaze: [Option<Vec2>; 2],
     surfaces: [EyeSurface; 2],
     mappings: [EyeMapping; 2],
-    iris_center: Vec2,
+    surface_pixels: [Vec<[f32; 2]>; 2],
+    cast: [CastTile; 2],
+    cast_rgba: [Vec<[u8; 4]>; 2],
+    linear_source: Vec<Vec3>,
+    linear_levels: [f32; 256],
     pupil: PupilProfile,
 }
 
@@ -65,6 +77,7 @@ impl EyeMapping {
 }
 
 impl EyeSprite {
+    #[cfg(target_os = "trueos")]
     pub(super) async fn load(style: EyeStyle, face: impl Iterator<Item = Vec3>) -> Result<Self> {
         let image = vmedia::decode(ImageFormat::Png, PNG)
             .await
@@ -90,8 +103,6 @@ impl EyeSprite {
         let mut rgba = [255, 255, 255, 255].repeat(SIZE * SIZE);
         let mut low = Vec2::splat(SIZE as f32);
         let mut high = Vec2::ZERO;
-        let mut artwork_low = low;
-        let mut artwork_high = high;
         for y in 0..IRIS_SIZE {
             let first_row = y * SOURCE_SIZE / IRIS_SIZE;
             let last_row = (y + 1) * SOURCE_SIZE / IRIS_SIZE;
@@ -122,10 +133,6 @@ impl EyeSprite {
                 let opaque = samples * 255;
                 let white = (opaque - alpha) * 255;
                 let rgb = color.map(|sum| ((sum + white + opaque / 2) / opaque) as u8);
-                if rgb != [255; 3] {
-                    artwork_low = artwork_low.min(point);
-                    artwork_high = artwork_high.max(point);
-                }
                 let pixel = (y * SIZE + x) * 4;
                 rgba[pixel..pixel + 3].copy_from_slice(&rgb);
             }
@@ -145,21 +152,28 @@ impl EyeSprite {
             EyeMapping::new(ANCHORS[1].map(|index| face[index]), -1.0, half_extent.y)?,
         ];
         let surfaces = EyeSurface::load()?;
-        // Leave one texel for bilinear filtering between the art and the clamp.
-        let padding = artwork_low.min(Vec2::splat(SIZE as f32) - artwork_high) - Vec2::splat(1.5);
-        for (surface, mapping) in surfaces.iter().zip(&mappings) {
-            // A triangle touching a clamped tile edge must sample only white
-            // along that axis, even when the iris moves to the far corner.
-            ensure!(
-                surface.triangles().iter().all(|triangle| {
-                    let [a, b, c] = triangle.map(|index| {
-                        mapping.to_pixels * surface.positions()[usize::from(index)].truncate()
-                    });
-                    (a.max(b).max(c) - a.min(b).min(c)).cmplt(padding).all()
-                }),
-                "eye surface exceeds the iris tile padding per triangle"
-            );
-        }
+        let cast = std::array::from_fn(|eye| {
+            let mapping = &mappings[eye];
+            CastTile::new(
+                eye,
+                surfaces[eye].positions(),
+                mapping.origin,
+                mapping.to_pixels,
+                iris_center,
+            )
+        });
+        let surface_pixels = std::array::from_fn(|eye| {
+            let mapping = &mappings[eye];
+            surfaces[eye]
+                .positions()
+                .iter()
+                .map(|&point| {
+                    let pixel =
+                        iris_center + mapping.to_pixels * (point.truncate() - mapping.origin);
+                    cast[eye].tile_pixel(pixel)
+                })
+                .collect()
+        });
         let pupil = PupilProfile::load(
             cell,
             IRIS_SIZE as f32 / SOURCE_SIZE as f32,
@@ -171,18 +185,25 @@ impl EyeSprite {
             warped_rgba: Vec::new(),
             baked_light: None,
             baked_expansion: None,
+            baked_gaze: [None; 2],
             surfaces,
             mappings,
-            iris_center,
+            surface_pixels,
+            cast,
+            cast_rgba: std::array::from_fn(|_| vec![[0; 4]; SIZE * SIZE]),
+            linear_source: Vec::with_capacity(SIZE * SIZE),
+            linear_levels: std::array::from_fn(|level| linear_rgb([level as u8; 3]).x),
             pupil,
         })
     }
 
-    pub(super) fn rgba(&self) -> &[u8] {
-        &self.rgba
-    }
-
-    pub(super) fn lit_rgba(&mut self, head: Mat4, sky: &SkyLight, expansion: f32) -> &[u8] {
+    pub(super) fn live_tiles(
+        &mut self,
+        head: Mat4,
+        eyes: EyePose,
+        sky: &SkyLight,
+        expansion: f32,
+    ) -> [&[u8]; 2] {
         // Light the tile from the head so gaze changes don't pulse the whites.
         let normal = head
             .transform_vector3(self.mappings[0].front + self.mappings[1].front)
@@ -192,8 +213,7 @@ impl EyeSprite {
         if self.baked_light != Some(light) {
             let energy = AMBIENT + (1.0 - AMBIENT) * f32::from(direct) / KEY_STEPS;
             let tint = sky.key_light(Vec3::ONE, Vec3::splat(energy), AMBIENT);
-            let colors: [[u8; 3]; 256] =
-                std::array::from_fn(|level| encode_rgb(tint * linear_rgb([level as u8; 3]).x));
+            let colors = self.linear_levels.map(|linear| encode_rgb(tint * linear));
             self.lit_rgba.resize(self.rgba.len(), 0);
             for (&[r, g, b, a], out) in self
                 .rgba
@@ -212,17 +232,53 @@ impl EyeSprite {
             self.baked_light = Some(light);
             self.baked_expansion = None;
         }
-        let warp = self.pupil.warp(expansion);
-        if warp.is_identity() {
-            return &self.lit_rgba;
-        }
-        // The live draw shares this one tile between both eyes. Updating the
-        // texels keeps narrow pupils smooth as gaze moves across the eye mesh.
         if self.baked_expansion != Some(expansion) {
-            warp.rasterize(&self.lit_rgba, &mut self.warped_rgba, SIZE);
+            self.prepare_cast_source(expansion, true);
             self.baked_expansion = Some(expansion);
+            self.baked_gaze = [None; 2];
         }
-        &self.warped_rgba
+        let to_bind = head.inverse();
+        for (eye, offset) in eyes.offsets.into_iter().enumerate() {
+            let pixels =
+                self.mappings[eye].to_pixels * to_bind.transform_vector3(offset).truncate();
+            // Sub-texel quantization keeps tiny gaze changes from rewriting the atlas.
+            let gaze = (pixels * 16.0).round() / 16.0;
+            if self.baked_gaze[eye] != Some(gaze) {
+                self.cast[eye].compose(&self.linear_source, gaze, &mut self.cast_rgba[eye]);
+                self.baked_gaze[eye] = Some(gaze);
+            }
+        }
+        self.cast_rgba
+            .each_ref()
+            .map(|pixels| pixels.as_flattened())
+    }
+
+    pub(super) fn retained_tiles(&mut self, expansion: f32) -> [&[u8]; 2] {
+        self.prepare_cast_source(expansion, false);
+        self.baked_expansion = None;
+        for (cast, output) in self.cast.iter().zip(&mut self.cast_rgba) {
+            cast.compose(&self.linear_source, Vec2::ZERO, output);
+        }
+        self.cast_rgba
+            .each_ref()
+            .map(|pixels| pixels.as_flattened())
+    }
+
+    fn prepare_cast_source(&mut self, expansion: f32, lit: bool) {
+        let source = if lit { &self.lit_rgba } else { &self.rgba };
+        let warp = self.pupil.warp(expansion);
+        let source = if warp.is_identity() {
+            source
+        } else {
+            warp.rasterize(source, &mut self.warped_rgba, SIZE);
+            &self.warped_rgba
+        };
+        self.linear_source.clear();
+        self.linear_source
+            .extend(source.as_chunks::<4>().0.iter().map(|&[r, g, b, _]| {
+                let value = |byte: u8| self.linear_levels[usize::from(byte)];
+                Vec3::new(value(r), value(g), value(b))
+            }));
     }
 
     pub(super) fn indices(&self, base: u32) -> impl Iterator<Item = [u32; 3]> + '_ {
@@ -239,10 +295,6 @@ impl EyeSprite {
     }
 
     pub(super) fn posed(&self, head: Mat4, pose: EyePose) -> PosedEyes<'_> {
-        let to_bind = head.inverse();
-        let gaze = pose
-            .offsets
-            .map(|offset| to_bind.transform_vector3(offset).truncate());
         let head = if pose.blink >= 0.98 {
             head * Mat4::from_scale(Vec3::ZERO)
         } else {
@@ -251,41 +303,69 @@ impl EyeSprite {
             let recess = BLINK_RECESS * 4.0 * pose.blink * (1.0 - pose.blink);
             head * Mat4::from_translation(Vec3::Z * recess)
         };
-        PosedEyes {
-            sprite: self,
-            head,
-            gaze,
-        }
+        PosedEyes { sprite: self, head }
     }
 }
 
 pub(super) struct PosedEyes<'a> {
     sprite: &'a EyeSprite,
     head: Mat4,
-    gaze: [Vec2; 2],
 }
 
 impl PosedEyes<'_> {
-    pub(super) fn vertices(
-        &self,
-        retained_expansion: Option<f32>,
-    ) -> impl Iterator<Item = (Vec3, [f32; 2])> + '_ {
-        // Retained poses share an immutable tile and bake the warp into UVs.
-        let warp = retained_expansion.map(|expansion| self.sprite.pupil.warp(expansion));
+    pub(super) fn vertices(&self) -> impl Iterator<Item = (Vec3, usize, [f32; 2])> + '_ {
         self.sprite
             .surfaces
             .iter()
             .enumerate()
             .flat_map(move |(eye, surface)| {
-                let mapping = &self.sprite.mappings[eye];
-                let origin = mapping.origin + self.gaze[eye];
-                surface.positions().iter().map(move |&point| {
-                    let pixel =
-                        self.sprite.iris_center + mapping.to_pixels * (point.truncate() - origin);
-                    let pixel = warp.map_or(pixel, |warp| warp.sample(pixel));
-                    let uv = pixel.clamp(Vec2::splat(0.5), Vec2::splat(SIZE as f32 - 0.5));
-                    (self.head.transform_point3(point), uv.to_array())
-                })
+                surface
+                    .positions()
+                    .iter()
+                    .zip(&self.sprite.surface_pixels[eye])
+                    .map(move |(&point, &pixel)| (self.head.transform_point3(point), eye, pixel))
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Cursor;
+
+    use super::*;
+    use crate::{HUMANOID_GLB, animation::Animation, mesh::PREVIEW_MATERIALS};
+
+    #[test]
+    fn both_live_tiles_use_the_pose_without_sliding_the_surface_coordinates() {
+        let rig = Animation::procedural(HUMANOID_GLB, &PREVIEW_MATERIALS).unwrap();
+        let face: Vec<_> = rig.bind_positions(0).collect();
+        let mut reader = png::Decoder::new(Cursor::new(PNG)).read_info().unwrap();
+        let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
+        let image = reader.next_frame(&mut rgba).unwrap();
+        assert_eq!(image.color_type, png::ColorType::Rgba);
+        let mut sprite = EyeSprite::prepare(&rgba, 0, image.line_size, &face).unwrap();
+        let sky = SkyLight::new(Vec3::NEG_Z, Default::default());
+        let head = Mat4::IDENTITY;
+        let neutral = EyePose::NEUTRAL;
+        let gaze = EyePose {
+            offsets: [Vec3::new(0.005, -0.003, 0.0), Vec3::ZERO],
+            ..neutral
+        };
+        let before = sprite
+            .live_tiles(head, neutral, &sky, 0.0)
+            .map(<[u8]>::to_vec);
+        let moved = sprite.live_tiles(head, gaze, &sky, 0.0);
+        assert_ne!(before[0], moved[0]);
+        assert_eq!(before[1], moved[1]);
+        assert_eq!(&before[0][..4], &moved[0][..4]);
+        assert!(
+            sprite
+                .posed(head, neutral)
+                .vertices()
+                .eq(sprite.posed(head, gaze).vertices())
+        );
+        let expanded = sprite.live_tiles(head, neutral, &sky, 1.0);
+        assert_ne!(before[0], expanded[0]);
+        assert_ne!(before[1], expanded[1]);
     }
 }

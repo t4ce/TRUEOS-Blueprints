@@ -335,6 +335,12 @@ async function createEyeCastRenderer(canvas, assets) {
     return [(1 + clipX) / 2, (1 - clipY) / 2];
   }
 
+  function gradientDirection(eye, angle) {
+    // EyeR is on the viewer's left. Mirror the tilt across the face for EyeL.
+    const radians = (eye === 0 ? angle : -angle) * Math.PI / 180;
+    return [Math.sin(radians), Math.cos(radians)];
+  }
+
   function linearTint(hex) {
     const rgb = Number.parseInt(hex.slice(1), 16);
     return [16, 8, 0].map(shift => {
@@ -365,7 +371,6 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.uniform1i(uniforms.Layer, 0);
     renderMesh(face);
 
-    const angle = state.angle * Math.PI / 180;
     const style = Number(state.style);
     const { center, halfHeight } = iris.styles[style];
     gl.activeTexture(gl.TEXTURE0);
@@ -375,13 +380,13 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.uniform2fv(uniforms.IrisCenter, center);
     gl.uniform1f(uniforms.IrisRadius, halfHeight);
     gl.uniform1f(uniforms.IrisCell, style);
-    gl.uniform2f(uniforms.Direction, Math.sin(angle), Math.cos(angle));
     gl.uniform1f(uniforms.Offset, state.offset);
     gl.uniform1f(uniforms.Feather, Math.max(.001, state.feather));
     gl.uniform1f(uniforms.Strength, state.enabled ? state.strength : 0);
     gl.uniform3fv(uniforms.Tint, linearTint(state.tint));
-    for (const eye of eyes) {
+    for (const [index, eye] of eyes.entries()) {
       gl.uniform2f(uniforms.EyeCenter, eye.center[0], eye.center[1]);
+      gl.uniform2fv(uniforms.Direction, gradientDirection(index, state.angle));
       gl.uniform2fv(uniforms.Gaze, eye.toIris(-state.gazeX * .0058, -state.gazeY * .0045));
       renderMesh(eye);
     }
@@ -399,5 +404,5 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.disable(gl.BLEND);
   }
 
-  return { draw, screenPoint };
+  return { draw, screenPoint, gradientDirection };
 }

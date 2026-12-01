@@ -3,7 +3,7 @@ pub(super) const SKIN_SRGB: [u8; 3] = [218, 171, 147];
 #[cfg(target_os = "trueos")]
 use glam::Vec3;
 
-#[cfg(target_os = "trueos")]
+#[cfg(any(test, target_os = "trueos"))]
 pub(super) const AMBIENT: f32 = 0.14;
 
 #[cfg(target_os = "trueos")]
