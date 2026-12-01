@@ -19,6 +19,7 @@ use super::{
     eye_motion::EyeMotion,
     eye_rim_tint::{self, EyeRimTint},
     eye_sprite::{self, EyeSprite},
+    face_expressions::FaceExpressions,
     face_lighting::{self, FaceLighting},
     fire_light::FireLight,
     floor, floor_material,
@@ -556,6 +557,7 @@ pub(super) struct Preview<'a> {
     iris: EyeSprite,
     eyes: EyeMotion,
     mouth: MouthMotion,
+    expressions: FaceExpressions,
     pupil: pupil::Transition,
     body_start: usize,
     hair_enabled: bool,
@@ -659,6 +661,12 @@ impl<'a> Preview<'a> {
         let mouth = MouthMotion::new(
             mesh.material_vertices[0].clone(),
             mesh.material_vertices[3].clone(),
+        )?;
+        let expressions = FaceExpressions::new(
+            mesh.material_vertices[0].clone(),
+            mesh.material_vertices[3].clone(),
+            blend_rig.bind_positions(0),
+            trueos::rng::u64(),
         )?;
         let body_tint = BodyTint::load(
             glb,
@@ -925,6 +933,7 @@ impl<'a> Preview<'a> {
             iris,
             eyes,
             mouth,
+            expressions,
             pupil: pupil::Transition::default(),
             body_start,
             hair_enabled: true,
@@ -1178,6 +1187,10 @@ impl<'a> Preview<'a> {
     pub(super) fn toggle_mouth(&mut self, now_ns: u64) {
         let open = self.mouth.toggle(now_ns);
         report(format_args!("avatar mouth open={open}"));
+    }
+
+    pub(super) fn request_expression(&mut self) {
+        self.expressions.request();
     }
 
     pub(super) fn set_top(
@@ -1756,6 +1769,7 @@ impl<'a> Preview<'a> {
             Mat4::from_cols_array(&camera.inverse_view_projection),
             &pose,
         );
+        let expression = self.expressions.sample(now_ns);
         let aura_center = aura_visible.then(|| {
             let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
             view_projection
@@ -2049,8 +2063,14 @@ impl<'a> Preview<'a> {
                 pose.head_from_bind,
                 eyes.blink,
             );
-            self.mouth
-                .position(index, position, pose.head_from_bind, mouth_opening)
+            self.expressions.position(
+                index,
+                position,
+                pose.head_from_bind,
+                expression,
+                eyes.blink,
+                (mouth_opening, self.mouth.delta(index, mouth_opening)),
+            )
         };
         let hair_start = self.mesh.material_vertices[2].start;
         let hair_position = |index| {
@@ -2296,7 +2316,13 @@ impl<'a> Preview<'a> {
                 append(Vec3::from_array(position), uv);
             }
         }
-        let posed_eyes = self.iris.posed(pose.head_from_bind, eyes);
+        let posed_eyes = self.iris.posed(
+            pose.head_from_bind,
+            super::eye_motion::EyePose {
+                blink: expression.eye_surface_closure(eyes.blink),
+                ..eyes
+            },
+        );
         for (position, eye, [u, v]) in posed_eyes.vertices() {
             append(
                 position,
@@ -2360,7 +2386,10 @@ impl<'a> Preview<'a> {
             swatches[0]
         };
         let pink_eye_uv = swatches[floor_material::PINK_EYE_SLOT];
-        for (position, stroke) in self.eye_curves.vertices(pose.head_from_bind, eyes.blink) {
+        for (position, stroke) in
+            self.eye_curves
+                .vertices(pose.head_from_bind, eyes.blink, expression)
+        {
             let (position, uv) = match stroke {
                 Stroke::Hair => (position, curve_uv),
                 // Collapse the outlined brow strips while keeping their fixed vertex slots.

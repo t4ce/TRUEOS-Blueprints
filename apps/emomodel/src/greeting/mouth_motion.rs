@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use anyhow::{Result, ensure};
-use glam::{Mat4, Vec3};
+use glam::Vec3;
 
 const DELTAS: &[u8] = include_bytes!("../../assets/AvatarSample_B-mouth.bin");
 const TRANSITION_NS: u64 = 220_000_000;
@@ -69,26 +69,16 @@ impl MouthMotion {
         self.from + (target - self.from) * eased
     }
 
-    pub(super) fn position(
-        &self,
-        index: usize,
-        position: [f32; 3],
-        head_from_bind: Mat4,
-        amount: f32,
-    ) -> [f32; 3] {
+    pub(super) fn delta(&self, index: usize, amount: f32) -> Vec3 {
         let at = if self.oral.contains(&index) {
             index - self.oral.start
         } else {
             index
         };
         let Some(&[closed, open]) = self.deltas.get(at) else {
-            return position;
+            return Vec3::ZERO;
         };
-        let delta = closed.lerp(open, amount);
-        if delta == Vec3::ZERO {
-            return position;
-        }
-        (Vec3::from_array(position) + head_from_bind.transform_vector3(delta)).to_array()
+        closed.lerp(open, amount)
     }
 }
 
@@ -115,7 +105,7 @@ mod tests {
     }
 
     #[test]
-    fn moves_the_oral_mesh_with_the_head_and_leaves_old_eye_whites_still() {
+    fn moves_the_oral_mesh_and_leaves_old_eye_whites_still() {
         let motion = motion();
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let primitive = asset
@@ -143,11 +133,10 @@ mod tests {
             .unwrap();
         let [closed, open] = motion.deltas[index];
         assert!(open.y - closed.y < -0.005);
-        let head = Mat4::from_translation(Vec3::splat(2.0)) * Mat4::from_rotation_z(1.0);
-        let position = Vec3::new(0.3, 1.2, 0.1);
-        let actual = motion.position(motion.oral.start + index, position.to_array(), head, 1.0);
         assert!(
-            Vec3::from_array(actual).abs_diff_eq(position + head.transform_vector3(open), 1e-6)
+            motion
+                .delta(motion.oral.start + index, 1.0)
+                .abs_diff_eq(open, 1e-6)
         );
     }
 }

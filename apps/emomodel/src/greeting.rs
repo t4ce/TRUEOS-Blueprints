@@ -7,7 +7,7 @@ use std::ops::Range;
 use std::path::Path;
 use trueos::{
     clock, input, logl,
-    ui4_scene::{Damage, Error, Frame},
+    ui4_scene::{Damage, Error, Frame, POINTER_BUTTON_PRIMARY},
     vgpu::{
         self, Buffer, Capabilities, Device, Queue, QueueClass, RetainedCamera, RetainedDrawRange,
         RetainedFrameSubmit, RetainedMesh, RetainedMeshDescriptor, RetainedTexturedFrameV1,
@@ -29,6 +29,7 @@ use crate::{
     preview::{UI4_IMPORT_BUSY, gpu_error, ui_error, window_placement, write_geometry},
 };
 use eye_highlight_curves::Stroke;
+use face_expressions::ExpressionPose;
 use floor_material::CLEAR_RGBA;
 use foot_contact::FootProbe;
 use hand_contact::HandProbe;
@@ -56,6 +57,7 @@ mod eye_rim;
 mod eye_rim_tint;
 mod eye_sprite;
 mod eye_surface;
+mod face_expressions;
 mod face_lighting;
 mod fire_light;
 mod floor;
@@ -316,6 +318,9 @@ pub(super) async fn show(
         };
         let mut observer = Autobs::new((width, height), framing, mesh.pixels_per_unit, preset);
         let mut frame = Frame::open_streaming(x, y, width, height).map_err(ui_error)?;
+        if matches!(playback, Playback::Reel(_)) {
+            frame.set_primary_activation(true).map_err(ui_error)?;
+        }
         let title = match appearance {
             Appearance::SkinStudy => "EmoModel · Skin",
             Appearance::Butterfly => "EmoModel · Butterfly",
@@ -1047,7 +1052,9 @@ impl AvatarRenderer {
                     );
                 }
                 let curve_normal = head.transform_vector3(Vec3::NEG_Z).normalize();
-                for (position, stroke) in eye_curves.vertices(head, eye_pose.blink) {
+                for (position, stroke) in
+                    eye_curves.vertices(head, eye_pose.blink, ExpressionPose::NEUTRAL)
+                {
                     let uv = match stroke {
                         Stroke::Hair => hair_uv,
                         Stroke::Outline => small_brow_uv,
@@ -1634,6 +1641,11 @@ async fn play(
                 match frame.take_pointer_event() {
                     Ok(Some(event)) => {
                         pointer_sample = Some((event.local_x, event.local_y));
+                        if event.buttons_pressed & POINTER_BUTTON_PRIMARY != 0
+                            && let Playback::Reel(preview) = &mut *playback
+                        {
+                            preview.request_expression();
+                        }
                     }
                     Ok(None) | Err(Error::Busy) => break,
                     Err(Error::NotFound) => return Ok(()),

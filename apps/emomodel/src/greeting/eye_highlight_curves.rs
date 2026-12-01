@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec3};
 
+use super::face_expressions::{EMOTION_COUNT, ExpressionPose};
+
 const STROKES: [Stroke; 4] = [Stroke::Hair, Stroke::Outline, Stroke::Pink, Stroke::Black];
 const CURVE_COUNT: usize = STROKES.len() * 2;
 const LID_CURVE_START: usize = 4;
@@ -10,6 +12,8 @@ const PATH_BYTES: usize = SAMPLES * POINT_BYTES;
 const POSITION_BYTES: usize = CURVE_COUNT * PATH_BYTES;
 const CURVES: &[u8; POSITION_BYTES + (CURVE_COUNT - LID_CURVE_START) * PATH_BYTES] =
     include_bytes!("../../assets/eye-highlight-curves.bin");
+const EXPRESSION_CURVES: &[u8; EMOTION_COUNT * POSITION_BYTES] =
+    include_bytes!("../../assets/AvatarSample_B-expression-curves.bin");
 const WIDTH: f32 = 0.0013;
 const END_WIDTH: f32 = 0.00055;
 const END_TAPER: f32 = 0.005;
@@ -37,6 +41,7 @@ impl Stroke {
 pub(super) struct EyeHighlightCurves {
     strips: [[[Vec3; 2]; SAMPLES]; CURVE_COUNT],
     blink_deltas: [[Vec3; SAMPLES]; CURVE_COUNT],
+    expression_deltas: [[[Vec3; SAMPLES]; CURVE_COUNT]; EMOTION_COUNT],
 }
 
 impl EyeHighlightCurves {
@@ -82,9 +87,22 @@ impl EyeHighlightCurves {
                 *pair = [points[index] - offset, points[index] + offset];
             }
         }
+        let paths = EXPRESSION_CURVES.as_chunks::<PATH_BYTES>().0;
+        let expression_deltas = std::array::from_fn(|shape| {
+            std::array::from_fn(|curve| read_path(&paths[shape * CURVE_COUNT + curve]))
+        });
+        ensure!(
+            expression_deltas
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|delta| { delta.is_finite() && delta.length_squared() < 0.035 * 0.035 }),
+            "invalid eye expression curve offset"
+        );
         Ok(Self {
             strips,
             blink_deltas,
+            expression_deltas,
         })
     }
 
@@ -92,19 +110,29 @@ impl EyeHighlightCurves {
         &self,
         head_from_bind: Mat4,
         blink: f32,
+        expression: ExpressionPose,
     ) -> impl Iterator<Item = (Vec3, Stroke)> + '_ {
+        let (shape, weight) = expression.curves();
         self.strips
             .iter()
             .zip(&self.blink_deltas)
+            .zip(&self.expression_deltas[shape])
             .enumerate()
-            .flat_map(move |(curve, (strip, deltas))| {
+            .flat_map(move |(curve, ((strip, deltas), expression_deltas))| {
                 let stroke = STROKES[curve / 2];
-                strip.iter().zip(deltas).flat_map(move |(pair, &delta)| {
-                    let offset = delta * blink;
-                    pair.iter().map(move |&point| {
-                        (head_from_bind.transform_point3(point + offset), stroke)
-                    })
-                })
+                let strength = if curve < LID_CURVE_START {
+                    weight
+                } else {
+                    weight * (1.0 - blink)
+                };
+                strip.iter().zip(deltas).zip(expression_deltas).flat_map(
+                    move |((pair, &delta), &expression_delta)| {
+                        let offset = delta * blink + expression_delta * strength;
+                        pair.iter().map(move |&point| {
+                            (head_from_bind.transform_point3(point + offset), stroke)
+                        })
+                    },
+                )
             })
     }
 
@@ -134,7 +162,9 @@ mod tests {
     #[test]
     fn eye_curves_build_tapered_head_mounted_strips() {
         let curves = EyeHighlightCurves::new().unwrap();
-        let vertices: Vec<_> = curves.vertices(Mat4::IDENTITY, 0.0).collect();
+        let vertices: Vec<_> = curves
+            .vertices(Mat4::IDENTITY, 0.0, ExpressionPose::NEUTRAL)
+            .collect();
         assert_eq!(vertices.len(), VERTEX_COUNT as usize);
         for (curve, points) in vertices.chunks_exact(SAMPLES * 2).enumerate() {
             let side = if curve % 2 == 0 { -1.0 } else { 1.0 };
@@ -160,10 +190,16 @@ mod tests {
             assert!((b - a).cross(c - a).dot(Vec3::NEG_Z) > 0.0);
         }
         let head = Mat4::from_translation(Vec3::new(0.1, 0.2, -0.3)) * Mat4::from_rotation_y(0.5);
-        for ((posed, _), &(bind, _)) in curves.vertices(head, 0.0).zip(&vertices) {
+        for ((posed, _), &(bind, _)) in curves
+            .vertices(head, 0.0, ExpressionPose::NEUTRAL)
+            .zip(&vertices)
+        {
             assert!(posed.abs_diff_eq(head.transform_point3(bind), 1e-6));
         }
-        for ((closed, stroke), (open, _)) in curves.vertices(Mat4::IDENTITY, 1.0).zip(vertices) {
+        for ((closed, stroke), (open, _)) in curves
+            .vertices(Mat4::IDENTITY, 1.0, ExpressionPose::NEUTRAL)
+            .zip(vertices)
+        {
             match stroke {
                 Stroke::Hair | Stroke::Outline => assert_eq!(closed, open),
                 Stroke::Pink | Stroke::Black => assert!(closed.y < open.y),

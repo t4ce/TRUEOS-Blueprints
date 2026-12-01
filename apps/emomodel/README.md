@@ -321,11 +321,20 @@ Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
 Select the live avatar window and move the pointer to direct its gaze.
 The lids blink every 5–10 seconds using AvatarSample_B's closed-eye shape.
+Click the live avatar to play a facial reaction. Happy, Angry, Sad, Relaxed,
+and Surprised each ease in and out two or three times. The next automatic
+reaction starts after a random 5–10 second pause. Pointer gaze follows the
+cursor throughout. Brow and lid curves follow the expression, and a blink
+blends the lids toward the closed shape.
 Press `J` in the live avatar window to open or close the mouth over 220 ms.
 The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
-`Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Blink and gaze continue independently.
+`Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Holding the mouth open takes priority
+over the mouth part of the reaction.
 To regenerate the mouth offsets, run `python3 tools/build_mouth_motion.py`
 with the original baked AvatarSample_B VRM used to derive the embedded mesh.
+`tools/build_face_expressions.py` transfers the five emotions from the same
+baked VRM. `tools/build_expression_curves.py` uses Blender and the original
+VRM 1.0 to adapt them to the replacement brows and lid strokes.
 To regenerate the mouth part assignments, run this from `apps/emomodel`.
 
 ```sh
