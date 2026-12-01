@@ -65,8 +65,10 @@
       </div>
       <p class="rate">Playback is 12× slower than native.</p>
       <div class="readout"><label for="brow-follow">Upper brow follow</label><output id="brow-amount" for="brow-follow"></output></div>
-      <input id="brow-follow" type="range" min="0" max="100" step="1" value="100" aria-describedby="brow-help">
-      <p class="rate" id="brow-help">0% matches native. 100% follows the nearest skin motion.</p>
+      <input id="brow-follow" type="range" min="0" max="100" step="1" value="75" aria-describedby="brow-help">
+      <p class="rate" id="brow-help">0% fixed · 75% TRUEOS · 100% full skin motion</p>
+      <div class="readout"><label for="small-brow-follow">Small brow follow</label><output id="small-brow-amount" for="small-brow-follow"></output></div>
+      <input id="small-brow-follow" type="range" min="0" max="100" step="1" value="35" aria-describedby="brow-help">
     </fieldset>
     <fieldset>
       <legend>View</legend>
@@ -76,7 +78,7 @@
         <label><input id="face" type="checkbox" checked> Face skin</label>
         <label><input id="eyes" type="checkbox" checked> Eye surfaces</label>
         <label><input id="brows" type="checkbox" checked> Brows</label>
-        <label><input id="outline" type="checkbox" checked> Outline</label>
+        <label><input id="outline" type="checkbox" checked> Small brows</label>
         <label><input id="pink" type="checkbox" checked> Pink lid stroke</label>
         <label><input id="black" type="checkbox" checked> Black lid stroke</label>
         <label><input id="lashes" type="checkbox" checked> Lashes</label>
@@ -95,7 +97,8 @@
     curves: "../../assets/eye-highlight-curves.bin",
     lashes: "../../assets/eye-lash-triangles.bin",
     blink: "../../assets/AvatarSample_B-blink.bin",
-    browBlink: "brow-blink-offsets.bin",
+    browBlink: "../../assets/eye-brow-blink.bin",
+    eyeSurfaceColor: [0, 255, 0],
     eyeRimTint: true,
   };
   const rim = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
@@ -154,9 +157,11 @@
     const yaw = get("yaw").valueAsNumber;
     get("angle").value = `${yaw}°`;
     const browFollow = get("brow-follow").valueAsNumber;
+    const smallBrowFollow = get("small-brow-follow").valueAsNumber;
     get("brow-amount").value = `${browFollow}%`;
+    get("small-brow-amount").value = `${smallBrowFollow}%`;
     renderer?.draw({
-      blink: closure(time), browFollow: browFollow / 100, yaw, rim,
+      blink: closure(time), browFollow: browFollow / 100, smallBrowFollow: smallBrowFollow / 100, yaw, rim,
       layers: Object.fromEntries(layerIds.map(id => [id, get(id).checked])),
       style: 0, gazeX: 0, gazeY: 0, angle: -1,
       offset: -.21, feather: .55, strength: .76, enabled: true, tint: "#6c527c",
@@ -185,6 +190,7 @@
   get("next").addEventListener("click", () => seek(Math.round(time) + 1));
   get("yaw").addEventListener("input", redraw);
   get("brow-follow").addEventListener("input", redraw);
+  get("small-brow-follow").addEventListener("input", redraw);
   layerIds.forEach(id => get(id).addEventListener("change", redraw));
 
   redraw();

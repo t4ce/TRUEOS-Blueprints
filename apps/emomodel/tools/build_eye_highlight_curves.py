@@ -73,11 +73,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     output = parser.add_mutually_exclusive_group()
     output.add_argument("--output", type=Path, default=OUTPUT)
-    output.add_argument("--brow-preview-output", type=Path, help="Export blink offsets for EyeLCurve and EyeRCurve")
+    output.add_argument(
+        "--brow-blink-output", "--brow-preview-output", type=Path,
+        help="Export blink offsets for the upper and small brow curves",
+    )
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
-    if args.brow_preview_output is not None:
-        brows = [list(curve_samples(name)) for name in CURVES[:2]]
-        args.brow_preview_output.write_bytes(
+    if args.brow_blink_output is not None:
+        brows = [list(curve_samples(name)) for name in CURVES]
+        args.brow_blink_output.write_bytes(
             b"".join(struct.pack("<3f", *delta) for delta in lid_deltas(brows))
         )
         return

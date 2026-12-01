@@ -29,11 +29,13 @@
   .slider { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; align-items: baseline; }
   .slider input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
   .slider output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .choice { display: grid; gap: 3px; align-content: start; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 15px; }
   .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .check input { accent-color: var(--accent); margin: 0; }
-  button, textarea { font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d; }
+  button, select, textarea { font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d; }
   button { min-height: 34px; padding: 4px 10px; cursor: pointer; }
+  select { min-height: 34px; padding: 4px 8px; }
   button:hover { background: #433351; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   textarea { display: block; width: 100%; margin-top: 8px; min-height: 7em; padding: 7px; }
@@ -49,7 +51,7 @@
 <body>
 <header>
   <h1>Eye rim tint</h1>
-  <p>Shape the skin whitening around the eye openings in Blender’s Z-up axes.</p>
+  <p>Shape the white fade around the eye openings and try a color accent along its outer edge.</p>
 </header>
 <main>
   <div class="comparison">
@@ -86,6 +88,13 @@
       <div class="slider"><label for="yaw">Head turn</label><output for="yaw"></output>
         <input id="yaw" type="range" min="-35" max="35" step="1" value="0">
       </div>
+      <div class="choice"><label for="accent">Fade-edge accent</label>
+        <select id="accent">
+          <option value="off">Off</option>
+          <option value="pink" selected>Soft pink</option>
+          <option value="white">Pearl white</option>
+        </select>
+      </div>
     </div>
     <div class="actions">
       <label class="check"><input id="mask" type="checkbox"> Show tint mask</label>
@@ -113,6 +122,11 @@
   const get = id => document.getElementById(id);
   const value = id => get(id).valueAsNumber;
   const baseline = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
+  const accents = {
+    off: null,
+    pink: { color: "#f5a9bd", strength: .60 },
+    white: { color: "#ffffff", strength: .48 },
+  };
   const status = get("status");
   let renderers;
   let pending = 0;
@@ -121,6 +135,7 @@
     return {
       xScale: value("x-scale"), yScale: value("y-scale"), zScale: value("z-scale"),
       rotationZ: value("rotation-z"), fadeMm: value("fade"), strength: value("strength") / 100,
+      accent: accents[get("accent").value],
     };
   }
 
@@ -160,18 +175,20 @@
     get("rotation-z").value = baseline.rotationZ;
     get("fade").value = baseline.fadeMm;
     get("strength").value = baseline.strength * 100;
+    get("accent").value = "off";
     get("settings").hidden = true;
     get("feedback").value = "";
     update();
   });
   get("copy").addEventListener("click", async () => {
-    const { xScale, yScale, zScale, rotationZ, fadeMm, strength } = adjusted();
+    const { xScale, yScale, zScale, rotationZ, fadeMm, strength, accent } = adjusted();
     const text = JSON.stringify({
       coordinate_space: "blender_z_up",
       x_scale: xScale, y_scale: yScale, z_scale: zScale, z_rotation_deg: rotationZ,
       mirror_rotation: true,
       white_radius_m: .00035,
       fade_radius_m: Number((fadeMm / 1000).toFixed(6)), strength,
+      ...(accent && { accent }),
     }, null, 2);
     try {
       await navigator.clipboard.writeText(text);

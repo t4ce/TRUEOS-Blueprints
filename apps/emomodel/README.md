@@ -322,6 +322,10 @@ Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
 Select the live avatar window and move the pointer to direct its gaze.
 The lids blink every 5–10 seconds using AvatarSample_B's closed-eye shape.
+The upper and small brow curves inherit 75% of the blink displacement from
+the nearest face skin. Export their offsets with
+`tools/build_eye_highlight_curves.py -- --brow-blink-output assets/eye-brow-blink.bin`
+using Blender.
 Click the live avatar to play a facial reaction. Happy, Angry, Sad, Relaxed,
 and Surprised each ease in and out two or three times. The next automatic
 reaction starts after a random 5–10 second pause. Pointer gaze follows the
@@ -351,10 +355,11 @@ the opposite side.
 Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
 The Face Skin around each eye opening has a narrow white cosmetic tint. It
 fades into the surrounding skin and follows the eyelids during blinks.
-Adjust the three stretches and Z rotation in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
+Adjust the three stretches and Z rotation or compare pink and white fade-edge
+accents in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
 Step through the [blink study](studies/eyes/eye-blink.html) and toggle the lid
 strokes and lash triangles individually. Its Upper brow follow slider scales
-the motion sampled from the face skin under the two authored brow curves.
+the motion sampled from the face skin under the two upper brow curves.
 
 The default skin preview also samples a [32 × 32 belly normal crop](assets/AvatarSample_B-belly-normal.png)
 from the authored body atlas. It adds the original navel relief to the nearby

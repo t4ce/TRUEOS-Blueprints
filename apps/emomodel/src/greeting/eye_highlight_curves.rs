@@ -12,6 +12,9 @@ const PATH_BYTES: usize = SAMPLES * POINT_BYTES;
 const POSITION_BYTES: usize = CURVE_COUNT * PATH_BYTES;
 const CURVES: &[u8; POSITION_BYTES + (CURVE_COUNT - LID_CURVE_START) * PATH_BYTES] =
     include_bytes!("../../assets/eye-highlight-curves.bin");
+const BROW_BLINK: &[u8; LID_CURVE_START * PATH_BYTES] =
+    include_bytes!("../../assets/eye-brow-blink.bin");
+const BROW_FOLLOW: f32 = 0.75;
 const EXPRESSION_CURVES: &[u8; EMOTION_COUNT * POSITION_BYTES] =
     include_bytes!("../../assets/AvatarSample_B-expression-curves.bin");
 const WIDTH: f32 = 0.0013;
@@ -50,16 +53,21 @@ impl EyeHighlightCurves {
         let (paths, lid_deltas) = CURVES.split_at(POSITION_BYTES);
         let (paths, _) = paths.as_chunks::<PATH_BYTES>();
         let (lid_deltas, _) = lid_deltas.as_chunks::<PATH_BYTES>();
+        let (brow_deltas, _) = BROW_BLINK.as_chunks::<PATH_BYTES>();
         let mut blink_deltas = [[Vec3::ZERO; SAMPLES]; CURVE_COUNT];
+        for (path, deltas) in brow_deltas.iter().zip(&mut blink_deltas[..LID_CURVE_START]) {
+            *deltas = read_path(path).map(|delta| delta * BROW_FOLLOW);
+        }
         for (path, deltas) in lid_deltas.iter().zip(&mut blink_deltas[LID_CURVE_START..]) {
             *deltas = read_path(path);
-            ensure!(
-                deltas
-                    .iter()
-                    .all(|delta| delta.is_finite() && delta.length_squared() < 0.04 * 0.04),
-                "invalid eyelid stroke blink offset"
-            );
         }
+        ensure!(
+            blink_deltas
+                .iter()
+                .flatten()
+                .all(|delta| delta.is_finite() && delta.length_squared() < 0.04 * 0.04),
+            "invalid eye stroke blink offset"
+        );
         for (curve, (path, strip)) in paths.iter().zip(&mut strips).enumerate() {
             let points = read_path(path);
             ensure!(
@@ -196,14 +204,25 @@ mod tests {
         {
             assert!(posed.abs_diff_eq(head.transform_point3(bind), 1e-6));
         }
+        let mut brow_motion = BROW_BLINK
+            .as_chunks::<PATH_BYTES>()
+            .0
+            .iter()
+            .flat_map(read_path)
+            .flat_map(|delta| [delta; 2]);
         for ((closed, stroke), (open, _)) in curves
             .vertices(Mat4::IDENTITY, 1.0, ExpressionPose::NEUTRAL)
             .zip(vertices)
         {
             match stroke {
-                Stroke::Hair | Stroke::Outline => assert_eq!(closed, open),
+                Stroke::Hair | Stroke::Outline => {
+                    let delta = brow_motion.next().unwrap();
+                    assert!(closed.abs_diff_eq(open + delta * 0.75, 1e-6));
+                    assert!(closed.y < open.y);
+                }
                 Stroke::Pink | Stroke::Black => assert!(closed.y < open.y),
             }
         }
+        assert!(brow_motion.next().is_none());
     }
 }

@@ -176,10 +176,11 @@ async function createEyeCastRenderer(canvas, assets) {
     ];
     // The four lid strokes have blink offsets after the neutral paths.
     const blinkCurves = 4;
+    const browPairs = 2;
     if (data.byteLength !== (styles.length * 2 + blinkCurves) * samples * pointBytes) {
       throw new Error("Invalid authored eye stroke extent.");
     }
-    if (browBlink && browBlink.byteLength !== 2 * samples * pointBytes) {
+    if (browBlink && browBlink.byteLength !== browPairs * 2 * samples * pointBytes) {
       throw new Error("Invalid brow blink extent.");
     }
     const browDeltas = browBlink && new DataView(browBlink);
@@ -188,10 +189,11 @@ async function createEyeCastRenderer(canvas, assets) {
       const positions = [];
       const indices = [];
       const blinkDelta = [];
-      const deltas = pair === 0 ? browDeltas : withBlink && pair >= 2 ? data : null;
+      const isBrow = pair < browPairs;
+      const deltas = isBrow ? browDeltas : withBlink ? data : null;
       for (let eye = 0; eye < 2; eye += 1) {
         const start = (pair * 2 + eye) * samples;
-        const deltaStart = pair === 0 ? start : start + (styles.length * 2 - blinkCurves) * samples;
+        const deltaStart = isBrow ? start : start + (styles.length * 2 - blinkCurves) * samples;
         const points = Array.from({ length: samples }, (_, index) =>
           Array.from({ length: coordinates }, (_, axis) =>
             data.getFloat32((start + index) * pointBytes + axis * 4, true)));
@@ -294,7 +296,12 @@ async function createEyeCastRenderer(canvas, assets) {
     const context = scratch.getContext("2d", { willReadFrequently: true });
     context.drawImage(source, 0, 0);
     const input = context.getImageData(0, 0, scratch.width, scratch.height).data;
-    const output = new Uint8Array(atlasWidth * tileSize * 4).fill(255);
+    const backing = assets.eyeSurfaceColor ?? [255, 255, 255];
+    const output = new Uint8Array(atlasWidth * tileSize * 4);
+    const backingPixel = [...backing, 255];
+    for (let pixel = 0; pixel < output.length; pixel += 4) {
+      output.set(backingPixel, pixel);
+    }
     const styles = [];
     for (let style = 0; style < 3; style += 1) {
       const low = [tileSize, tileSize];
@@ -319,10 +326,9 @@ async function createEyeCastRenderer(canvas, assets) {
           }
           const samples = (lastRow - firstRow) * (lastColumn - firstColumn);
           const opaque = samples * 255;
-          const white = (opaque - alpha) * 255;
           const pixel = ((y + irisMargin) * atlasWidth + style * tileSize + x + irisMargin) * 4;
           for (let channel = 0; channel < 3; channel += 1) {
-            output[pixel + channel] = Math.round((color[channel] + white) / opaque);
+            output[pixel + channel] = Math.round((color[channel] + (opaque - alpha) * backing[channel]) / opaque);
           }
           if (alpha >= samples * 160) {
             for (const [axis, value] of [x, y].entries()) {
@@ -401,10 +407,11 @@ async function createEyeCastRenderer(canvas, assets) {
       uniform float uRimStrength;
       uniform bool uRimMask;
       uniform vec3 uRimSkin;
+      uniform vec4 uRimAccent;
 
-      float rimAmount() {
+      float rimProfile() {
         int eye = vBindPosition.x > 0.0 ? 0 : 1;
-        if (uRimStrength == 0.0
+        if ((uRimStrength == 0.0 && uRimAccent.a == 0.0)
             || any(lessThan(vBindPosition, uRimLow[eye] - uRimReach))
             || any(greaterThan(vBindPosition, uRimHigh[eye] + uRimReach))) return 0.0;
         int start = eye * ${rimEdges};
@@ -421,7 +428,7 @@ async function createEyeCastRenderer(canvas, assets) {
           vec3 delta = relative - t * edge;
           distanceSquared = min(distanceSquared, dot(delta, delta));
         }
-        return uRimStrength * (1.0 - smoothstep(0.00035, uRimFade, sqrt(distanceSquared)));
+        return 1.0 - smoothstep(0.00035, uRimFade, sqrt(distanceSquared));
       }
     ` : ""}
     out vec4 outputColor;
@@ -479,10 +486,15 @@ async function createEyeCastRenderer(canvas, assets) {
         vec3 normal = normalize(vNormal);
         float diffuse = max(dot(normal, normalize(vec3(0.35, 0.62, -0.75))), 0.0);
         ${withEyeRim ? `
-          vec3 skin = uRimSkin * (0.63 + 0.37 * diffuse);
-          float amount = rimAmount();
-          vec3 white = srgb(clamp(skin / uRimSkin, 0.0, 1.0));
-          outputColor = vec4(uRimMask ? vec3(amount) : mix(srgb(skin), white, amount), 1.0);
+          float light = 0.63 + 0.37 * diffuse;
+          float profile = rimProfile();
+          float amount = profile * uRimStrength;
+          // A narrow accent at the outer shoulder of the same shaped fade.
+          float accent = uRimAccent.a * smoothstep(0.03, 0.18, profile)
+            * (1.0 - smoothstep(0.23, 0.46, profile));
+          vec3 skin = mix(srgb(uRimSkin * light), srgb(vec3(light)), amount);
+          if (accent > 0.0) skin = mix(skin, srgb(uRimAccent.rgb * light), accent);
+          outputColor = vec4(uRimMask ? vec3(max(amount, accent)) : skin, 1.0);
         ` : `
           vec3 skin = vec3(0.76, 0.48, 0.40) * (0.63 + 0.37 * diffuse);
           outputColor = vec4(srgb(skin), 1.0);
@@ -531,7 +543,7 @@ async function createEyeCastRenderer(canvas, assets) {
   const highlightsLocation = gl.getUniformLocation(program, "uHighlights[0]");
   const highlightData = new Float32Array(maxHighlights * 3);
   const rimUniforms = withEyeRim ? Object.fromEntries([
-    "Metric", "Reach", "Fade", "Strength", "Mask",
+    "Metric", "Reach", "Fade", "Strength", "Mask", "Accent",
   ].map(name => [name, gl.getUniformLocation(program, "uRim" + name)])) : null;
   const blinkUniforms = withBlink ? {
     amount: gl.getUniformLocation(program, "uBlink"),
@@ -814,6 +826,11 @@ async function createEyeCastRenderer(canvas, assets) {
       gl.uniform1f(rimUniforms.Fade, fade);
       gl.uniform1f(rimUniforms.Strength, rim.strength);
       gl.uniform1i(rimUniforms.Mask, state.rimMask ? 1 : 0);
+      if (rim.accent) {
+        gl.uniform4f(rimUniforms.Accent, ...linearTint(rim.accent.color), rim.accent.strength);
+      } else {
+        gl.uniform4f(rimUniforms.Accent, 0, 0, 0, 0);
+      }
     }
     if (visible("face")) renderMesh(face);
     if (rimUniforms && state.rimMask) return;
@@ -863,7 +880,8 @@ async function createEyeCastRenderer(canvas, assets) {
     for (const decoration of decorations) {
       if (!visible(decoration.layer)) continue;
       if (blinkUniforms && browBlink) {
-        const gain = decoration.layer === "brows" ? state.browFollow ?? 0 : 1;
+        const gain = decoration.layer === "brows" ? state.browFollow ?? 0 :
+          decoration.layer === "outline" ? state.smallBrowFollow ?? .75 : 1;
         gl.uniform1f(blinkUniforms.amount, closure * gain);
       }
       gl.uniform3fv(uniforms.Stroke, decoration.color);
