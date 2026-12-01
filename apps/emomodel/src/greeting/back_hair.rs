@@ -1,6 +1,7 @@
 use glam::{Mat4, Quat, Vec2, Vec3};
 use procedural_hair::{
-    ACCENT_HAIR_SRGB, BackHair, HairLine, PHYSICS_HZ, ROOT_LINE_WIDTH_PX, ROOT_SRGB,
+    ACCENT_HAIR_SRGB, BackHair, HIGHLIGHT_BAND_HALF_WIDTH, HIGHLIGHT_PLATEAU_HALF_WIDTH, HairLine,
+    PHYSICS_HZ, ROOT_LINE_WIDTH_PX, ROOT_SRGB, highlight_band_strength,
 };
 
 use crate::hair_body::BodyBack;
@@ -29,9 +30,6 @@ const COLOR_RAMP_STEPS: usize = 64;
 pub(super) const LIVE_PALETTE_WIDTH: usize = 2 * COLOR_RAMP_STEPS + 1;
 pub(super) const LIVE_PALETTE_HEIGHT: usize = LINE_COLORS.len();
 const ROOT_FADE: f32 = 0.05;
-const BAND_HALF_WIDTH: f32 = 0.10;
-const BAND_FADE: f32 = 0.05;
-const BAND_PLATEAU: f32 = BAND_HALF_WIDTH - BAND_FADE;
 const CLOSE_UP_ROOT_WIDTH_PX: f32 = 8.0;
 pub(super) const BODY_CLEARANCE: f32 = 0.009;
 const SATIN_ROOT_COLUMN: usize = 28;
@@ -127,7 +125,7 @@ pub(super) fn satin_column(lighting: &Lighting, posed_normal: Vec3) -> f32 {
 
 pub(super) fn step(hair: &mut BackHair, head: Mat4, body_yaw: Quat, wind: Vec3, body: &BodyBack) {
     hair.step_with_body(head, body_yaw, wind, 1.0 / f32::from(PHYSICS_HZ), |point| {
-        body.project(point, BODY_CLEARANCE)
+        body.project_hair(point, BODY_CLEARANCE)
     });
 }
 
@@ -146,7 +144,7 @@ pub(super) fn step_frame<'a>(
 ) {
     hair.step_frame_with_body(head, body_yaw, wind, || {
         let body = prepare_body();
-        move |point| body.project(point, BODY_CLEARANCE)
+        move |point| body.project_hair(point, BODY_CLEARANCE)
     });
 }
 
@@ -402,8 +400,7 @@ fn color_coordinate(offset: f32, root_start: f32) -> f32 {
     // The dark root completes before the authored band begins, so both
     // profiles fit in one ramp with the assigned tone between them.
     let root = ((offset - root_start) / ROOT_FADE).clamp(0.0, 1.0);
-    let band = ((BAND_HALF_WIDTH - offset.abs()) / BAND_FADE).clamp(0.0, 1.0);
-    root + band
+    root + highlight_band_strength(offset)
 }
 
 fn chord_splits<const LIVE: bool>(
@@ -423,10 +420,10 @@ fn chord_splits<const LIVE: bool>(
         for limit in [
             root_start,
             root_start + ROOT_FADE,
-            -BAND_HALF_WIDTH,
-            -BAND_PLATEAU,
-            BAND_PLATEAU,
-            BAND_HALF_WIDTH,
+            -HIGHLIGHT_BAND_HALF_WIDTH,
+            -HIGHLIGHT_PLATEAU_HALF_WIDTH,
+            HIGHLIGHT_PLATEAU_HALF_WIDTH,
+            HIGHLIGHT_BAND_HALF_WIDTH,
         ] {
             if start_offset < limit && limit < end_offset {
                 splits[count] = (limit - start_offset) / (end_offset - start_offset);

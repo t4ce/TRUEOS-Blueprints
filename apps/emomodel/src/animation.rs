@@ -69,6 +69,7 @@ pub(super) struct Animation {
     world: Vec<Mat4>,
     head_bind: Option<(usize, Mat4)>,
     body_bind: Option<(usize, Mat4)>,
+    upper_body_bind: Option<(usize, Mat4)>,
     channels: Vec<Channel>,
     sections: Vec<Section>,
     greeting_knees: Option<GreetingKnees>,
@@ -506,6 +507,8 @@ impl Animation {
         };
         let head_bind = joint_bind("J_Bip_C_Head");
         let body_bind = joint_bind("J_Bip_C_Hips");
+        let upper_body_bind =
+            joint_bind("J_Bip_C_UpperChest").or_else(|| joint_bind("J_Bip_C_Chest"));
         let base_pose: Vec<_> = nodes.iter().map(|node| node.rest).collect();
         let world = vec![Mat4::IDENTITY; nodes.len()];
         let vertex_count = sections.iter().map(|part| part.vertices.len()).sum();
@@ -517,6 +520,7 @@ impl Animation {
             world,
             head_bind,
             body_bind,
+            upper_body_bind,
             channels: Vec::new(),
             sections,
             greeting_knees: None,
@@ -734,6 +738,10 @@ impl Animation {
 
     pub(super) fn head_from_bind(&self) -> Option<Mat4> {
         self.head_bind.map(|(head, bind)| self.world[head] * bind)
+    }
+
+    pub(super) fn upper_body_bind(&self) -> Option<(usize, Mat4)> {
+        self.upper_body_bind
     }
 
     #[cfg(target_os = "trueos")]
@@ -1394,6 +1402,7 @@ mod tests {
             world: vec![Mat4::IDENTITY; 2],
             head_bind: None,
             body_bind: None,
+            upper_body_bind: None,
             channels: vec![
                 Channel {
                     node: 0,

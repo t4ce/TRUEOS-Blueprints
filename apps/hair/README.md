@@ -111,8 +111,9 @@ Rod motion runs at 90% of the original speed.
   rounding. The local preview also rounds the sharpest shoulder contact on
   each strand with two short pieces when they clear the collision shapes.
 - The pale fringe swatch from the original atlas forms a gently curved band
-  about 57% down the strands. The band covers 20% of strand length,
-  including a 5% fade on each side. Sheen controls the peak color.
+  about 57% down the strands. The band covers 8% of each strand, with full
+  color in the middle two-thirds and a fade on each side. Sheen controls the
+  peak color.
 
 The length falls off sharply at the outer sides, where guides are up to 20%
 shorter for the same root-height layer. The upper root layers get a shorter

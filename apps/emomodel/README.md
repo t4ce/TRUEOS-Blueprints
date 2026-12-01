@@ -69,6 +69,8 @@ fillets use the skinned body's clearance. After 1.5 seconds of quiet the hair
 holds the spread pressure and fades out follower sway. Angular damping
 cycles through five levels at seven-second intervals.
 The body collision surface follows the animated hips' heading through spins.
+The neck and shoulder contact shapes follow the posed upper chest and let
+strands fan out across the shoulders.
 Rotation speed adds rearward airflow with slight lift. It angles the hair's
 launch rearward and reduces sideways lag during the turn.
 The eight side curls, four hairband ribbons, and front locks `shc1–shc7` and

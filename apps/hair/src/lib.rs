@@ -27,8 +27,9 @@ use hair_roots::back_hair_roots;
 pub use hair_rope::PHYSICS_HZ;
 use hair_rope::{FRAME_SECONDS, GuidePose, MAX_SEGMENTS, RopeGuides, blend_released_links};
 pub use line_visual::{
-    ACCENT_HAIR_SRGB, BackHairLines, FOLLOWER_DRIFT_HZ, HairLine, MAX_LINE_PIECES_PER_GUIDE,
-    ROOT_LINE_WIDTH_PX, SunAngle,
+    ACCENT_HAIR_SRGB, BackHairLines, FOLLOWER_DRIFT_HZ, HIGHLIGHT_BAND_HALF_WIDTH,
+    HIGHLIGHT_PLATEAU_HALF_WIDTH, HairLine, MAX_LINE_PIECES_PER_GUIDE, ROOT_LINE_WIDTH_PX,
+    SunAngle, highlight_band_strength,
 };
 pub use mesh_flex::ShortHairFlex;
 use obstacle::HEAD_CENTER;
@@ -43,6 +44,12 @@ pub const PALETTE_WIDTH: u32 = hair_hull::PALETTE_WIDTH;
 pub const PALETTE_HEIGHT: u32 = hair_hull::PALETTE_HEIGHT;
 /// Opaque base color sampled at the center of the procedural locks' root.
 pub const ROOT_SRGB: [u8; 3] = BACK_HAIR_PALETTE[0].1;
+
+/// Apply the preview's neck and shoulder contact in avatar bind space.
+pub fn neck_shoulder_contact(point: Vec3, clearance: f32) -> Vec3 {
+    let point = obstacle::SHOULDERS.push_out(point, clearance);
+    obstacle::NECK.push_out(point, clearance)
+}
 
 pub fn palette_rgba() -> Vec<u8> {
     let palette = lock_texture(&BACK_HAIR_PALETTE);

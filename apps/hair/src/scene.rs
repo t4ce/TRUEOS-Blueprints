@@ -430,7 +430,10 @@ impl Scene {
                         avatar_to_world * (camera_rotation * Camera::view_direction(controls.yaw));
                     let light = crate::sky_light::SkyLight::new(view_back, controls.light_levels);
                     let colors = light.satin_line_colors(line_colors, avatar_to_world * Vec3::Z);
-                    (colors, light.satin_highlight_colors(colors))
+                    (
+                        colors,
+                        light.satin_highlight_colors(colors, crate::sky_light::HAIR_BAND_SRGB),
+                    )
                 };
                 let lit_color = |line: HairLine| {
                     let index = usize::from(line.color == hair::ACCENT_HAIR_SRGB);

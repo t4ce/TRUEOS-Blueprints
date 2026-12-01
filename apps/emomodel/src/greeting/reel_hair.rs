@@ -30,6 +30,7 @@ impl Solver {
         positions: &[[f32; 3]],
         head: Mat4,
         body_yaw: Quat,
+        upper_body_from_bind: Option<Mat4>,
         loop_blend: f32,
         wind: Vec3,
         headband_release: f32,
@@ -46,7 +47,7 @@ impl Solver {
             self.quiet_body.clear();
         }
         let body_moving = self.body_moved(positions);
-        body.update(positions, &self.indices, body_yaw);
+        body.update(positions, &self.indices, body_yaw, upper_body_from_bind);
         let sway = self.hair.step_live_with_wind(
             head,
             body_yaw,
@@ -54,7 +55,7 @@ impl Solver {
             wind,
             headband_release,
             seconds,
-            |point| body.project(point, back_hair::BODY_CLEARANCE),
+            |point| body.project_hair(point, back_hair::BODY_CLEARANCE),
         );
         let mut curves = Vec::with_capacity(self.hair.guide_count());
         self.hair
@@ -175,6 +176,7 @@ impl LiveHair {
         positions: &[[f32; 3]],
         head: Mat4,
         body_yaw: Quat,
+        upper_body_from_bind: Option<Mat4>,
         loop_blend: f32,
         wind: Vec3,
         headband_release: f32,
@@ -215,6 +217,7 @@ impl LiveHair {
                     &snapshot,
                     head,
                     body_yaw,
+                    upper_body_from_bind,
                     loop_blend,
                     wind,
                     headband_release,
@@ -237,6 +240,7 @@ impl LiveHair {
                         positions,
                         head,
                         body_yaw,
+                        upper_body_from_bind,
                         loop_blend,
                         wind,
                         headband_release,

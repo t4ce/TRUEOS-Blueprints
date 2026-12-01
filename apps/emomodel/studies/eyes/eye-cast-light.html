@@ -1,0 +1,335 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eye cast light · Emomodel</title>
+<style>
+  :root {
+    color-scheme: dark;
+    color: #eee8f5;
+    background: #17141e;
+    font: 15px/1.5 system-ui, sans-serif;
+    --panel: #211c2c;
+    --line: #473b57;
+    --muted: #c8bcd2;
+    --accent: #d7baff;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 1160px; margin: auto; padding: 38px 28px; }
+  h1 { margin: 0; font-size: clamp(29px, 5vw, 43px); letter-spacing: -.025em; line-height: 1.15; }
+  header p { margin: 8px 0 24px; color: var(--muted); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(315px, .47fr); gap: 20px; align-items: start; }
+  .preview, .controls { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .preview { margin: 0; overflow: hidden; }
+  .stage { position: relative; background: #100e17; }
+  canvas { display: block; width: 100%; aspect-ratio: 1.95; }
+  #guides { position: absolute; inset: 0; touch-action: none; }
+  figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 16px; padding: 12px 15px; }
+  .check { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  .check input { margin: 0; accent-color: var(--accent); }
+  #preview-status { color: var(--muted); margin-left: auto; }
+  #preview-status:empty, #feedback:empty { display: none; }
+  .controls { padding: 15px; display: grid; gap: 15px; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  legend { color: #f3ebfc; font-weight: 650; padding: 0; margin-bottom: 5px; }
+  fieldset + fieldset { border-top: 1px solid var(--line); padding-top: 10px; }
+  .slider { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; margin-bottom: 7px; }
+  .slider output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 2px 0 3px; }
+  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; margin-bottom: 7px; }
+  button, select, input[type="color"], textarea {
+    font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d;
+  }
+  button, select { min-height: 34px; padding: 4px 10px; }
+  button { cursor: pointer; }
+  button:hover { background: #433351; }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  input[type="color"] { width: 44px; height: 29px; padding: 2px; cursor: pointer; }
+  .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+  #feedback { color: var(--muted); }
+  textarea { width: 100%; display: block; padding: 8px; min-height: 90px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    body { padding: 23px 15px; }
+    main { grid-template-columns: 1fr; gap: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Eye cast light</h1>
+  <p>Align a soft upper-lid shadow. Move the gaze to see the iris slide under it.</p>
+</header>
+<main>
+  <figure class="preview">
+    <div class="stage">
+      <canvas id="eye-preview" aria-label="Emomodel eye close-up"></canvas>
+      <canvas id="guides" aria-hidden="true"></canvas>
+    </div>
+    <figcaption>
+      <label class="check"><input id="enabled" type="checkbox" checked> Cast light</label>
+      <label class="check"><input id="show-guides" type="checkbox"> Show alignment guides</label>
+      <output id="preview-status" role="status">Loading eye surfaces…</output>
+    </figcaption>
+  </figure>
+
+  <form class="controls" aria-label="Eye cast light controls">
+    <fieldset>
+      <legend>Gradient</legend>
+      <label class="slider"><span>Angle</span><output for="angle"></output>
+        <input id="angle" type="range" min="-180" max="180" step="1" value="-8">
+      </label>
+      <label class="slider"><span>Position</span><output for="offset"></output>
+        <input id="offset" type="range" min="-1.25" max="1.25" step=".01" value="-.28">
+      </label>
+      <label class="slider"><span>Feather</span><output for="feather"></output>
+        <input id="feather" type="range" min=".05" max="2" step=".01" value=".77">
+      </label>
+      <label class="slider"><span>Shadow strength</span><output for="strength"></output>
+        <input id="strength" type="range" min="0" max="100" step="1" value="49">
+      </label>
+      <label class="row"><span>Shadow tint</span>
+        <input id="tint" type="color" value="#6c527c">
+      </label>
+    </fieldset>
+    <fieldset>
+      <legend>Eye preview</legend>
+      <label class="row"><span>Iris</span><select id="style">
+        <option value="0">Amethyst</option>
+        <option value="1">Nebula</option>
+        <option value="2">Doll</option>
+      </select></label>
+      <label class="slider"><span>Gaze left / right</span><output for="gazeX"></output>
+        <input id="gazeX" type="range" min="-100" max="100" value="0">
+      </label>
+      <label class="slider"><span>Gaze up / down</span><output for="gazeY"></output>
+        <input id="gazeY" type="range" min="-100" max="100" value="0">
+      </label>
+      <label class="slider"><span>Head turn</span><output for="yaw"></output>
+        <input id="yaw" type="range" min="-25" max="25" value="0">
+      </label>
+    </fieldset>
+    <div class="actions">
+      <button id="copy" type="button">Copy gradient settings</button>
+      <button id="reset" type="reset">Reset</button>
+    </div>
+    <output id="feedback" role="status"></output>
+    <textarea id="settings-text" aria-label="Gradient settings" readonly hidden></textarea>
+  </form>
+</main>
+<script src="eye-cast-renderer.js"></script>
+<script>
+  "use strict";
+
+  const assets = {
+    model: "../../assets/AvatarSample_B.glb",
+    surfaces: "../../assets/eye-surfaces.bin",
+    atlas: "../../assets/lily-eyes.png",
+    details: "../../assets/AvatarSample_B-face-detail.png",
+    cutout: "../../assets/AvatarSample_B-eye-cutout.bin",
+  };
+  const preview = document.querySelector("#eye-preview");
+  const overlay = document.querySelector("#guides");
+  const guideContext = overlay.getContext("2d");
+  const controls = document.querySelector(".controls");
+  const enabled = document.querySelector("#enabled");
+  const showGuides = document.querySelector("#show-guides");
+  const status = document.querySelector("#preview-status");
+  const feedback = document.querySelector("#feedback");
+  const settingsText = document.querySelector("#settings-text");
+  const fields = Object.fromEntries([...controls.querySelectorAll("input, select")]
+    .map(field => [field.id, field]));
+  const sliders = [...controls.querySelectorAll(".slider")];
+  const suffixes = { angle: "°", strength: "%", gazeX: "%", gazeY: "%", yaw: "°" };
+  let renderer;
+  let pendingFrame = 0;
+  let drag;
+
+  function settings() {
+    return {
+      angle: fields.angle.valueAsNumber,
+      offset: fields.offset.valueAsNumber,
+      feather: fields.feather.valueAsNumber,
+      strength: fields.strength.valueAsNumber / 100,
+      tint: fields.tint.value,
+      gazeX: fields.gazeX.valueAsNumber / 100,
+      gazeY: fields.gazeY.valueAsNumber / 100,
+      yaw: fields.yaw.valueAsNumber,
+      style: fields.style.selectedIndex,
+      enabled: enabled.checked,
+    };
+  }
+
+  function syncReadouts() {
+    for (const slider of sliders) {
+      const input = slider.querySelector("input");
+      slider.querySelector("output").value = suffixes[input.id]
+        ? input.value + suffixes[input.id]
+        : input.valueAsNumber.toFixed(2);
+    }
+  }
+
+  function direction(angle) {
+    const radians = angle * Math.PI / 180;
+    return [Math.sin(radians), Math.cos(radians)];
+  }
+
+  function guides(state) {
+    if (overlay.width !== preview.width || overlay.height !== preview.height) {
+      overlay.width = preview.width;
+      overlay.height = preview.height;
+    }
+    const width = overlay.clientWidth;
+    const height = overlay.clientHeight;
+    if (!width || !height) return;
+    const ctx = guideContext;
+    ctx.setTransform(overlay.width / width, 0, 0, overlay.height / height, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    if (!showGuides.checked) return;
+    const [dx, dy] = direction(state.angle);
+    const point = (eye, offset, side) => {
+      const [x, y] = renderer.screenPoint(eye, dx * offset + dy * side, dy * offset - dx * side, state);
+      return [x * width, y * height];
+    };
+    for (const eye of [0, 1]) {
+      for (const edge of [-1, 0, 1]) {
+        const offset = state.offset + edge * state.feather * .5;
+        const start = point(eye, offset, -1.32);
+        const end = point(eye, offset, 1.32);
+        ctx.beginPath();
+        ctx.moveTo(...start);
+        ctx.lineTo(...end);
+        ctx.setLineDash(edge ? [2, 4] : [5, 4]);
+        ctx.strokeStyle = "#201528";
+        ctx.globalAlpha = edge ? .45 : .9;
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.strokeStyle = "#fff2ff";
+        ctx.lineWidth = 1.1;
+        ctx.stroke();
+      }
+      ctx.globalAlpha = 1;
+      ctx.setLineDash([]);
+      ctx.beginPath();
+      ctx.arc(...point(eye, state.offset, 0), 5, 0, 2 * Math.PI);
+      ctx.fillStyle = "#fff2ff";
+      ctx.fill();
+      ctx.strokeStyle = "#201528";
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+    }
+  }
+
+  function render() {
+    pendingFrame = 0;
+    if (!renderer) return;
+    const state = settings();
+    renderer.draw(state);
+    guides(state);
+  }
+
+  function update() {
+    syncReadouts();
+    if (!pendingFrame) pendingFrame = requestAnimationFrame(render);
+  }
+
+  function pointer(event) {
+    const box = overlay.getBoundingClientRect();
+    return [(event.clientX - box.left) / box.width, (event.clientY - box.top) / box.height];
+  }
+
+  function handleAt(event, state) {
+    if (!renderer || !showGuides.checked) return -1;
+    const [x, y] = pointer(event);
+    const [dx, dy] = direction(state.angle);
+    return [0, 1].findIndex(eye => {
+      const [px, py] = renderer.screenPoint(eye, dx * state.offset, dy * state.offset, state);
+      return Math.hypot((px - x) * overlay.clientWidth, (py - y) * overlay.clientHeight) <= 16;
+    });
+  }
+
+  function projectedOffset(eye, point, state) {
+    const origin = renderer.screenPoint(eye, 0, 0, state);
+    const [ax, ay] = renderer.screenPoint(eye, 1, 0, state).map((value, axis) => value - origin[axis]);
+    const [bx, by] = renderer.screenPoint(eye, 0, 1, state).map((value, axis) => value - origin[axis]);
+    const [ox, oy] = origin;
+    const [x, y] = [point[0] - ox, point[1] - oy];
+    const [dx, dy] = direction(state.angle);
+    return (dx * (x * by - y * bx) + dy * (y * ax - x * ay)) / (ax * by - ay * bx);
+  }
+
+  controls.addEventListener("input", update);
+  controls.addEventListener("submit", event => event.preventDefault());
+  controls.addEventListener("reset", () => {
+    enabled.checked = true;
+    showGuides.checked = false;
+    settingsText.hidden = true;
+    feedback.value = "";
+    queueMicrotask(update);
+  });
+  enabled.addEventListener("change", update);
+  showGuides.addEventListener("change", update);
+  overlay.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || drag) return;
+    const state = settings();
+    const eye = handleAt(event, state);
+    if (eye < 0) return;
+    drag = {
+      eye, id: event.pointerId,
+      delta: state.offset - projectedOffset(eye, pointer(event), state),
+    };
+    overlay.setPointerCapture(event.pointerId);
+    overlay.style.cursor = "grabbing";
+  });
+  overlay.addEventListener("pointermove", event => {
+    const state = settings();
+    if (!drag) {
+      overlay.style.cursor = handleAt(event, state) >= 0 ? "grab" : "";
+      return;
+    }
+    if (event.pointerId !== drag.id) return;
+    const target = projectedOffset(drag.eye, pointer(event), state) + drag.delta;
+    const min = Number(fields.offset.min);
+    const max = Number(fields.offset.max);
+    fields.offset.value = Math.max(min, Math.min(max, target)).toFixed(2);
+    update();
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    overlay.addEventListener(name, event => {
+      if (drag?.id === event.pointerId) {
+        drag = undefined;
+        overlay.style.cursor = "";
+      }
+    });
+  }
+  document.querySelector("#copy").addEventListener("click", async () => {
+    const { angle, offset, feather, strength, tint } = settings();
+    const text = JSON.stringify({ angle, offset, feather, strength, tint }, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      feedback.value = "Gradient settings copied.";
+      settingsText.hidden = true;
+    } catch {
+      settingsText.value = text;
+      settingsText.hidden = false;
+      settingsText.select();
+      feedback.value = "Gradient settings selected for copying.";
+    }
+  });
+
+  syncReadouts();
+  createEyeCastRenderer(preview, assets).then(result => {
+    renderer = result;
+    status.value = "";
+    new ResizeObserver(update).observe(preview);
+    update();
+  }).catch(error => {
+    status.value = location.protocol === "file:" && !assets.model.startsWith("data:")
+      ? "Open the standalone preview or serve this study over local HTTP."
+      : error.message;
+    console.error(error);
+  });
+</script>
+</body>
+</html>

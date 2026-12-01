@@ -74,6 +74,11 @@ pub(crate) fn downward_head_exit(root: Vec3, minimum_drop: f32, clearance: f32) 
     root - drop * Vec3::Y
 }
 
+pub(crate) const SHOULDERS: Ellipsoid =
+    Ellipsoid::new(Vec3::new(0.0, 1.209, 0.027), Vec3::new(0.170, 0.062, 0.081));
+pub(crate) const NECK: Ellipsoid =
+    Ellipsoid::new(Vec3::new(0.0, 1.274, 0.022), Vec3::new(0.039, 0.053, 0.036));
+
 // Fit to the static AvatarSample_B in metres. The torso follows the coat and
 // skirt, and the arm shapes overlap under the loose sleeves and cuffs.
 pub(crate) const BODY_OBSTACLES: [Ellipsoid; 11] = [
@@ -86,8 +91,8 @@ pub(crate) const BODY_OBSTACLES: [Ellipsoid; 11] = [
         Vec3::new(0.0, 1.115, -0.016),
         Vec3::new(0.161, 0.143, 0.134),
     ),
-    Ellipsoid::new(Vec3::new(0.0, 1.209, 0.027), Vec3::new(0.170, 0.062, 0.081)),
-    Ellipsoid::new(Vec3::new(0.0, 1.274, 0.022), Vec3::new(0.039, 0.053, 0.036)),
+    SHOULDERS,
+    NECK,
     Ellipsoid::new(
         Vec3::new(-0.238, 1.212, 0.011),
         Vec3::new(0.178, 0.066, 0.073),

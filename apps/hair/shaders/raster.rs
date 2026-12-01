@@ -1,4 +1,5 @@
 use glam::{Quat, Vec2, Vec3, Vec4};
+use hair::{HIGHLIGHT_BAND_HALF_WIDTH, HIGHLIGHT_PLATEAU_HALF_WIDTH, highlight_band_strength};
 
 pub(crate) use crate::geometry::{HairVertex as Vertex, Texture};
 use crate::hair_rope::MAX_ROOT_LINE_WIDTH;
@@ -105,8 +106,6 @@ impl From<[[u8; 3]; 2]> for HairColors {
 }
 
 impl HairColors {
-    const BAND_HALF_WIDTH: f32 = 0.10;
-    const BAND_FADE_WIDTH: f32 = 0.05;
     const ROOT_FADE_WIDTH: f32 = 0.05;
 
     pub(crate) fn strand(
@@ -126,11 +125,10 @@ impl HairColors {
         let [first, middle, last] = offsets;
         let minimum = first.min(middle).min(last);
         let maximum = first.max(middle).max(last);
-        if maximum <= -Self::BAND_HALF_WIDTH || minimum >= Self::BAND_HALF_WIDTH {
+        if maximum <= -HIGHLIGHT_BAND_HALF_WIDTH || minimum >= HIGHLIGHT_BAND_HALF_WIDTH {
             return Self::from(base);
         }
-        let plateau_half_width = Self::BAND_HALF_WIDTH - Self::BAND_FADE_WIDTH;
-        if minimum >= -plateau_half_width && maximum <= plateau_half_width {
+        if minimum >= -HIGHLIGHT_PLATEAU_HALF_WIDTH && maximum <= HIGHLIGHT_PLATEAU_HALF_WIDTH {
             return Self::from(highlight);
         }
         Self {
@@ -198,8 +196,7 @@ impl HairColors {
                 let amount = match band {
                     Some([start, _, end]) => {
                         let offset = start + (end - start) * progress;
-                        ((Self::BAND_HALF_WIDTH - offset.abs()) / Self::BAND_FADE_WIDTH)
-                            .clamp(0.0, 1.0)
+                        highlight_band_strength(offset)
                     }
                     None => progress,
                 };
@@ -1246,28 +1243,30 @@ mod tests {
         let start = Vec3::new(0.5, -8.5, 0.5);
         let middle = Vec3::new(8.5, -8.5, 0.5);
         let end = Vec3::new(16.5, -8.5, 0.5);
-        let base = [10, 20, 30];
-        let highlight = [90, 100, 110];
+        // Keep the 50% blend with BACKGROUND away from channel rounding ties.
+        let base = [11, 21, 31];
+        let highlight = [91, 101, 111];
         let mut pixels = [0; SIZE * SIZE * 4];
         let mut depth = [0.0; SIZE * SIZE];
         let mut surface = Surface::new(SIZE as u32, SIZE as u32, &mut pixels, &mut depth);
 
         for width in [1.0, 3.0] {
             surface.clear();
-            let ramp = HairColors::highlight_band(base, highlight, [-0.2, 0.0, 0.2]);
+            let ramp = HairColors::highlight_band(base, highlight, [-0.16 / 3.0, 0.0, 0.16 / 3.0]);
             surface.tapered_hair_line(camera, start, end, width, width, width, ramp);
             let row = &surface.pixels.as_chunks::<4>().0[ROW..ROW + SIZE];
-            assert_eq!(&row[..5], &[[10, 20, 30, 255]; 5]);
-            assert_eq!(row[5], [50, 60, 70, 255]);
-            assert_eq!(&row[6..11], &[[90, 100, 110, 255]; 5]);
-            assert_eq!(row[11], [50, 60, 70, 255]);
-            assert_eq!(&row[12..], &[[10, 20, 30, 255]; 5]);
+            assert_eq!(&row[..3], &[[11, 21, 31, 255]; 3]);
+            assert_eq!(row[3], [51, 61, 71, 255]);
+            assert_eq!(&row[4..13], &[[91, 101, 111, 255]; 9]);
+            assert_eq!(row[13], [51, 61, 71, 255]);
+            assert_eq!(&row[14..], &[[11, 21, 31, 255]; 3]);
         }
 
         surface.clear();
-        let ramp = HairColors::highlight_band(base, highlight, [-0.2, 0.075, 0.2]);
+        let ramp =
+            HairColors::highlight_band(base, highlight, [-0.32 / 3.0, 0.1 / 3.0, 0.32 / 3.0]);
         surface.tip_hair_line(camera, start, end, Some(middle), ramp, 0.5, THIN_HAIR);
-        for (x, rgb) in [(0, base), (6, highlight), (8, [50, 60, 70]), (16, base)] {
+        for (x, rgb) in [(0, base), (6, highlight), (8, [51, 61, 71]), (16, base)] {
             let mut expected = BACKGROUND;
             for (dst, src) in expected.iter_mut().zip(rgb) {
                 *dst = ((f32::from(*dst) + f32::from(src)) * 0.5).round() as u8;
@@ -1295,7 +1294,7 @@ mod tests {
         let dark = [8, 20, 32];
         let base = [48, 68, 88];
         let highlight = [148, 168, 188];
-        let band = [-0.2, 0.0, 0.2];
+        let band = [-0.32 / 3.0, 0.0, 0.32 / 3.0];
         let mut pixels = [0; SIZE * SIZE * 4];
         let mut depth = [0.0; SIZE * SIZE];
         let mut surface = Surface::new(SIZE as u32, SIZE as u32, &mut pixels, &mut depth);

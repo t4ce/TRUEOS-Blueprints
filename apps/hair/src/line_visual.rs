@@ -16,6 +16,9 @@ pub const FOLLOWER_DRIFT_HZ: f32 = 0.55;
 pub const MAX_LINE_PIECES_PER_GUIDE: usize = (MAX_SEGMENTS + 1 + 6) * (1 + FOLLOWERS_PER_GUIDE);
 // Representative lit midtone sampled from the authored side locks.
 pub const ACCENT_HAIR_SRGB: [u8; 3] = [92, 78, 111];
+pub const HIGHLIGHT_BAND_HALF_WIDTH: f32 = 0.04;
+pub const HIGHLIGHT_PLATEAU_HALF_WIDTH: f32 = HIGHLIGHT_BAND_HALF_WIDTH * (2.0 / 3.0);
+const HIGHLIGHT_FADE_WIDTH: f32 = HIGHLIGHT_BAND_HALF_WIDTH - HIGHLIGHT_PLATEAU_HALF_WIDTH;
 
 const TAPER_START: f32 = 0.5;
 const ROOT_TAPER_LINKS: f32 = 4.0;
@@ -305,6 +308,17 @@ impl BackHairLines {
             }
         }
         counts
+    }
+}
+
+/// Sample the highlight from the signed distance to its center along a strand.
+#[inline]
+pub fn highlight_band_strength(offset: f32) -> f32 {
+    let distance = offset.abs();
+    if distance <= HIGHLIGHT_PLATEAU_HALF_WIDTH {
+        1.0
+    } else {
+        ((HIGHLIGHT_BAND_HALF_WIDTH - distance) / HIGHLIGHT_FADE_WIDTH).clamp(0.0, 1.0)
     }
 }
 

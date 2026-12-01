@@ -48,7 +48,7 @@ use crate::{
     animation::{Animation, RigPose},
     autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS, SAIYAJIN_OUTFIT_CUE_NS},
     cutout::Cutout,
-    hair_body::BodyBack,
+    hair_body::{BodyBack, upper_body_pose},
     light,
     mesh::{
         FINGERNAIL_COUNT, Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count,
@@ -505,6 +505,7 @@ pub(super) struct Preview<'a> {
     pupil: pupil::Transition,
     body_start: usize,
     hair_enabled: bool,
+    upper_body_bind: Option<(usize, Mat4)>,
     hair: LiveHair,
     drape: Vec<HairCurve>,
     hair_lines: BackHairLines,
@@ -641,11 +642,13 @@ impl<'a> Preview<'a> {
             .take(body_contact_index_count(glb))
             .map(|&index| index - body_start as u32)
             .collect::<Vec<_>>();
+        let upper_body_bind = blend_rig.upper_body_bind();
         let mut body = BodyBack::default();
         body.update(
             &initial.positions[mesh.material_vertices[1].clone()],
             &body_indices,
             initial.body_yaw,
+            upper_body_pose(upper_body_bind, initial.joint_world, initial.world_offset),
         );
         let mut hair = BackHair::new_with_body(initial.head_from_bind, initial.body_yaw)?;
         let strand_count = hair.guide_count();
@@ -820,6 +823,7 @@ impl<'a> Preview<'a> {
             pupil: pupil::Transition::default(),
             body_start,
             hair_enabled: true,
+            upper_body_bind,
             hair,
             drape: Vec::with_capacity(strand_count),
             hair_lines: BackHairLines::default(),
@@ -1499,6 +1503,7 @@ impl<'a> Preview<'a> {
                 &pose.positions[self.mesh.material_vertices[1].clone()],
                 pose.head_from_bind,
                 pose.body_yaw,
+                upper_body_pose(self.upper_body_bind, pose.joint_world, pose.world_offset),
                 loop_blend,
                 updraft,
                 hair_power,

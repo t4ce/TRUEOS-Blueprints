@@ -7,6 +7,7 @@ const BINS_PER_AXIS: usize = 40;
 #[derive(Default)]
 pub(super) struct BodyBack {
     frame: BodyHeading,
+    upper_body_contact: Option<(Mat4, Mat4)>,
     minimum: Vec2,
     maximum: Vec2,
     bin_scale: Vec2,
@@ -42,6 +43,15 @@ pub(super) fn body_yaw(body_from_bind: Mat4) -> Quat {
     Quat::from_rotation_y(rear.x.atan2(rear.z))
 }
 
+pub(super) fn upper_body_pose(
+    binding: Option<(usize, Mat4)>,
+    joints: &[Mat4],
+    world_offset: Vec3,
+) -> Option<Mat4> {
+    let (joint, inverse_bind) = binding?;
+    Some(Mat4::from_translation(world_offset) * *joints.get(joint)? * inverse_bind)
+}
+
 impl BodyHeading {
     fn new(yaw: Quat) -> Self {
         Self {
@@ -65,8 +75,17 @@ struct ProjectedTriangle {
 }
 
 impl BodyBack {
-    pub(super) fn update(&mut self, positions: &[[f32; 3]], body_indices: &[u32], body_yaw: Quat) {
+    pub(super) fn update(
+        &mut self,
+        positions: &[[f32; 3]],
+        body_indices: &[u32],
+        body_yaw: Quat,
+        upper_body_from_bind: Option<Mat4>,
+    ) {
         self.frame = BodyHeading::new(body_yaw);
+        self.upper_body_contact = upper_body_from_bind
+            .filter(|pose| pose.is_finite() && pose.determinant().abs() > f32::EPSILON)
+            .map(|from_bind| (from_bind, from_bind.inverse()));
         self.triangles.clear();
         self.minimum = Vec2::splat(f32::INFINITY);
         self.maximum = Vec2::splat(f32::NEG_INFINITY);
@@ -107,6 +126,23 @@ impl BodyBack {
         let local = self.frame.to_body(point);
         let depth = self.depth_at(local.x, local.y);
         point + self.frame.rear * (depth + clearance - local.z).max(0.0)
+    }
+
+    pub(super) fn project_hair(&self, point: Vec3, clearance: f32) -> Vec3 {
+        // The soft shoulder and neck shapes can fan the hair sideways. Apply
+        // the skinned body's clearance at the resulting position.
+        let point = self
+            .upper_body_contact
+            .map_or(point, |(from_bind, to_bind)| {
+                let local = to_bind.transform_point3(point);
+                let pushed = procedural_hair::neck_shoulder_contact(local, clearance);
+                if pushed == local {
+                    point
+                } else {
+                    from_bind.transform_point3(pushed)
+                }
+            });
+        self.project(point, clearance)
     }
 
     pub(super) fn clears_segment(&self, start: Vec3, end: Vec3, clearance: f32) -> bool {
@@ -232,7 +268,7 @@ mod tests {
     fn shoulder_chord_checks_the_surface_between_clear_endpoints() {
         let mut body = BodyBack::default();
         let triangle = [[0.0, 0.0, 1.0], [1.0, 0.0, 1.0], [0.0, 1.0, 1.0]];
-        body.update(&triangle, &[0, 1, 2], Quat::IDENTITY);
+        body.update(&triangle, &[0, 1, 2], Quat::IDENTITY, None);
         let start = Vec3::new(-0.1, 0.2, 0.9);
         let end = Vec3::new(0.9, 0.2, 0.9);
         assert_eq!(body.project(start, 0.001), start);
@@ -254,13 +290,18 @@ mod tests {
         ];
         let mut body = BodyBack::default();
         assert_eq!(body.depth_at(0.25, 0.25), f32::NEG_INFINITY);
-        body.update(&positions, &[0, 1, 2, 3, 4, 5, 3, 6, 4], Quat::IDENTITY);
+        body.update(
+            &positions,
+            &[0, 1, 2, 3, 4, 5, 3, 6, 4],
+            Quat::IDENTITY,
+            None,
+        );
         assert_eq!(body.depth_at(0.25, 0.25), 1.5);
         assert_eq!(body.depth_at(1.0, 0.0), 2.0);
         assert_eq!(body.depth_at(0.75, 0.55), f32::NEG_INFINITY);
-        body.update(&positions, &[0, 1, 2], Quat::IDENTITY);
+        body.update(&positions, &[0, 1, 2], Quat::IDENTITY, None);
         assert_eq!(body.depth_at(0.25, 0.25), 0.0);
-        body.update(&[], &[], Quat::IDENTITY);
+        body.update(&[], &[], Quat::IDENTITY, None);
         assert_eq!(body.depth_at(0.25, 0.25), f32::NEG_INFINITY);
     }
 
@@ -274,7 +315,7 @@ mod tests {
             let pose = Mat4::from_translation(Vec3::new(0.2, 0.5, -0.4))
                 * Mat4::from_rotation_y((degrees as f32).to_radians());
             let positions = surface.map(|vertex| pose.transform_point3(vertex).to_array());
-            body.update(&positions, &[0, 1, 2, 3, 2, 1], body_yaw(pose));
+            body.update(&positions, &[0, 1, 2, 3, 2, 1], body_yaw(pose), None);
             let projected = body.project(pose.transform_point3(point), 0.009);
             let expected = pose.transform_point3(clear);
             assert!(
@@ -283,5 +324,40 @@ mod tests {
             );
             assert!(body.project(expected, 0.009).abs_diff_eq(expected, 1.0e-6));
         }
+    }
+
+    #[test]
+    fn shoulder_contact_fans_outward_in_a_placed_pose_and_clears_the_body() {
+        let yaw = Quat::from_rotation_y(1.1);
+        let motion = Mat4::from_rotation_translation(yaw, Vec3::new(0.2, -0.3, 0.6));
+        let rig = crate::animation::Animation::procedural(
+            crate::HUMANOID_GLB,
+            &crate::mesh::PREVIEW_MATERIALS,
+        )
+        .unwrap();
+        let (joint, inverse_bind) = rig.upper_body_bind().expect("upper chest bind");
+        let mut joints = vec![Mat4::IDENTITY; joint + 1];
+        joints[joint] = motion * inverse_bind.inverse();
+        let offset = Vec3::Y * 0.4;
+        let chest = upper_body_pose(rig.upper_body_bind(), &joints, offset);
+        let pose = Mat4::from_translation(offset) * motion;
+        let positions = [
+            Vec3::new(-0.2, 1.1, 0.16),
+            Vec3::new(0.2, 1.1, 0.16),
+            Vec3::new(-0.2, 1.35, 0.16),
+            Vec3::new(0.2, 1.35, 0.16),
+        ]
+        .map(|p| pose.transform_point3(p).to_array());
+        let mut body = BodyBack::default();
+        body.update(&positions, &[0, 1, 2, 1, 3, 2], yaw, chest);
+        for side in [-1.0, 1.0] {
+            let point = Vec3::new(side * 0.0793, 1.20, 0.0626);
+            let pushed = body.project_hair(pose.transform_point3(point), 0.009);
+            let local = pose.inverse().transform_point3(pushed);
+            assert!(side * (local.x - point.x) > 0.04);
+            assert!((local.z - 0.169).abs() < 1.0e-5);
+        }
+        let arm = pose.transform_point3(Vec3::new(0.28, 1.21, 0.04));
+        assert_eq!(body.project_hair(arm, 0.009), arm);
     }
 }

@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, ensure};
 use bfly::backdrop::Backdrop;
-use glam::{Quat, Vec2, Vec3};
+use glam::{Mat4, Quat, Vec2, Vec3};
 use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve};
 use std::collections::VecDeque;
 use std::ops::Range;
@@ -23,7 +23,7 @@ use crate::{
     autobs::{Autobs, BASE_YAW, Bounds, CameraPreset, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
     cutout::Cutout,
     greeting_motion::{MotionPhase, MotionSample, Timeline},
-    hair_body::BodyBack,
+    hair_body::{BodyBack, upper_body_pose},
     idle_wind::{IDLE_FRAMES, WIND_FRAMES, breeze},
     mesh::{self, Mesh},
     preview::{UI4_IMPORT_BUSY, gpu_error, ui_error, window_placement, write_geometry},
@@ -559,17 +559,22 @@ fn advance_hair<'a>(
     body: &mut BodyBack,
     body_indices: &[u32],
     wind: Vec3,
-) -> Result<(&'a [[f32; 3]], Quat)> {
+) -> Result<(&'a [[f32; 3]], Quat, Option<Mat4>)> {
     let head = animation
         .head_from_bind()
         .context("missing hair root joint")?;
     let body_yaw = animation.body_yaw().context("missing hair body joint")?;
+    let upper_body = upper_body_pose(
+        animation.upper_body_bind(),
+        animation.joint_transforms(),
+        Vec3::ZERO,
+    );
     let positions = animation.skin().positions;
     back_hair::step_frame(hair, head, body_yaw, wind, || {
-        body.update(positions, body_indices, body_yaw);
+        body.update(positions, body_indices, body_yaw, upper_body);
         body
     });
-    Ok((positions, body_yaw))
+    Ok((positions, body_yaw, upper_body))
 }
 
 impl AvatarRenderer {
@@ -637,11 +642,16 @@ impl AvatarRenderer {
             .head_from_bind()
             .context("missing hair root joint")?;
         let body_yaw = initial.body_yaw().context("missing hair body joint")?;
+        let upper_body = upper_body_pose(
+            initial.upper_body_bind(),
+            initial.joint_transforms(),
+            Vec3::ZERO,
+        );
         let mut hair = BackHair::new_with_body(head, body_yaw)?;
         let strand_count = hair.guide_count();
         ensure!(strand_count > 0, "missing long back hair guides");
         let mut body = BodyBack::default();
-        body.update(initial.skin().positions, body_indices, body_yaw);
+        body.update(initial.skin().positions, body_indices, body_yaw, upper_body);
         // Settle before the held opening pose, then warm the complete motion loop.
         back_hair::settle(&mut hair, head, body_yaw, &body);
         let preroll = if greeting_duration.is_some() { 1 } else { 2 };
@@ -651,7 +661,7 @@ impl AvatarRenderer {
         for cycle in 0..=preroll {
             for frame in 0..frame_count {
                 let sample = timeline.sample(frame);
-                let (positions, body_yaw) = advance_hair(
+                let (positions, body_yaw, upper_body) = advance_hair(
                     sequence.apply(sample),
                     &mut hair,
                     &mut body,
@@ -661,7 +671,7 @@ impl AvatarRenderer {
                 if cycle == preroll {
                     if frame + 1 == frame_count {
                         // The idle bake uses the final animated body's contact surface.
-                        body.update(positions, body_indices, body_yaw);
+                        body.update(positions, body_indices, body_yaw, upper_body);
                     }
                     if frame < pose_count {
                         let [[left_heel, left_toe], [right_heel, right_toe]] =
