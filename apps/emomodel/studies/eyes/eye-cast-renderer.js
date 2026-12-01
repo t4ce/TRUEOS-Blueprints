@@ -11,6 +11,7 @@ async function createEyeCastRenderer(canvas, assets) {
   const focusY = 1.372;
   const focusZ = -.055;
   const withEyeRim = assets.eyeRimTint === true;
+  const withBlink = Boolean(assets.blink);
   const rimEdges = 27;
   const anchors = [[1239, 1252, 1292, 1198, 1223], [1109, 1226, 1190, 1131, 1255]];
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, preserveDrawingBuffer: true });
@@ -29,10 +30,12 @@ async function createEyeCastRenderer(canvas, assets) {
     return source;
   }
 
-  const [model, surfaces, atlas, curves, lashes, cleanAtlas] = await Promise.all([
+  const [model, surfaces, atlas, curves, lashes, cleanAtlas, blink, browBlink] = await Promise.all([
     bytes(assets.model), bytes(assets.surfaces), image(assets.atlas),
     bytes(assets.curves), bytes(assets.lashes),
     assets.cleanAtlas ? image(assets.cleanAtlas) : null,
+    withBlink ? bytes(assets.blink) : null,
+    withBlink && assets.browBlink ? bytes(assets.browBlink) : null,
   ]);
 
   function readFace(buffer) {
@@ -69,6 +72,22 @@ async function createEyeCastRenderer(canvas, assets) {
       normals: accessor(face.attributes.NORMAL, 3),
       indices: accessor(face.indices, 1),
     };
+  }
+
+  function readBlink(buffer, vertexCount) {
+    const data = new DataView(buffer);
+    const stride = 16;
+    if (data.byteLength % stride !== 0) throw new Error("Invalid face blink extent.");
+    const deltas = new Float32Array(vertexCount * 3);
+    for (let offset = 0; offset < data.byteLength; offset += stride) {
+      const vertex = data.getUint32(offset, true);
+      if (vertex >= vertexCount) throw new Error("Invalid face blink vertex.");
+      for (let axis = 0; axis < 3; axis += 1) {
+        deltas[vertex * 3 + axis] = data.getFloat32(offset + 4 + axis * 4, true);
+      }
+    }
+    if (!deltas.every(Number.isFinite)) throw new Error("Nonfinite face blink displacement.");
+    return deltas;
   }
 
   function readEyeRims({ positions, indices }) {
@@ -150,22 +169,29 @@ async function createEyeCastRenderer(canvas, assets) {
     const pointBytes = coordinates * 4;
     // Each entry describes one left/right pair in the native curve asset.
     const styles = [
-      { width: 1, color: [42, 32, 61] },
-      { width: .5, color: [135, 106, 91] },
-      { width: 2.5, color: [200, 87, 116] },
-      { width: 2.5, color: [0, 0, 0] },
+      { layer: "brows", width: 1, color: [42, 32, 61] },
+      { layer: "outline", width: .5, color: [135, 106, 91] },
+      { layer: "pink", width: 2.5, color: [200, 87, 116] },
+      { layer: "black", width: 2.5, color: [0, 0, 0] },
     ];
     // The four lid strokes have blink offsets after the neutral paths.
     const blinkCurves = 4;
     if (data.byteLength !== (styles.length * 2 + blinkCurves) * samples * pointBytes) {
       throw new Error("Invalid authored eye stroke extent.");
     }
+    if (browBlink && browBlink.byteLength !== 2 * samples * pointBytes) {
+      throw new Error("Invalid brow blink extent.");
+    }
+    const browDeltas = browBlink && new DataView(browBlink);
 
-    return styles.map(({ width, color }, pair) => {
+    return styles.map(({ layer, width, color }, pair) => {
       const positions = [];
       const indices = [];
+      const blinkDelta = [];
+      const deltas = pair === 0 ? browDeltas : withBlink && pair >= 2 ? data : null;
       for (let eye = 0; eye < 2; eye += 1) {
         const start = (pair * 2 + eye) * samples;
+        const deltaStart = pair === 0 ? start : start + (styles.length * 2 - blinkCurves) * samples;
         const points = Array.from({ length: samples }, (_, index) =>
           Array.from({ length: coordinates }, (_, axis) =>
             data.getFloat32((start + index) * pointBytes + axis * 4, true)));
@@ -191,6 +217,11 @@ async function createEyeCastRenderer(canvas, assets) {
           const span = .00055 + (.0013 - .00055) * t * t * (3 - 2 * t);
           const scale = span * width / (2 * tangent);
           positions.push(x - sideX * scale, y - sideY * scale, z, x + sideX * scale, y + sideY * scale, z);
+          if (deltas) {
+            const offset = (deltaStart + index) * pointBytes;
+            const delta = [0, 1, 2].map(axis => deltas.getFloat32(offset + axis * 4, true));
+            blinkDelta.push(...delta, ...delta);
+          }
           if (index + 1 < samples) {
             const a = first + index * 2;
             indices.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
@@ -200,12 +231,14 @@ async function createEyeCastRenderer(canvas, assets) {
       return {
         positions: new Float32Array(positions),
         indices: new Uint32Array(indices),
+        blinkDelta: blinkDelta.length ? new Float32Array(blinkDelta) : undefined,
         color,
+        layer,
       };
     });
   }
 
-  function readLashes(buffer) {
+  function readLashes(buffer, faceBlink) {
     const data = new DataView(buffer);
     const vertexCount = 30;
     const stride = 32;
@@ -216,7 +249,22 @@ async function createEyeCastRenderer(canvas, assets) {
       throw new Error("Nonfinite authored lash positions.");
     }
     const indices = Uint32Array.from({ length: vertexCount }, (_, index) => index);
-    return { positions, indices, color: [0, 0, 0] };
+    const blinkDelta = faceBlink && new Float32Array(vertexCount * 3);
+    if (blinkDelta) {
+      for (let vertex = 0; vertex < vertexCount; vertex += 1) {
+        const offset = vertex * stride;
+        const [a, b, c] = [12, 16, 20].map(start => data.getUint32(offset + start, true));
+        const u = data.getFloat32(offset + 24, true);
+        const v = data.getFloat32(offset + 28, true);
+        for (let axis = 0; axis < 3; axis += 1) {
+          // The authored offset is fixed. Only the skin mount deforms.
+          blinkDelta[vertex * 3 + axis] = faceBlink[a * 3 + axis] * u + faceBlink[b * 3 + axis] * v
+            + faceBlink[c * 3 + axis] * (1 - u - v);
+        }
+      }
+      if (!blinkDelta.every(Number.isFinite)) throw new Error("Invalid lash blink attachment.");
+    }
+    return { positions, indices, blinkDelta, color: [0, 0, 0], layer: "lashes" };
   }
 
   // Register each iris to the same face landmarks as native playback.
@@ -296,6 +344,11 @@ async function createEyeCastRenderer(canvas, assets) {
     layout(location = 0) in vec3 aPosition;
     layout(location = 1) in vec3 aNormal;
     layout(location = 2) in vec2 aUv;
+    ${withBlink ? `
+      layout(location = 3) in vec3 aBlinkDelta;
+      uniform float uBlink;
+      uniform float uEyeRecess;
+    ` : ""}
     uniform mat4 uView;
     uniform vec2 uEyeCenter;
     out vec2 vEye;
@@ -307,7 +360,9 @@ async function createEyeCastRenderer(canvas, assets) {
       vUv = aUv;
       vNormal = aNormal;
       ${withEyeRim ? "vBindPosition = aPosition;" : ""}
-      gl_Position = uView * vec4(aPosition, 1.0);
+      vec3 position = aPosition;
+      ${withBlink ? "position += aBlinkDelta * uBlink + vec3(0.0, 0.0, uEyeRecess);" : ""}
+      gl_Position = uView * vec4(position, 1.0);
     }`;
   const fragmentSource = `#version 300 es
     precision highp float;
@@ -478,11 +533,15 @@ async function createEyeCastRenderer(canvas, assets) {
   const rimUniforms = withEyeRim ? Object.fromEntries([
     "Metric", "Reach", "Fade", "Strength", "Mask",
   ].map(name => [name, gl.getUniformLocation(program, "uRim" + name)])) : null;
+  const blinkUniforms = withBlink ? {
+    amount: gl.getUniformLocation(program, "uBlink"),
+    recess: gl.getUniformLocation(program, "uEyeRecess"),
+  } : null;
 
-  function mesh({ positions, normals, uv, indices }) {
+  function mesh({ positions, normals, uv, indices, blinkDelta }) {
     const vao = gl.createVertexArray();
     gl.bindVertexArray(vao);
-    for (const [location, components, values] of [[0, 3, positions], [1, 3, normals], [2, 2, uv]]) {
+    for (const [location, components, values] of [[0, 3, positions], [1, 3, normals], [2, 2, uv], [3, 3, blinkDelta]]) {
       if (!values) continue;
       const buffer = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
@@ -508,6 +567,7 @@ async function createEyeCastRenderer(canvas, assets) {
   }
 
   const faceData = readFace(model);
+  if (withBlink) faceData.blinkDelta = readBlink(blink, faceData.positions.length / 3);
   if (withEyeRim) {
     const { points, low, high } = readEyeRims(faceData);
     gl.useProgram(program);
@@ -517,10 +577,10 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.uniform3fv(gl.getUniformLocation(program, "uRimSkin"), linearTint("#daab93"));
   }
   const face = mesh(faceData);
-  const decorations = [...readStrokes(curves), readLashes(lashes)].map(({ color, ...geometry }) => ({
-    ...mesh(geometry),
-    color: color.map(component => component / 255),
-  }));
+  const strokes = readStrokes(curves);
+  const lashMarks = readLashes(lashes, faceData.blinkDelta);
+  const decorations = (withBlink ? [lashMarks, ...strokes] : [...strokes, lashMarks])
+    .map(({ color, layer, ...geometry }) => ({ ...mesh(geometry), layer, color: color.map(component => component / 255) }));
   const eyes = readSurfaces(surfaces).map((surface, eye) => {
     const mapping = eyeMapping(anchors[eye], faceData.positions, eye === 0 ? 1 : -1);
     const [x, y] = mapping.center;
@@ -725,6 +785,12 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.enable(gl.DEPTH_TEST);
     gl.useProgram(program);
     gl.uniformMatrix4fv(uniforms.View, false, view(state));
+    const closure = withBlink ? state.blink ?? 0 : 0;
+    const visible = layer => !withBlink || state.layers?.[layer] !== false;
+    if (blinkUniforms) {
+      gl.uniform1f(blinkUniforms.amount, closure);
+      gl.uniform1f(blinkUniforms.recess, 0);
+    }
     gl.uniform1i(uniforms.Layer, 0);
     if (rimUniforms) {
       const rim = state.rim;
@@ -749,7 +815,7 @@ async function createEyeCastRenderer(canvas, assets) {
       gl.uniform1f(rimUniforms.Strength, rim.strength);
       gl.uniform1i(rimUniforms.Mask, state.rimMask ? 1 : 0);
     }
-    renderMesh(face);
+    if (visible("face")) renderMesh(face);
     if (rimUniforms && state.rimMask) return;
 
     const style = Number(state.style);
@@ -773,7 +839,11 @@ async function createEyeCastRenderer(canvas, assets) {
     const gaze = gazeOffset(state);
     const [gazeX, gazeY] = gaze;
     gl.uniform2f(uniforms.HighlightGaze, -gazeX / unit, -gazeY / unit);
-    for (const [index, eye] of eyes.entries()) {
+    if (blinkUniforms) {
+      gl.uniform1f(blinkUniforms.recess, .0014 * 4 * closure * (1 - closure));
+    }
+    const drawnEyes = closure < .98 && visible("eyes") ? eyes : [];
+    for (const [index, eye] of drawnEyes.entries()) {
       gl.uniform2f(uniforms.EyeCenter, eye.center[0], eye.center[1]);
       gl.uniform2fv(uniforms.Direction, gradientDirection(index, state.angle));
       gl.uniform2fv(uniforms.Gaze, eye.toIris(gazeX, gazeY));
@@ -788,8 +858,14 @@ async function createEyeCastRenderer(canvas, assets) {
       renderMesh(eye);
     }
 
+    if (blinkUniforms) gl.uniform1f(blinkUniforms.recess, 0);
     gl.uniform1i(uniforms.Layer, 2);
     for (const decoration of decorations) {
+      if (!visible(decoration.layer)) continue;
+      if (blinkUniforms && browBlink) {
+        const gain = decoration.layer === "brows" ? state.browFollow ?? 0 : 1;
+        gl.uniform1f(blinkUniforms.amount, closure * gain);
+      }
       gl.uniform3fv(uniforms.Stroke, decoration.color);
       renderMesh(decoration);
     }

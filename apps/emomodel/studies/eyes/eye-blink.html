@@ -1,0 +1,205 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eye blink · Emomodel</title>
+<style>
+  :root { color-scheme: dark; font-family: system-ui, sans-serif; background: #100e16; color: #eee8f5; }
+  * { box-sizing: border-box; }
+  body { margin: 0; }
+  header, main { width: min(100% - 2rem, 76rem); margin-inline: auto; }
+  header { padding-block: 1.75rem 1rem; }
+  h1 { margin: 0 0 .4rem; font-size: clamp(1.7rem, 4vw, 2.45rem); line-height: 1.1; }
+  p { margin: 0; line-height: 1.5; color: #cabed7; }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(15rem, 19rem); gap: 1rem; padding-bottom: 2rem; }
+  figure { margin: 0; }
+  canvas { display: block; width: 100%; aspect-ratio: 1.95; background: #130f17; border: 1px solid #392e46; border-radius: .55rem; }
+  #status { padding-top: .55rem; }
+  #status:empty { display: none; }
+  .controls { display: grid; align-content: start; gap: .75rem; }
+  fieldset { display: grid; gap: .65rem; margin: 0; padding: .8rem; min-width: 0; border: 1px solid #392e46; border-radius: .55rem; background: #1a1524; }
+  legend { padding: 0 .3rem; font-weight: 650; }
+  .readout { display: flex; justify-content: space-between; gap: .4rem; align-items: baseline; }
+  .readout output { color: #ded0f0; font-size: .86rem; font-variant-numeric: tabular-nums; }
+  input { accent-color: #bfa0ea; }
+  input[type="range"] { margin: 0; width: 100%; min-height: 1.45rem; }
+  .playback { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
+  button { appearance: none; border: 1px solid #655175; border-radius: .35rem; background: #2b2038; color: inherit; font: inherit; min-height: 2.35rem; padding: .25rem .4rem; cursor: pointer; }
+  button:hover:not(:disabled) { background: #3a284d; }
+  button:disabled { opacity: .55; cursor: default; }
+  button:focus-visible, input:focus-visible { outline: 2px solid #cfb2f6; outline-offset: 3px; }
+  .rate { font-size: .8rem; color: #cabed7; }
+  .layers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem .5rem; }
+  .layers label { display: flex; align-items: center; gap: .38rem; min-height: 1.75rem; font-size: .9rem; }
+  .layers input { margin: 0; }
+  @media (max-width: 48rem) {
+    main { grid-template-columns: minmax(0, 1fr); }
+    .controls { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+  @media (max-width: 30rem) {
+    .controls { grid-template-columns: minmax(0, 1fr); }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Eye blink</h1>
+  <p>Step through the native blink and toggle layers to inspect the lid strokes.</p>
+</header>
+<main>
+  <figure>
+    <canvas id="preview" aria-label="Emomodel blink close-up"></canvas>
+    <p id="status" role="status">Loading the face mesh…</p>
+  </figure>
+  <aside class="controls" aria-label="Blink preview controls">
+    <fieldset>
+      <legend>Blink</legend>
+      <div class="readout"><label for="timeline">Time</label><output id="time" for="timeline"></output></div>
+      <input id="timeline" type="range" min="0" max="215" step="1" value="0">
+      <div class="playback">
+        <button id="play" type="button" disabled>Play</button>
+        <button id="closed" type="button">Closed</button>
+        <button id="previous" type="button" aria-label="Step back one millisecond">−1 ms</button>
+        <button id="next" type="button" aria-label="Step forward one millisecond">+1 ms</button>
+      </div>
+      <p class="rate">Playback is 12× slower than native.</p>
+      <div class="readout"><label for="brow-follow">Upper brow follow</label><output id="brow-amount" for="brow-follow"></output></div>
+      <input id="brow-follow" type="range" min="0" max="100" step="1" value="100" aria-describedby="brow-help">
+      <p class="rate" id="brow-help">0% matches native. 100% follows the nearest skin motion.</p>
+    </fieldset>
+    <fieldset>
+      <legend>View</legend>
+      <div class="readout"><label for="yaw">Head turn</label><output id="angle" for="yaw"></output></div>
+      <input id="yaw" type="range" min="-35" max="35" step="1" value="0">
+      <div class="layers" aria-label="Visible layers">
+        <label><input id="face" type="checkbox" checked> Face skin</label>
+        <label><input id="eyes" type="checkbox" checked> Eye surfaces</label>
+        <label><input id="brows" type="checkbox" checked> Brows</label>
+        <label><input id="outline" type="checkbox" checked> Outline</label>
+        <label><input id="pink" type="checkbox" checked> Pink lid stroke</label>
+        <label><input id="black" type="checkbox" checked> Black lid stroke</label>
+        <label><input id="lashes" type="checkbox" checked> Lashes</label>
+      </div>
+    </fieldset>
+  </aside>
+</main>
+<script src="eye-cast-renderer.js"></script>
+<script>
+  "use strict";
+
+  const assets = {
+    model: "../../assets/AvatarSample_B.glb",
+    surfaces: "../../assets/eye-surfaces.bin",
+    atlas: "../../assets/lily-eyes.png",
+    curves: "../../assets/eye-highlight-curves.bin",
+    lashes: "../../assets/eye-lash-triangles.bin",
+    blink: "../../assets/AvatarSample_B-blink.bin",
+    browBlink: "brow-blink-offsets.bin",
+    eyeRimTint: true,
+  };
+  const rim = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
+  const layerIds = ["face", "eyes", "brows", "outline", "pink", "black", "lashes"];
+  const closeEnd = 70;
+  const openStart = 105;
+  const duration = 215;
+  const playbackSlowdown = 12;
+  const get = id => document.getElementById(id);
+  const canvas = get("preview");
+  const timeline = get("timeline");
+  const play = get("play");
+  let renderer;
+  let time = 0;
+  let playback = null;
+  let frame = 0;
+
+  function ease(t) {
+    return t * t * (3 - 2 * t);
+  }
+
+  function closure(at) {
+    if (at < closeEnd) return ease(at / closeEnd);
+    if (at <= openStart) return 1;
+    return 1 - ease((at - openStart) / (duration - openStart));
+  }
+
+  function phase(at) {
+    if (at === 0 || at === duration) return "Open";
+    if (at < closeEnd) return "Closing";
+    if (at <= openStart) return "Closed";
+    return "Opening";
+  }
+
+  function redraw() {
+    if (!frame) frame = requestAnimationFrame(present);
+  }
+
+  function setPlayback(value) {
+    playback = value;
+    play.textContent = playback ? "Pause" : "Play";
+  }
+
+  function present(now) {
+    frame = 0;
+    if (playback) {
+      time = Math.min(duration, playback.from + Math.max(0, now - playback.started) / playbackSlowdown);
+      if (time === duration) setPlayback(null);
+    }
+
+    const displayedTime = Math.round(time);
+    const label = `${displayedTime} ms · ${phase(time)}`;
+    timeline.value = displayedTime;
+    timeline.setAttribute("aria-valuetext", label);
+    get("time").value = label;
+    const yaw = get("yaw").valueAsNumber;
+    get("angle").value = `${yaw}°`;
+    const browFollow = get("brow-follow").valueAsNumber;
+    get("brow-amount").value = `${browFollow}%`;
+    renderer?.draw({
+      blink: closure(time), browFollow: browFollow / 100, yaw, rim,
+      layers: Object.fromEntries(layerIds.map(id => [id, get(id).checked])),
+      style: 0, gazeX: 0, gazeY: 0, angle: -1,
+      offset: -.21, feather: .55, strength: .76, enabled: true, tint: "#6c527c",
+    });
+    if (playback) redraw();
+  }
+
+  function seek(target) {
+    setPlayback(null);
+    time = Math.min(duration, Math.max(0, target));
+    redraw();
+  }
+
+  play.addEventListener("click", () => {
+    if (playback) {
+      setPlayback(null);
+    } else {
+      if (time === duration) time = 0;
+      setPlayback({ from: time, started: performance.now() });
+    }
+    redraw();
+  });
+  timeline.addEventListener("input", () => seek(timeline.valueAsNumber));
+  get("closed").addEventListener("click", () => seek(Math.round((closeEnd + openStart) / 2)));
+  get("previous").addEventListener("click", () => seek(Math.round(time) - 1));
+  get("next").addEventListener("click", () => seek(Math.round(time) + 1));
+  get("yaw").addEventListener("input", redraw);
+  get("brow-follow").addEventListener("input", redraw);
+  layerIds.forEach(id => get(id).addEventListener("change", redraw));
+
+  redraw();
+  createEyeCastRenderer(canvas, assets).then(result => {
+    renderer = result;
+    play.disabled = false;
+    get("status").textContent = "";
+    new ResizeObserver(redraw).observe(canvas);
+    redraw();
+  }).catch(error => {
+    get("status").textContent = location.protocol === "file:" && !assets.model.startsWith("data:")
+      ? "Open the standalone preview or serve this study over local HTTP."
+      : error.message;
+    console.error(error);
+  });
+</script>
+</body>
+</html>

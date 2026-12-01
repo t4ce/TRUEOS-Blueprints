@@ -352,6 +352,9 @@ Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
 The Face Skin around each eye opening has a narrow white cosmetic tint. It
 fades into the surrounding skin and follows the eyelids during blinks.
 Adjust the three stretches and Z rotation in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
+Step through the [blink study](studies/eyes/eye-blink.html) and toggle the lid
+strokes and lash triangles individually. Its Upper brow follow slider scales
+the motion sampled from the face skin under the two authored brow curves.
 
 The default skin preview also samples a [32 × 32 belly normal crop](assets/AvatarSample_B-belly-normal.png)
 from the authored body atlas. It adds the original navel relief to the nearby

@@ -63,7 +63,7 @@ def lid_deltas(paths):
         for sample in samples:
             hit, _, triangle, distance = skin.find_nearest(Vector(sample))
             if hit is None or distance > 0.008:
-                raise ValueError(f"eyelid stroke sample is too far from the face: {sample}")
+                raise ValueError(f"eye stroke sample is too far from the face: {sample}")
             indices = triangles[triangle]
             moved = barycentric_transform(hit, *(positions[i] for i in indices), *(closed[i] for i in indices))
             yield moved - hit
@@ -71,8 +71,16 @@ def lid_deltas(paths):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--output", type=Path, default=OUTPUT)
+    output = parser.add_mutually_exclusive_group()
+    output.add_argument("--output", type=Path, default=OUTPUT)
+    output.add_argument("--brow-preview-output", type=Path, help="Export blink offsets for EyeLCurve and EyeRCurve")
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
+    if args.brow_preview_output is not None:
+        brows = [list(curve_samples(name)) for name in CURVES[:2]]
+        args.brow_preview_output.write_bytes(
+            b"".join(struct.pack("<3f", *delta) for delta in lid_deltas(brows))
+        )
+        return
     paths = [list(curve_samples(name)) for name in CURVES + LIDS]
     payload = b"".join(struct.pack("<3f", *sample) for path in paths for sample in path)
     payload += b"".join(struct.pack("<3f", *delta) for delta in lid_deltas(paths[len(CURVES):]))
