@@ -125,7 +125,6 @@ const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
-const KEY_O: u16 = 0x12;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
@@ -1644,7 +1643,6 @@ async fn play(
                                 }
                             }
                             TOP_ROW_8 => camera_requested = Some(CameraPreset::Hair),
-                            KEY_O => outline_levels.cycle(outline_scene),
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
                                     tops.roll_full_outfit(

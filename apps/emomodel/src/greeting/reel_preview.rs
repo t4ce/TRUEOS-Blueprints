@@ -83,7 +83,7 @@ const SPARK_EDGE: [Vec2; 8] = [
 const SPARK_VERTICES: usize = 1 + SPARK_EDGE.len();
 const SPARK_INDICES: usize = 3 * SPARK_EDGE.len();
 const HAIRBAND_ROW: usize = EYE_ROW + eye_detail::HEIGHT;
-const SKIN_CONTOUR_COLUMN: usize = hairband::WIDTH;
+const SKIN_CONTOUR_COLUMN: usize = ATLAS_WIDTHS[0] - 1;
 const CROSS_COLUMN: usize = hairband::WIDTH + 1;
 const BODY_MARKS_COLUMN: usize = CROSS_COLUMN + metal_wire::RAMP_WIDTH + 1;
 const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
@@ -124,7 +124,8 @@ const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
 
 const _: () = assert!(TOP_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
-const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
+const _: () = assert!(SKIN_CONTOUR_COLUMN < TEXTURED_ATLAS_WIDTHS[0]);
 const _: () = assert!(HEART_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(STAR_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(LIGHT_ROW + top::COVERAGE_ROWS <= EYE_ROW);
@@ -1661,14 +1662,12 @@ impl<'a> Preview<'a> {
         if textured_hair {
             palette.set_texture_height(TEXTURED_ATLAS_HEIGHT);
         }
-        let contour_uv = (outline_level > 0).then(|| {
-            palette.set(
-                SKIN_CONTOUR_COLUMN,
-                HAIRBAND_ROW,
-                contour::skin_color(outline_level),
-            );
-            palette.texel_uv(SKIN_CONTOUR_COLUMN, HAIRBAND_ROW)
-        });
+        palette.set(
+            SKIN_CONTOUR_COLUMN,
+            HEART_METAL_ROW,
+            contour::skin_color(outline_level),
+        );
+        let contour_uv = palette.texel_uv(SKIN_CONTOUR_COLUMN, HEART_METAL_ROW);
         let hair_colors = back_hair::saiyajin_colors(hair_power);
         if self.hair_enabled {
             let colors = sky.satin_line_colors(hair_colors, pose.head_from_bind.z_axis.truncate());
@@ -2182,6 +2181,31 @@ impl<'a> Preview<'a> {
             );
             phases.hair_ns += clock::monotonic_nanos() - hair_started;
         }
+        let skin_visible = |index: u32| {
+            !(index as usize)
+                .checked_sub(self.body_start)
+                .and_then(|index| self.top_rows.get(index))
+                .is_some_and(|&row| {
+                    let row = row as usize;
+                    row == SHOE_VERTEX_ROW
+                        || paints_outfit
+                            && self.top_appearance.opacity >= 1.0
+                            && self.top_appearance.style.surface_at_row(row) != Surface::Skin
+                })
+        };
+        for contour in &self.skin_contours {
+            contour.append(
+                back,
+                view_projection,
+                viewport,
+                |index| Vec3::from_array(position_at(index as usize)),
+                skin_visible,
+                contour_uv,
+                output,
+                &mut self.indices,
+            );
+        }
+        next_vertex = (output.len() / VERTEX_BYTES) as u32;
         let mut append = |position: Vec3, uv: [f32; 2]| {
             append_clip_vertex(output, view_projection.transform_point3(position), uv);
         };
@@ -2355,32 +2379,6 @@ impl<'a> Preview<'a> {
                 [u0, v0],
                 [u1, v1],
             );
-        }
-        if let Some(uv) = contour_uv {
-            let skin_visible = |index: u32| {
-                !(index as usize)
-                    .checked_sub(self.body_start)
-                    .and_then(|index| self.top_rows.get(index))
-                    .is_some_and(|&row| {
-                        let row = row as usize;
-                        row == SHOE_VERTEX_ROW
-                            || paints_outfit
-                                && self.top_appearance.opacity >= 1.0
-                                && self.top_appearance.style.surface_at_row(row) != Surface::Skin
-                    })
-            };
-            for contour in &mut self.skin_contours {
-                contour.append(
-                    back,
-                    view_projection,
-                    viewport,
-                    |index| Vec3::from_array(position_at(index as usize)),
-                    skin_visible,
-                    uv,
-                    output,
-                    &mut self.indices,
-                );
-            }
         }
         Ok(([width, height], camera_pose, camera))
     }

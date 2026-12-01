@@ -18,7 +18,7 @@ use trueos::vshell::{self, TerminalLease};
 
 use super::{
     FrameBudget,
-    outline_level::{self, MAX_LEVEL, MIN_LEVEL},
+    outline_level::{MAX_LEVEL, MIN_LEVEL},
     sky_light::{DEFAULT_KELVIN, Key, Levels, MAX_KELVIN, MIN_KELVIN},
 };
 
@@ -267,11 +267,6 @@ impl SkyControls {
                         KeyCode::Char('m') => {
                             if let Some(msaa) = &mut self.msaa {
                                 msaa.toggle();
-                            }
-                        }
-                        KeyCode::Char('o') => {
-                            if let Some(level) = self.outline_choice.or(self.outline_level) {
-                                self.outline_choice = Some(outline_level::next(level));
                             }
                         }
                         _ => (),

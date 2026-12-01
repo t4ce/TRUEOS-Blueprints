@@ -1,4 +1,4 @@
-pub(super) use procedural_hair::contour::{MAX_LEVEL, MIN_LEVEL, next_level as next};
+pub(super) use procedural_hair::contour::{MAX_LEVEL, MIN_LEVEL};
 
 #[derive(Clone, Copy)]
 pub(super) enum Scene {
@@ -21,7 +21,7 @@ pub(super) struct OutlineLevels([u8; 3]);
 
 impl Default for OutlineLevels {
     fn default() -> Self {
-        Self([MIN_LEVEL, MAX_LEVEL, MAX_LEVEL])
+        Self([MIN_LEVEL, MAX_LEVEL, 4])
     }
 }
 
@@ -32,10 +32,6 @@ impl OutlineLevels {
 
     pub(super) fn select(&mut self, scene: Scene, level: u8) {
         self.0[scene as usize] = level.clamp(MIN_LEVEL, MAX_LEVEL);
-    }
-
-    pub(super) fn cycle(&mut self, scene: Scene) {
-        self.select(scene, next(self.level(scene)));
     }
 }
 
@@ -51,15 +47,15 @@ mod tests {
         let saiyajin = Scene::active(true, true);
 
         assert_eq!(levels.level(normal), 2);
-        assert_eq!(levels.level(butterfly), 5);
+        assert_eq!(levels.level(butterfly), 4);
         assert_eq!(levels.level(saiyajin), 5);
 
-        levels.cycle(normal);
-        levels.select(butterfly, 4);
-        levels.cycle(saiyajin);
+        levels.select(normal, 3);
+        levels.select(butterfly, 5);
+        levels.select(saiyajin, 2);
 
         assert_eq!(levels.level(Scene::active(false, false)), 3);
-        assert_eq!(levels.level(Scene::active(false, true)), 4);
+        assert_eq!(levels.level(Scene::active(false, true)), 5);
         assert_eq!(levels.level(Scene::active(true, false)), 2);
     }
 }

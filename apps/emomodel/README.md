@@ -166,9 +166,9 @@ patches continue to follow the current light. Switch between Off and On after
 the outfit settles to compare CPU frame time and presented FPS.
 
 The animated avatar uses the Combined selective contour at level 2 by
-default. Select levels 2 through 5 in Shell3's **Outline** row, or press `O`
-in the avatar window or Shell3 to cycle them. The row highlights the active
-level. Saiyajin and Butterfly lighting use level 5.
+default. Click a level from 2 through 5 in Shell3's **Outline** row to change
+it. The row highlights the active level. Firefly lighting uses level 4, and
+Saiyajin uses level 5.
 
 The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
