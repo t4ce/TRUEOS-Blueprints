@@ -31,6 +31,7 @@ use super::{
     lighting_shadow::Shadow,
     live_butterfly::{self, BUTTERFLIES_PER_SKETCH, Birth, FlightLight, LiveButterfly},
     metal_wire,
+    mouth_motion::MouthMotion,
     outline_level::OFF_LEVEL,
     pupil::{self, Stage},
     reel::{GROUND_Y, PlacedPose, Reel},
@@ -548,6 +549,7 @@ pub(super) struct Preview<'a> {
     lash_triangles: EyeLashTriangles,
     iris: EyeSprite,
     eyes: EyeMotion,
+    mouth: MouthMotion,
     pupil: pupil::Transition,
     body_start: usize,
     hair_enabled: bool,
@@ -645,6 +647,10 @@ impl<'a> Preview<'a> {
             mesh.material_vertices[0].clone(),
             mesh.material_vertices[3].clone(),
             trueos::rng::u64() ^ clock::monotonic_nanos(),
+        )?;
+        let mouth = MouthMotion::new(
+            mesh.material_vertices[0].clone(),
+            mesh.material_vertices[3].clone(),
         )?;
         let body_tint = BodyTint::load(
             glb,
@@ -907,6 +913,7 @@ impl<'a> Preview<'a> {
             lash_triangles,
             iris,
             eyes,
+            mouth,
             pupil: pupil::Transition::default(),
             body_start,
             hair_enabled: true,
@@ -1153,6 +1160,11 @@ impl<'a> Preview<'a> {
     pub(super) fn toggle_hair_texture(&mut self) -> bool {
         self.hair_texture_enabled = !self.hair_texture_enabled;
         self.hair_texture_enabled
+    }
+
+    pub(super) fn toggle_mouth(&mut self, now_ns: u64) {
+        let open = self.mouth.toggle(now_ns);
+        report(format_args!("avatar mouth open={open}"));
     }
 
     pub(super) fn set_top(
@@ -2009,13 +2021,16 @@ impl<'a> Preview<'a> {
             self.trim_texture_width = Some(width as usize);
         }
         let skin_started = clock::monotonic_nanos();
+        let mouth_opening = self.mouth.amount(now_ns);
         let position_at = |index| {
-            self.eyes.position(
+            let position = self.eyes.position(
                 index,
                 self.short_hair.position_at(index, pose.positions),
                 pose.head_from_bind,
                 eyes.blink,
-            )
+            );
+            self.mouth
+                .position(index, position, pose.head_from_bind, mouth_opening)
         };
         let hair_start = self.mesh.material_vertices[2].start;
         let hair_position = |index| {
@@ -2147,7 +2162,7 @@ impl<'a> Preview<'a> {
                     };
                     let lit = match fire.zip(emitter.as_ref()) {
                         Some((fire, emitter)) => {
-                            let position = Vec3::from_array(pose.positions[index]);
+                            let position = Vec3::from_array(position_at(index));
                             let light = base * ambient
                                 + emitter.at(position).direct(normal, base) * fire.gain;
                             if fire.mix < 1.0 {

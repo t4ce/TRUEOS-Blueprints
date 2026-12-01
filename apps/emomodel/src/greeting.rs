@@ -71,6 +71,7 @@ mod lico_graph;
 mod lighting_shadow;
 mod live_butterfly;
 mod metal_wire;
+mod mouth_motion;
 mod normal_detail;
 mod outline_level;
 mod pelvis_detail;
@@ -131,6 +132,7 @@ const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
+const KEY_J: u16 = 0x0d;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_6: u16 = 0x23;
@@ -1643,6 +1645,11 @@ async fn play(
                             && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0 =>
                     {
                         match event.key_code {
+                            KEY_J => {
+                                if let Playback::Reel(preview) = &mut *playback {
+                                    preview.toggle_mouth(clock::monotonic_nanos());
+                                }
+                            }
                             TOP_ROW_1 => butterfly_requested = true,
                             TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
                             TOP_ROW_6 => plask_requested = !plask_requested,

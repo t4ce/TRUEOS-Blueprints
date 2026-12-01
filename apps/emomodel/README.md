@@ -254,10 +254,10 @@ The separate `base-color` study can load `AvatarSample_B_Greeting.glb` under
 `/apps/emomodel` or `--root`. It bakes positions and authored skin normals at
 45 Hz and interpolates 10 Hz hair samples. The live opening samples its current
 pose and reuses one set of draw buffers.
-The Picasso draws include body skin, face skin, eyes, mouth,
-and hair. The face holds its neutral expression and follows the head joint
-during playback. Each frame draws lit skin and flat-color parts from the same
-retained pose with shared depth and back-face culling. The skin samples a
+The Picasso draws include body skin, face skin, eyes, mouth, and hair. The
+face follows the head joint during playback. Each frame draws lit skin and
+flat-color parts from the same retained pose with shared depth and back-face
+culling. The skin samples a
 generated 64 × 64 lookup that refreshes with the camera and sky levels. Two
 1024 × 1024 RGB normal atlases from AvatarSample_B add face and body detail.
 Startup decodes them to RGBA8 and samples them at the original skin UVs in
@@ -319,6 +319,11 @@ Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
 Select the live avatar window and move the pointer to direct its gaze.
 The lids blink every 5–10 seconds using AvatarSample_B's closed-eye shape.
+Press `J` in the live avatar window to open or close the mouth over 220 ms.
+The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
+`Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Blink and gaze continue independently.
+To regenerate the mouth offsets, run `python3 tools/build_mouth_motion.py`
+with the original baked AvatarSample_B VRM used to derive the embedded mesh.
 
 The lit avatar gets its ear color from the skin mesh. The
 [ear height map](assets/AvatarSample_B-ear-height.png) adds soft folds to the
@@ -397,6 +402,13 @@ without network or filesystem writes. Run `setup` to prepare an expression
 model. It defaults to `auto`, which reuses a valid bundle or tries 8m, 32m, and
 4m in order. An explicit ID tries only that model.
 
+## Blender source
+
+Open [AvatarSample_B.blend](source/AvatarSample_B.blend) to edit the avatar.
+The file contains its textures and Geometry Nodes groups. The scripts in
+`tools/` export the authored eye details, hair ornaments, skirt heart, and
+toenails for the native renderer.
+
 ## Embedded humanoid
 
 The Blueprint embeds [AvatarSample_B.glb](assets/AvatarSample_B.glb). `emomodel
@@ -415,10 +427,12 @@ source geometry. The Blender
 body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer
 compacts the vertices referenced by each draw. The 54 humanoid node mappings
-are in `extras.humanoidBones`. The GLB uses plain materials and contains
-zero textures, facial morph targets, or animation clips. The source VRM
-contains a joint hierarchy and bind data for posing but no glTF animation
-tracks. The body and face sections total 13,618 triangles and can be selected
+are in `extras.humanoidBones`. The GLB stores the rig hierarchy, joint weights,
+and inverse bind matrices. TRUEOS reads that rig and applies joint poses at
+runtime. The authoring `.blend` contains the modeling meshes and curves. The
+GLB uses plain materials and carries no textures, morph targets, or animation
+clips. Blink and mouth morphs ship as separate vertex-offset assets. The body
+and face sections total 13,618 triangles and can be selected
 for a body-only preview. The twenty authored `SurfCircle` outlines fill in
 opaque white. The fingernails follow their fingertip joints, and the toenails
 follow their foot's ToeBase joint. The toe outlines are `F1/12` through

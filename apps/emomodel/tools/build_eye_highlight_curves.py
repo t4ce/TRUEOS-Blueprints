@@ -1,6 +1,6 @@
 """Bake the authored eye strokes into avatar bind coordinates.
 
-Run with Blender: blender -b --disable-autoexec final-source.blend \
+Run with Blender: blender -b --disable-autoexec source/AvatarSample_B.blend \
     --python-exit-code 1 --python tools/build_eye_highlight_curves.py
 """
 

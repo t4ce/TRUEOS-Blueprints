@@ -1,6 +1,6 @@
 """Bake the authored lower lash triangles and their face skin attachments.
 
-Run with Blender: blender -b --disable-autoexec final-source.blend \
+Run with Blender: blender -b --disable-autoexec source/AvatarSample_B.blend \
     --python-exit-code 1 --python tools/build_eye_lash_triangles.py
 """
 
