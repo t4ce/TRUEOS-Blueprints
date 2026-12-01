@@ -565,7 +565,10 @@ impl Animation {
     }
 
     fn adapt_legacy_clip_body(&self, clip: &mut Self, materials: &[&str]) {
-        use crate::mesh::{BODY_MATERIAL, LEGACY_BODY_VERTICES, TOENAIL_VERTICES};
+        use crate::mesh::{
+            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_WITH_TOENAILS,
+            LEGACY_BODY_VERTICES,
+        };
 
         let Some(body) = materials.iter().position(|&name| name == BODY_MATERIAL) else {
             return;
@@ -583,12 +586,14 @@ impl Animation {
             legacy.joints = canonical.joints;
             legacy.weights = canonical.weights;
         }
-        if legacy.len() == LEGACY_BODY_VERTICES
-            && canonical.len() == LEGACY_BODY_VERTICES + TOENAIL_VERTICES
+        if matches!(
+            legacy.len(),
+            LEGACY_BODY_VERTICES | BODY_VERTICES_WITH_TOENAILS
+        ) && canonical.len() == AUTHORED_BODY_VERTICES
         {
-            // The installed clip supplies the motion. Match its original skin
-            // records, supplying only the appended toes from the embedded rig.
-            legacy.extend_from_slice(&canonical[LEGACY_BODY_VERTICES..]);
+            // Installed clips can predate the added toes, leg vertices, or both.
+            // Their existing skin records are still checked against the embedded rig.
+            legacy.extend_from_slice(&canonical[legacy.len()..]);
         }
     }
 
@@ -1185,27 +1190,59 @@ mod tests {
     }
 
     #[test]
-    fn legacy_motion_accepts_missing_toenails_and_still_checks_the_existing_body() {
-        use crate::mesh::{BODY_MATERIAL, LEGACY_BODY_VERTICES, TOENAIL_VERTICES};
+    fn legacy_motion_fills_known_body_suffixes_and_still_checks_the_existing_skin() {
+        use crate::mesh::{
+            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_WITH_TOENAILS,
+            LEGACY_BODY_VERTICES,
+        };
 
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let materials = [BODY_MATERIAL];
         let canonical = Animation::load_rig(&asset, &materials).unwrap();
-        let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
-        let vertices = &mut legacy.sections[0].vertices;
-        assert_eq!(vertices.len(), LEGACY_BODY_VERTICES + TOENAIL_VERTICES);
-        vertices.truncate(LEGACY_BODY_VERTICES);
-        assert!(!canonical.compatible_rig(&legacy));
-        canonical.adapt_legacy_clip_body(&mut legacy, &materials);
-        assert!(canonical.compatible_rig(&legacy));
+        assert_eq!(canonical.sections[0].vertices.len(), AUTHORED_BODY_VERTICES);
+        for prefix in [LEGACY_BODY_VERTICES, BODY_VERTICES_WITH_TOENAILS] {
+            let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
+            legacy.sections[0].vertices.truncate(prefix);
+            assert!(!canonical.compatible_rig(&legacy));
+            canonical.adapt_legacy_clip_body(&mut legacy, &materials);
+            assert!(canonical.compatible_rig(&legacy));
 
-        let vertices = &mut legacy.sections[0].vertices;
-        vertices.truncate(LEGACY_BODY_VERTICES);
-        vertices[0].weights[0] *= 0.5;
+            let vertices = &mut legacy.sections[0].vertices;
+            vertices.truncate(prefix);
+            vertices[prefix - 1].weights[0] *= 0.5;
+            canonical.adapt_legacy_clip_body(&mut legacy, &materials);
+            assert!(!canonical.matches_rig(&legacy, |a, b| {
+                a.joints == b.joints && a.weights == b.weights
+            }));
+        }
+
+        let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
+        legacy.sections[0]
+            .vertices
+            .truncate(BODY_VERTICES_WITH_TOENAILS - 1);
         canonical.adapt_legacy_clip_body(&mut legacy, &materials);
-        assert!(!canonical.matches_rig(&legacy, |a, b| {
-            a.joints == b.joints && a.weights == b.weights
-        }));
+        assert!(!canonical.compatible_rig(&legacy));
+    }
+
+    #[test]
+    fn authored_leg_uv_seams_share_skin_weights() {
+        use crate::mesh::{BODY_MATERIAL, BODY_VERTICES_WITH_TOENAILS};
+
+        let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
+        let rig = Animation::load_rig(&asset, &[BODY_MATERIAL]).unwrap();
+        let leg = &rig.sections[0].vertices[BODY_VERTICES_WITH_TOENAILS..];
+        let mut seam_pairs = 0;
+        for (index, vertex) in leg.iter().enumerate() {
+            for other in leg[..index]
+                .iter()
+                .filter(|other| other.position == vertex.position)
+            {
+                assert_eq!(vertex.joints, other.joints);
+                assert_eq!(vertex.weights, other.weights);
+                seam_pairs += 1;
+            }
+        }
+        assert!(seam_pairs > 0);
     }
 
     #[test]
@@ -1323,8 +1360,7 @@ mod tests {
         }
 
         let body_start = 4_171;
-        let hair_start =
-            body_start + crate::mesh::LEGACY_BODY_VERTICES + crate::mesh::TOENAIL_VERTICES;
+        let hair_start = body_start + crate::mesh::AUTHORED_BODY_VERTICES;
         assert_eq!(neutral.len(), hair_start + HAIR_VERTICES);
         let dip = animation.sample_with_normals(0.64);
         assert!(

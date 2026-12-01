@@ -14,7 +14,9 @@ from prune_generated_short_hair import read_accessor, read_glb, replace_accessor
 
 BODY_MATERIAL = "N00_000_00_Body_00_SKIN (Instance)"
 BASE_VERTICES = 8_535
-BASE_TRIANGLES = 9_932
+LEGACY_BODY_TRIANGLES = 9_932
+BODY_TRIANGLES = 9_980
+UPPER_LEG_VERTICES = 34
 TOE_COUNT = 10
 RIM_POINTS = 24
 
@@ -85,17 +87,24 @@ def append_toes(document, binary):
             for i in range(RIM_POINTS):
                 corners.extend((start, start + 1 + i, start + 1 + (i + 1) % RIM_POINTS))
 
+    toe_end = BASE_VERTICES + len(positions)
+    position_accessor = document["accessors"][body["attributes"]["POSITION"]]
+    vertex_count = position_accessor["count"]
+    if vertex_count not in (BASE_VERTICES, toe_end, toe_end + UPPER_LEG_VERTICES):
+        raise ValueError(f"unexpected body vertex count: {vertex_count}")
+    base_triangles = BODY_TRIANGLES if vertex_count > toe_end else LEGACY_BODY_TRIANGLES
+
     replacements = {}
     accessor, layout, data = read_accessor(document, binary, body["indices"])
-    keep = BASE_TRIANGLES * 3 * layout.size
-    if len(data) > keep:
-        # A second export may replace the ten fans it generated earlier.
-        if [index for (index,) in layout.iter_unpack(data[keep:])] != corners:
-            raise ValueError("unexpected topology after the existing body and fingernails")
-    elif len(data) != keep:
+    keep = base_triangles * 3 * layout.size
+    if len(data) < keep:
         raise ValueError("missing canonical body triangles")
+    toe_indices = b"".join(layout.pack(i) for i in corners)
+    existing_toes = toe_indices if vertex_count >= toe_end else b""
+    if data[keep:] != existing_toes:
+        raise ValueError("unexpected topology after the existing body and fingernails")
     replace_accessor(
-        replacements, accessor, layout, bytes(data[:keep]) + b"".join(layout.pack(i) for i in corners)
+        replacements, accessor, layout, bytes(data[:keep]) + toe_indices
     )
 
     for attribute, rows in (
@@ -106,10 +115,13 @@ def append_toes(document, binary):
         ("JOINTS_0", joints),
     ):
         accessor, layout, data = read_accessor(document, binary, body["attributes"][attribute])
-        if accessor["count"] not in (BASE_VERTICES, BASE_VERTICES + len(positions)):
+        if accessor["count"] != vertex_count:
             raise ValueError(f"unexpected body attribute size for {attribute}")
         prefix = bytes(data[:BASE_VERTICES * layout.size])
-        replace_accessor(replacements, accessor, layout, prefix + b"".join(layout.pack(*row) for row in rows))
+        toes = b"".join(layout.pack(*row) for row in rows)
+        # The revised upper-leg rows follow the original toe slots.
+        suffix = bytes(data[toe_end * layout.size:])
+        replace_accessor(replacements, accessor, layout, prefix + toes + suffix)
     return replacements
 
 

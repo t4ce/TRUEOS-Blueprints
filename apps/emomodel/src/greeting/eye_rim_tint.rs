@@ -257,7 +257,10 @@ mod tests {
         let outside = [7, 11, 13, 17];
         let [r, g, b] = SKIN_SRGB;
         let skin = [r, g, b, 179];
-        let white = [255, 255, 255, skin[3]];
+        let white = [r, g, b].map(|channel| {
+            (f32::from(channel) + (255.0 - f32::from(channel)) * 0.87).round() as u8
+        });
+        let white = [white[0], white[1], white[2], skin[3]];
         let mut atlas = vec![outside; width * height];
         atlas[0] = skin;
         tint.write(atlas.as_flattened_mut(), [width, height], [1, 1], |_| {

@@ -78,7 +78,7 @@
         <input id="rotation-z" type="range" min="-180" max="180" step="1" value="-68">
       </div>
       <div class="slider"><label for="fade">Fade distance</label><output for="fade"></output>
-        <input id="fade" type="range" min=".5" max="4" step=".05" value="3.45">
+        <input id="fade" type="range" min=".5" max="4" step=".05" value="2.2">
       </div>
       <div class="slider"><label for="strength">Whitening strength</label><output for="strength"></output>
         <input id="strength" type="range" min="0" max="100" step="1" value="87">
@@ -112,7 +112,7 @@
   const form = document.querySelector("form");
   const get = id => document.getElementById(id);
   const value = id => get(id).valueAsNumber;
-  const baseline = { xScale: 1, yScale: 1, zScale: 1, rotationZ: 0, fadeMm: 1.9, strength: 1 };
+  const baseline = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
   const status = get("status");
   let renderers;
   let pending = 0;
