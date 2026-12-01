@@ -18,7 +18,9 @@ use super::{
     eye_highlight_curves::{self, EyeHighlightCurves},
     eye_lash_triangles::{self, EyeLashTriangles},
     eye_motion::EyeMotion,
+    eye_rim_tint::{self, EyeRimTint},
     eye_sprite::{self, EyeSprite},
+    face_lighting::{self, FaceLighting},
     fire_light::FireLight,
     floor, floor_material,
     foot_contact::FootProbe,
@@ -27,6 +29,7 @@ use super::{
     hairband::{self, Hairband},
     hand_contact::HandProbe,
     lico_graph::{DanceClueSnapshot, Observer},
+    lighting_shadow::Shadow,
     live_butterfly::{self, BUTTERFLIES_PER_SKETCH, Birth, FlightLight, LiveButterfly},
     metal_wire,
     pupil::{self, Stage},
@@ -41,6 +44,7 @@ use super::{
     skin_contour::SkinContour,
     skin_study::{self, Lighting, Material},
     skirt_heart,
+    sky_controls::LightingExperiments,
     sky_light::{Key, Levels, SkyLight},
     sky_palette,
 };
@@ -64,6 +68,7 @@ const LIGHT_SIZE: usize = skin_study::SIZE;
 const LIGHT_ROW: usize = floor_material::SWATCH_ROWS;
 const TOP_COLUMN: usize = LIGHT_SIZE + eye_sprite::SIZE + 2;
 const BODY_TINT_COLUMN: usize = TOP_COLUMN + light::DIFFUSE_WIDTH + 1;
+const EYE_RIM_COLUMN: usize = body_tint::BELLY_TILE_EXTENT[0] + 1;
 const EYE_ROW: usize = LIGHT_ROW + eye_sprite::SIZE;
 const SKY_COLUMN: usize = eye_detail::WIDTH + 1;
 const SPARK_COLUMN: usize = SKY_COLUMN + sky_palette::WIDTH;
@@ -107,6 +112,8 @@ const TEXTURED_ATLAS_WIDTHS: [usize; 1] = [short_hair_texture::WIDTH];
 const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
 const AURA_COLUMN: usize = ATLAS_WIDTHS[0];
 const CLOUD_ROW: usize = saiyajin_aura::HEIGHT;
+const FACE_LIGHT_COLUMN: usize = AURA_COLUMN + saiyajin_aura::WIDTH;
+const FACE_LIGHT_WIDTHS: [usize; 1] = [MAX_ATLAS_WIDTH];
 const AURA_ATLAS_WIDTHS: [usize; 2] = [AURA_COLUMN + saiyajin_aura::WIDTH, MAX_ATLAS_WIDTH];
 const MODE_BLEND_NS: u64 = 400_000_000;
 const SAIYAJIN_POWER_RAMP_NS: u64 = 700_000_000;
@@ -123,6 +130,11 @@ const OUTFIT_FIT_PERIOD_NS: u64 = SECOND_NS / 24;
 const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
 
 const _: () = assert!(TOP_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(EYE_RIM_COLUMN + eye_rim_tint::WIDTH <= TOP_COLUMN);
+const _: () = assert!(LIGHT_ROW + eye_rim_tint::HEIGHT <= EYE_ROW);
+const _: () = assert!(FACE_LIGHT_COLUMN + face_lighting::SIZE <= MAX_ATLAS_WIDTH);
+const _: () = assert!(face_lighting::SIZE <= CONTACT_ROW);
+const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
 const _: () = assert!(SKIN_CONTOUR_COLUMN < TEXTURED_ATLAS_WIDTHS[0]);
@@ -495,12 +507,17 @@ pub(super) struct Preview<'a> {
     aura: Aura,
     lifted_positions: Vec<[f32; 3]>,
     draw: ReelDraw,
+    face_lighting: Option<FaceLighting>,
+    lighting_shadow: Option<Shadow>,
+    lighting_experiments: LightingExperiments,
+    shadow_error: Option<i32>,
     source_vertices: Vec<usize>,
     satin_start: usize,
     nail_outlines: Vec<[usize; NAIL_OUTLINE_VERTICES]>,
     satin_ramp: [[u8; 4]; back_hair::SATIN_WIDTH],
     skin_uvs: Vec<[f32; 2]>,
     body_tint: BodyTint,
+    eye_rim_tint: EyeRimTint,
     material_slots: Vec<Option<usize>>,
     hairband: Hairband,
     hair_crosses: HairCrosses,
@@ -591,6 +608,13 @@ impl<'a> Preview<'a> {
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
         let eye_detail = EyeDetail::load(glb).await?;
+        let face_lighting = match FaceLighting::load(glb, mesh.material_vertices[0].clone()).await {
+            Ok(lighting) => Some(lighting),
+            Err(error) => {
+                report(format_args!("avatar face lighting unavailable: {error:#}"));
+                None
+            }
+        };
         let eye_curves = EyeHighlightCurves::new()?;
         let lash_triangles = EyeLashTriangles::new(blend_rig.bind_positions(0))?;
         let iris = EyeSprite::load(eyes, blend_rig.bind_positions(0)).await?;
@@ -607,6 +631,11 @@ impl<'a> Preview<'a> {
             [BODY_MARKS_COLUMN, HAIRBAND_ROW],
         )
         .await?;
+        let eye_rim_tint = EyeRimTint::new(
+            glb,
+            mesh.material_vertices[0].clone(),
+            mesh.material_triangles[0].clone(),
+        )?;
         let hairband = Hairband::load(glb, mesh).await?;
         let hair_stars =
             HairStars::new(blend_rig.bind_positions(2), mesh.material_vertices[2].start)?;
@@ -631,10 +660,12 @@ impl<'a> Preview<'a> {
         });
         source_vertices.truncate(nail_start);
         body_tint.remap_indices(&mut compact_indices, u32::try_from(source_vertices.len())?);
+        let eye_rim_base = source_vertices.len() + body_tint.vertex_count();
+        eye_rim_tint.remap_indices(&mut compact_indices, u32::try_from(eye_rim_base)?);
         // Static and baked views keep the full fans. The live draw inserts
         // each adaptive fan after the fixed body and wardrobe indices.
         compact_indices.drain(nail_triangles.start * 3..nail_triangles.end * 3);
-        let hair_cutout_base = source_vertices.len() + body_tint.vertex_count();
+        let hair_cutout_base = eye_rim_base + eye_rim_tint.vertex_count();
         let eye_base = hair_cutout_base + hair_cutout.len();
         let detail_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let lash_base = detail_base + eye_detail.len();
@@ -828,12 +859,17 @@ impl<'a> Preview<'a> {
             aura: Aura::default(),
             lifted_positions: Vec::new(),
             draw,
+            face_lighting,
+            lighting_shadow: None,
+            lighting_experiments: LightingExperiments::default(),
+            shadow_error: None,
             source_vertices,
             satin_start,
             nail_outlines,
             satin_ramp: back_hair::satin_ramp(),
             skin_uvs: vec![[0.0; 2]; mesh.vertex_count()],
             body_tint,
+            eye_rim_tint,
             material_slots,
             hairband,
             hair_crosses,
@@ -1038,6 +1074,33 @@ impl<'a> Preview<'a> {
 
     pub(super) fn set_trim_relighting(&mut self, enabled: bool) -> bool {
         std::mem::replace(&mut self.trim_relighting, enabled) != enabled
+    }
+
+    pub(super) fn lighting_experiments_available(&self) -> bool {
+        self.face_lighting.is_some()
+    }
+
+    pub(super) fn lighting_experiments(&self) -> LightingExperiments {
+        self.lighting_experiments
+    }
+
+    pub(super) fn set_lighting_experiments(
+        &mut self,
+        device: Device,
+        mut experiments: LightingExperiments,
+    ) -> LightingExperiments {
+        if experiments.hair_shadow && self.lighting_shadow.is_none() {
+            match Shadow::new(device, self.mesh, &self.hair_cutout) {
+                Ok(shadow) => self.lighting_shadow = Some(shadow),
+                Err(error) => {
+                    report(format_args!("avatar hair shadow unavailable: {error:#}"));
+                    experiments.hair_shadow = false;
+                }
+            }
+        }
+        self.shadow_error = None;
+        self.lighting_experiments = experiments;
+        experiments
     }
 
     pub(super) fn toggle_hair_texture(&mut self) -> bool {
@@ -1647,13 +1710,16 @@ impl<'a> Preview<'a> {
         );
         let finish_rows = self.top_finish.rows;
         let textured_hair = self.hair_texture_enabled && hair_power == 0.0;
-        let atlas_widths: &[usize] = if textured_hair {
-            &TEXTURED_ATLAS_WIDTHS
-        } else if aura_visible || cloud.is_some() {
-            &AURA_ATLAS_WIDTHS
-        } else {
-            &ATLAS_WIDTHS
-        };
+        let atlas_widths: &[usize] =
+            if self.lighting_experiments.face_light || self.lighting_experiments.hair_shadow {
+                &FACE_LIGHT_WIDTHS
+            } else if textured_hair {
+                &TEXTURED_ATLAS_WIDTHS
+            } else if aura_visible || cloud.is_some() {
+                &AURA_ATLAS_WIDTHS
+            } else {
+                &ATLAS_WIDTHS
+            };
         let mut palette = self.contacts.bake_rows(
             atlas_widths,
             ATLAS_HEIGHT + finish_rows,
@@ -1878,6 +1944,75 @@ impl<'a> Preview<'a> {
             }
             self.trim_texture_width = Some(width as usize);
         }
+        let skin_started = clock::monotonic_nanos();
+        let position_at = |index| {
+            self.eyes.position(
+                index,
+                self.short_hair.position_at(index, pose.positions),
+                pose.head_from_bind,
+                eyes.blink,
+            )
+        };
+        let hair_start = self.mesh.material_vertices[2].start;
+        let hair_position = |index| {
+            self.short_hair
+                .position_at(hair_start + index, pose.positions)
+        };
+        let shadow = if self.lighting_experiments.hair_shadow
+            && let Some(shadow) = &mut self.lighting_shadow
+        {
+            let head = pose
+                .head_from_bind
+                .transform_point3(Vec3::new(0.0, 1.42, -0.015));
+            match shadow.prepare(
+                head,
+                diffuse_direction,
+                position_at,
+                hair_position,
+                &self.hair_cutout,
+            ) {
+                Ok(()) => {
+                    self.shadow_error = None;
+                    Some(&*shadow)
+                }
+                Err(error) => {
+                    if self.shadow_error != Some(error) {
+                        report(format_args!("avatar hair shadow pass failed: {error}"));
+                    }
+                    self.shadow_error = Some(error);
+                    if error != trueos::vgpu::ERR_BUSY {
+                        self.lighting_experiments.hair_shadow = false;
+                    }
+                    None
+                }
+            }
+        } else {
+            None
+        };
+        let pixel_light = self.lighting_experiments.face_light;
+        let mut face_lighting = self
+            .face_lighting
+            .as_mut()
+            .filter(|_| pixel_light || shadow.is_some());
+        if let Some(face) = face_lighting.as_deref_mut() {
+            let pixels = face.write(
+                pose.normals,
+                |index| Vec3::from_array(position_at(index)),
+                pose.head_from_bind,
+                sky,
+                back,
+                fire.zip(emitter.as_ref())
+                    .map(|(fire, emitter)| (emitter, fire.gain, fire.mix)),
+                self.skin_materials.is_some(),
+                pixel_light,
+                |position, normal| shadow.map_or(1.0, |shadow| shadow.visibility(position, normal)),
+            );
+            for (row, pixels) in pixels.chunks_exact(face_lighting::SIZE).enumerate() {
+                let bytes = pixels.as_flattened();
+                let start = row * stride + FACE_LIGHT_COLUMN * 4;
+                self.texture[start..start + bytes.len()].copy_from_slice(bytes);
+            }
+        }
         self.vertices.clear();
         let output = &mut self.vertices;
         let mut append = |position: Vec3, uv: [f32; 2]| {
@@ -1935,7 +2070,16 @@ impl<'a> Preview<'a> {
                         } else {
                             Vec3::splat(light::diffuse_energy(normal, diffuse_direction))
                         };
-                        sky.key_light(base, base * energy, ambient)
+                        let color = sky.key_light(base, base * energy, ambient);
+                        if index >= self.body_start
+                            && let Some(shadow) = shadow
+                        {
+                            let position = Vec3::from_array(pose.positions[index]);
+                            let visibility = shadow.visibility(position, normal);
+                            color.lerp(base * ambient, 0.30 * (1.0 - visibility))
+                        } else {
+                            color
+                        }
                     };
                     let lit = match fire.zip(emitter.as_ref()) {
                         Some((fire, emitter)) => {
@@ -1957,18 +2101,22 @@ impl<'a> Preview<'a> {
                 [column / width as f32, row / height as f32]
             }
         };
-        let skin_started = clock::monotonic_nanos();
         let dimensions = Vec2::new(width as f32, height as f32);
-        let position_at = |index| {
-            self.eyes.position(
-                index,
-                self.short_hair.position_at(index, pose.positions),
-                pose.head_from_bind,
-                eyes.blink,
-            )
-        };
         for &index in &self.source_vertices[..self.satin_start] {
             let uv = shade_uv(index);
+            let uv = if self.material_slots[index].is_none() {
+                face_lighting
+                    .as_deref()
+                    .and_then(|face| face.coordinates(index))
+                    .map_or(uv, |[u, v]| {
+                        [
+                            (FACE_LIGHT_COLUMN as f32 + u) / width as f32,
+                            v / height as f32,
+                        ]
+                    })
+            } else {
+                uv
+            };
             self.skin_uvs[index] = uv;
             append(Vec3::from_array(position_at(index)), uv);
         }
@@ -1989,6 +2137,12 @@ impl<'a> Preview<'a> {
             paints_outfit.then_some(LIGHT_ROW),
             |index| self.skin_uvs[index],
         );
+        self.eye_rim_tint.write(
+            &mut self.texture,
+            [width as usize, height as usize],
+            [EYE_RIM_COLUMN, LIGHT_ROW],
+            |index| self.skin_uvs[index],
+        );
         phases.skin_ns = clock::monotonic_nanos() - skin_started;
         for (index, uv) in self.body_tint.vertices() {
             append(
@@ -1996,11 +2150,13 @@ impl<'a> Preview<'a> {
                 (uv / dimensions).to_array(),
             );
         }
-        let hair_start = self.mesh.material_vertices[2].start;
-        let hair_position = |index| {
-            self.short_hair
-                .position_at(hair_start + index, pose.positions)
-        };
+        let rim_origin = Vec2::new(EYE_RIM_COLUMN as f32, LIGHT_ROW as f32);
+        for (index, uv) in self.eye_rim_tint.vertices() {
+            append(
+                Vec3::from_array(position_at(index)),
+                ((uv + rim_origin) / dimensions).to_array(),
+            );
+        }
         if hair_power > 0.0 {
             let hair_positions = self
                 .hair_cutout

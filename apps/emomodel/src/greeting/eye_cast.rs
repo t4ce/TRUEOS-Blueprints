@@ -1,6 +1,9 @@
 use glam::{Mat2, Vec2, Vec3};
 
-use super::sky_light::{encode_rgb, linear_rgb};
+use super::{
+    pupil_warp::PupilWarp,
+    sky_light::{encode_rgb, linear_rgb},
+};
 
 pub(super) const SIZE: usize = 128;
 const EYE_UNIT: f32 = 0.014;
@@ -17,14 +20,19 @@ const HIGHLIGHTS: [(Vec2, f32); 3] = [
 ];
 const MIN_HIGHLIGHT_SCALE: f32 = 0.8;
 const MAX_HIGHLIGHT_SCALE: f32 = 1.375;
+const MAX_HIGHLIGHT_TILT: f32 = 5.0_f32.to_radians();
+const HIGHLIGHT_GAZE_RANGE: Vec2 = Vec2::new(0.42, 0.32);
+const HIGHLIGHT_CENTER_LIMIT: f32 = 0.82;
+const HIGHLIGHT_VERTICAL_LIMIT: f32 = 0.73;
+const HIGHLIGHT_SLIDE: f32 = 0.16;
 
 pub(super) struct CastTile {
     first: Vec2,
     step: Vec2,
     transmission: Vec<Vec3>,
     units_per_texel: Mat2,
+    texels_per_unit: Mat2,
     highlight_extent: Vec2,
-    highlights: [(Vec2, f32); HIGHLIGHTS.len()],
 }
 
 impl CastTile {
@@ -62,18 +70,16 @@ impl CastTile {
         let units_per_texel = (mirror * to_bind * Mat2::from_diagonal(step)) * (-1.0 / EYE_UNIT);
         let texels_per_unit = units_per_texel.inverse();
         let highlight_extent = texels_per_unit.transpose();
-        let iris_texel = (iris_center - first) / step;
         Self {
             first,
             step,
             transmission,
             units_per_texel,
+            texels_per_unit,
             highlight_extent: Vec2::new(
                 highlight_extent.x_axis.length(),
                 highlight_extent.y_axis.length(),
             ),
-            highlights: HIGHLIGHTS
-                .map(|(center, radius)| (iris_texel + texels_per_unit * center, radius)),
         }
     }
 
@@ -87,12 +93,13 @@ impl CastTile {
         &self,
         source: &[Vec3],
         gaze: Vec2,
+        pupil: PupilWarp,
         expansion: f32,
         linear_levels: &[f32; 256],
         output: &mut [[u8; 4]],
     ) {
         self.compose_cast(source, gaze, output);
-        self.draw_highlights(gaze, expansion, linear_levels, output);
+        self.draw_highlights(gaze, pupil, expansion, linear_levels, output);
     }
 
     fn compose_cast(&self, source: &[Vec3], gaze: Vec2, output: &mut [[u8; 4]]) {
@@ -122,21 +129,63 @@ impl CastTile {
         }
     }
 
+    fn highlight_centers(&self, gaze: Vec2, pupil: PupilWarp) -> [Vec2; HIGHLIGHTS.len()] {
+        let (pupil_center, pupil_radii) = pupil.outline();
+        let pivot = (pupil_center + gaze - self.first) / self.step;
+        let radii = pupil_radii / self.step;
+        let anchors = HIGHLIGHTS.map(|(anchor, _)| self.texels_per_unit * anchor / radii);
+
+        // Fit the authored pattern to the active ellipse, preserving vertical
+        // separation on narrow pupils by using the available width at each height.
+        let height = anchors
+            .iter()
+            .map(|anchor| anchor.y.abs())
+            .fold(0.0, f32::max);
+        let fit_y = (HIGHLIGHT_VERTICAL_LIMIT / height).min(1.0);
+        let fit_x = anchors
+            .iter()
+            .map(|anchor| {
+                let y = anchor.y * fit_y;
+                (HIGHLIGHT_CENTER_LIMIT.powi(2) - y * y).sqrt() / anchor.x.abs()
+            })
+            .fold(1.0, f32::min);
+
+        let aim = (self.units_per_texel * (gaze / self.step) / HIGHLIGHT_GAZE_RANGE)
+            .clamp(-Vec2::ONE, Vec2::ONE);
+        // The mirrored eye basis supplies the sign for both the gaze and the turn.
+        let turn = self.texels_per_unit
+            * Mat2::from_angle(MAX_HIGHLIGHT_TILT * aim.x)
+            * self.units_per_texel;
+        let offsets =
+            anchors.map(|anchor| turn * (anchor * Vec2::new(fit_x, fit_y) * radii) / radii);
+        let extent = offsets
+            .iter()
+            .map(|offset| offset.length())
+            .fold(0.0, f32::max);
+        let fit = (HIGHLIGHT_CENTER_LIMIT / extent).min(1.0);
+        // The slide stays in the space reserved around the fitted pattern.
+        let slide = Vec2::new(0.0, -aim.y * HIGHLIGHT_SLIDE);
+        offsets.map(|offset| pivot + radii * (offset * fit + slide))
+    }
+
     fn draw_highlights(
         &self,
         gaze: Vec2,
+        pupil: PupilWarp,
         expansion: f32,
         linear_levels: &[f32; 256],
         output: &mut [[u8; 4]],
     ) {
         let scale = MIN_HIGHLIGHT_SCALE
             + (MAX_HIGHLIGHT_SCALE - MIN_HIGHLIGHT_SCALE) * expansion.clamp(0.0, 1.0);
-        let gaze_texel = gaze / self.step;
         let limits = Vec2::splat(SIZE as f32);
         // Shade only the few texels around each glint after the cast is applied.
         // The glints share the eye mesh's depth, including the eyelid occlusion.
-        for &(center, radius) in &self.highlights {
-            let center = center + gaze_texel;
+        for (center, (_, radius)) in self
+            .highlight_centers(gaze, pupil)
+            .into_iter()
+            .zip(HIGHLIGHTS)
+        {
             let radius = radius * scale;
             let extent = self.highlight_extent * radius + Vec2::ONE;
             let [left, top] = (center - extent)
@@ -194,6 +243,7 @@ fn taps(first: f32, step: f32) -> [(usize, usize, f32); SIZE] {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::greeting::pupil_warp::PupilProfile;
 
     fn tile(eye: usize) -> CastTile {
         let rim = [
@@ -255,36 +305,78 @@ mod tests {
     }
 
     #[test]
-    fn highlights_mirror_follow_gaze_and_expand() {
+    fn highlights_mirror_and_expand() {
         let left = tile(0);
         let right = tile(1);
+        let pupil = PupilProfile::load(2, 96.0 / 512.0, 16.0).unwrap();
         let linear_levels = std::array::from_fn(|level| linear_rgb([level as u8; 3]).x);
         let background = [16, 20, 24, 255];
-        let render = |tile: &CastTile, gaze, expansion| {
+        let render = |tile: &CastTile, expansion| {
             let mut output = vec![background; SIZE * SIZE];
-            tile.draw_highlights(gaze, expansion, &linear_levels, &mut output);
+            tile.draw_highlights(
+                Vec2::ZERO,
+                pupil.warp(expansion),
+                expansion,
+                &linear_levels,
+                &mut output,
+            );
             output
         };
-        let left_min = render(&left, Vec2::ZERO, 0.0);
-        let right_min = render(&right, Vec2::ZERO, 0.0);
-        let right_max = render(&right, Vec2::ZERO, 1.0);
+        let left_min = render(&left, 0.0);
+        let right_min = render(&right, 0.0);
+        let right_max = render(&right, 1.0);
         let coverage =
             |pixels: &[[u8; 4]]| pixels.iter().filter(|&&pixel| pixel != background).count();
         assert!(coverage(&right_max) > 2 * coverage(&right_min));
-        for &(center, _) in &right.highlights {
+        for center in right.highlight_centers(Vec2::ZERO, pupil.warp(0.0)) {
             let [x, y] = center.round().as_uvec2().to_array();
             assert!(right_min[y as usize * SIZE + x as usize][0] > 180);
         }
 
-        let moved = render(&right, right.step * Vec2::new(8.0, 5.0), 0.0);
         let similar =
             |a: [u8; 4], b: [u8; 4]| a.into_iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
         for y in 0..SIZE {
             for x in 0..SIZE {
                 let expected = right_min[y * SIZE + x];
                 assert!(similar(left_min[y * SIZE + SIZE - 1 - x], expected));
-                if y + 5 < SIZE && x + 8 < SIZE {
-                    assert!(similar(moved[(y + 5) * SIZE + x + 8], expected));
+            }
+        }
+    }
+
+    #[test]
+    fn glance_animates_the_pattern_inside_each_style_of_pupil() {
+        for eye in 0..2 {
+            let tile = tile(eye);
+            for style in 0..3 {
+                let profile = PupilProfile::load(style, 96.0 / 512.0, 16.0).unwrap();
+                for expansion in [0.0, 0.25, 0.5, 0.75, 1.0] {
+                    let pupil = profile.warp(expansion);
+                    let (center, radii) = pupil.outline();
+                    let pattern = |gaze| {
+                        tile.highlight_centers(gaze, pupil)
+                            .map(|point| tile.first + tile.step * point - (center + gaze))
+                    };
+                    let neutral = pattern(Vec2::ZERO);
+                    for x in [-48.0, -9.0, 0.0, 9.0, 48.0] {
+                        for y in [-48.0, -8.0, 0.0, 8.0, 48.0] {
+                            let moved = pattern(Vec2::new(x, y));
+                            for point in moved {
+                                assert!((point / radii).length() < 1.0);
+                            }
+                            if x == 0.0 && y != 0.0 {
+                                for (point, original) in moved.into_iter().zip(neutral) {
+                                    assert!((point.x - original.x).abs() < 1e-5);
+                                    assert!((point.y - original.y) * y < 0.0);
+                                }
+                            }
+                            if y == 0.0 && x.abs() == 48.0 {
+                                let before = neutral[1] - neutral[0];
+                                let after = moved[1] - moved[0];
+                                let angle = before.perp_dot(after).atan2(before.dot(after));
+                                assert!((angle - x.signum() * MAX_HIGHLIGHT_TILT).abs() < 1e-5);
+                            }
+                        }
+                    }
                 }
             }
         }

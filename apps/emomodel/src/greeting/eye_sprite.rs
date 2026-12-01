@@ -12,7 +12,7 @@ use super::{
     eye_cast::CastTile,
     eye_motion::{ANCHORS, EyePose},
     eye_surface::{self, EyeSurface},
-    pupil_warp::PupilProfile,
+    pupil_warp::{PupilProfile, PupilWarp},
     sky_light::{Key, SkyLight, encode_rgb, linear_rgb},
 };
 #[cfg(target_os = "trueos")]
@@ -243,8 +243,9 @@ impl EyeSprite {
             self.baked_light = Some(light);
             self.baked_expansion = None;
         }
+        let pupil = self.pupil.warp(expansion);
         if self.baked_expansion != Some(expansion) {
-            self.prepare_cast_source(expansion, true);
+            self.prepare_cast_source(pupil, true);
             self.baked_expansion = Some(expansion);
             self.baked_gaze = [None; 2];
         }
@@ -258,6 +259,7 @@ impl EyeSprite {
                 self.cast[eye].compose(
                     &self.linear_source,
                     gaze,
+                    pupil,
                     expansion,
                     &self.linear_levels,
                     &mut self.cast_rgba[eye],
@@ -271,12 +273,14 @@ impl EyeSprite {
     }
 
     pub(super) fn retained_tiles(&mut self, expansion: f32) -> [&[u8]; 2] {
-        self.prepare_cast_source(expansion, false);
+        let pupil = self.pupil.warp(expansion);
+        self.prepare_cast_source(pupil, false);
         self.baked_expansion = None;
         for (cast, output) in self.cast.iter().zip(&mut self.cast_rgba) {
             cast.compose(
                 &self.linear_source,
                 Vec2::ZERO,
+                pupil,
                 expansion,
                 &self.linear_levels,
                 output,
@@ -287,9 +291,8 @@ impl EyeSprite {
             .map(|pixels| pixels.as_flattened())
     }
 
-    fn prepare_cast_source(&mut self, expansion: f32, lit: bool) {
+    fn prepare_cast_source(&mut self, warp: PupilWarp, lit: bool) {
         let source = if lit { &self.lit_rgba } else { &self.rgba };
-        let warp = self.pupil.warp(expansion);
         let source = if warp.is_identity() {
             source
         } else {

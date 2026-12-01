@@ -120,6 +120,7 @@ async function createEyeCastRenderer(canvas, assets) {
     return {
       center,
       toIris: (x, y) => [(x * by - y * bx) / determinant, (y * ax - x * ay) / determinant],
+      fromIris: (x, y) => [ax * x + bx * y, ay * x + by * y],
     };
   }
 
@@ -420,11 +421,8 @@ async function createEyeCastRenderer(canvas, assets) {
     return radius * (minimumScale + (maximumScale - minimumScale) * pupilAmount(state));
   }
 
-  function applyPupilShape(profile, amount) {
-    if (!profile) {
-      gl.uniform1i(uniforms.WarpPupil, 0);
-      return;
-    }
+  function pupilShape(profile, amount) {
+    if (!profile) return null;
     const [sourceX, sourceY, sourceRx, sourceRy] = profile.source;
     const [centerX, centerY] = profile.center;
     const progress = 2 * amount;
@@ -434,20 +432,81 @@ async function createEyeCastRenderer(canvas, assets) {
     const [toX, toY] = profile.seeds[index + 1];
     const targetRx = fromX + (toX - fromX) * blend;
     const targetRy = fromY + (toY - fromY) * blend;
-    const warp = sourceX !== centerX || sourceY !== centerY || sourceRx !== targetRx || sourceRy !== targetRy;
-    gl.uniform1i(uniforms.WarpPupil, warp ? 1 : 0);
-    if (!warp) return;
-    gl.uniform2f(uniforms.PupilCenter, centerX * pupilScale + irisMargin, centerY * pupilScale + irisMargin);
-    gl.uniform2f(uniforms.PupilShift, (sourceX - centerX) * pupilScale, (sourceY - centerY) * pupilScale);
-    gl.uniform2f(uniforms.PupilInvSourceRadii, 1 / (sourceRx * pupilScale), 1 / (sourceRy * pupilScale));
-    gl.uniform2f(uniforms.PupilInvTargetRadii, 1 / (targetRx * pupilScale), 1 / (targetRy * pupilScale));
+    return {
+      center: [centerX * pupilScale + irisMargin, centerY * pupilScale + irisMargin],
+      shift: [(sourceX - centerX) * pupilScale, (sourceY - centerY) * pupilScale],
+      sourceRadii: [sourceRx * pupilScale, sourceRy * pupilScale],
+      targetRadii: [targetRx * pupilScale, targetRy * pupilScale],
+      warp: sourceX !== centerX || sourceY !== centerY || sourceRx !== targetRx || sourceRy !== targetRy,
+    };
   }
 
-  function highlightPoint(eye, x, y, state) {
+  function applyPupilShape(pupil) {
+    gl.uniform1i(uniforms.WarpPupil, pupil?.warp ? 1 : 0);
+    if (!pupil?.warp) return;
+    gl.uniform2fv(uniforms.PupilCenter, pupil.center);
+    gl.uniform2fv(uniforms.PupilShift, pupil.shift);
+    gl.uniform2fv(uniforms.PupilInvSourceRadii, pupil.sourceRadii.map(radius => 1 / radius));
+    gl.uniform2fv(uniforms.PupilInvTargetRadii, pupil.targetRadii.map(radius => 1 / radius));
+  }
+
+  function irisLayout(state) {
+    const style = Number(state.style);
+    const atlas = state.useCleanAtlas === true && cleaned ? cleaned : original;
+    const shapes = state.pupilShapes ?? assets.pupilShapes;
+    return { ...atlas.styles[style], texture: atlas.texture, pupil: pupilShape(shapes?.[style], pupilAmount(state)) };
+  }
+
+  function highlightCenters(eyeIndex, highlights, state, iris, gaze) {
+    if (!iris.pupil || !highlights.length) return highlights.map(({ x, y }) => [x, y]);
+    const eye = eyes[eyeIndex];
+    const mirror = highlightMirror(eyeIndex, state);
+    const [radiusX, radiusY] = iris.pupil.targetRadii;
+    const toEllipse = (x, y) => {
+      const [u, v] = eye.toIris(-x * unit * mirror, -y * unit);
+      return [u * iris.halfHeight / radiusX, v * iris.halfHeight / radiusY];
+    };
+    const fromEllipse = (x, y) => {
+      const [u, v] = eye.fromIris(x * radiusX / iris.halfHeight, y * radiusY / iris.halfHeight);
+      return [-mirror * u / unit, -v / unit];
+    };
+    const center = iris.pupil.center.map((value, axis) => (value - iris.center[axis]) / iris.halfHeight);
+    const [centerX, centerY] = eye.fromIris(...center);
+    const localX = -gaze[0] * mirror / unit;
+    const localY = -gaze[1] / unit;
+    const limit = value => Math.max(-1, Math.min(1, value));
+    const angle = 5 * Math.PI / 180 * limit(localX / .42);
+    const sin = Math.sin(angle);
+    const cos = Math.cos(angle);
+    const rim = .82;
+    const normalized = highlights.map(({ x, y }) => toEllipse(x, y));
+    const yFit = Math.min(1, .73 / Math.max(...normalized.map(([, y]) => Math.abs(y))));
+    const xFit = normalized.reduce((fit, [x, y]) => {
+      const room = Math.sqrt(Math.max(0, rim ** 2 - (y * yFit) ** 2));
+      return Math.min(fit, x ? room / Math.abs(x) : 1);
+    }, 1);
+    // Rotate in eye-plane units to keep the angle independent of pupil aspect.
+    const rotated = normalized.map(([nx, ny]) => {
+      const [x, y] = fromEllipse(nx * xFit, ny * yFit);
+      return toEllipse(cos * x - sin * y, sin * x + cos * y);
+    });
+    const fit = Math.min(1, rim / Math.max(...rotated.map(([x, y]) => Math.hypot(x, y))));
+    const slide = -.16 * limit(localY / .32);
+    return rotated.map(([nx, ny]) => {
+      const [x, y] = fromEllipse(nx * fit, ny * fit + slide);
+      return [x - mirror * centerX / unit, y - centerY / unit];
+    });
+  }
+
+  function highlightPoint(eye, x, y, state, index = -1, guideOffset = 0) {
     const { center: [cx, cy, cz], surface: { positions, indices } } = eyes[eye];
-    const [gazeX, gazeY] = gazeOffset(state);
-    const px = cx + gazeX - x * unit * highlightMirror(eye, state);
-    const py = cy + gazeY - y * unit;
+    const gaze = gazeOffset(state);
+    const spots = state.highlights ?? [];
+    if (index < 0) index = spots.findIndex(spot => spot.x === x && spot.y === y);
+    const group = index < 0 ? [{ x, y }] : spots.map((spot, at) => at === index ? { x, y } : spot);
+    const [localX, localY] = highlightCenters(eye, group, state, irisLayout(state), gaze)[Math.max(index, 0)];
+    const px = cx + gaze[0] - localX * unit * highlightMirror(eye, state);
+    const py = cy + gaze[1] - (localY + guideOffset) * unit;
     for (let i = 0; i < indices.length; i += 3) {
       const a = indices[i] * 3;
       const b = indices[i + 1] * 3;
@@ -508,37 +567,38 @@ async function createEyeCastRenderer(canvas, assets) {
     renderMesh(face);
 
     const style = Number(state.style);
-    const iris = state.useCleanAtlas === true && cleaned ? cleaned : original;
-    const { center, halfHeight } = iris.styles[style];
+    const iris = irisLayout(state);
     gl.activeTexture(gl.TEXTURE0);
     gl.bindTexture(gl.TEXTURE_2D, iris.texture);
     gl.uniform1i(uniforms.Texture, 0);
     gl.uniform1i(uniforms.Layer, 1);
-    gl.uniform2fv(uniforms.IrisCenter, center);
-    gl.uniform1f(uniforms.IrisRadius, halfHeight);
+    gl.uniform2fv(uniforms.IrisCenter, iris.center);
+    gl.uniform1f(uniforms.IrisRadius, iris.halfHeight);
     gl.uniform1f(uniforms.IrisCell, style);
-    const pupilShapes = state.pupilShapes ?? assets.pupilShapes;
-    applyPupilShape(pupilShapes?.[style], pupilAmount(state));
+    applyPupilShape(iris.pupil);
     gl.uniform1f(uniforms.Offset, state.offset);
     gl.uniform1f(uniforms.Feather, Math.max(.001, state.feather));
     gl.uniform1f(uniforms.Strength, state.enabled ? state.strength : 0);
     gl.uniform3fv(uniforms.Tint, linearTint(state.tint));
-    let highlightCount = 0;
-    for (const { x, y, radius } of state.highlights ?? []) {
-      if (highlightCount === maxHighlights) break;
-      if (![x, y, radius].every(Number.isFinite) || radius <= 0) continue;
-      highlightData.set([x, y, highlightRadius(radius, state)], highlightCount * 3);
-      highlightCount += 1;
-    }
+    const highlights = (state.highlights ?? []).filter(({ x, y, radius }) =>
+      [x, y, radius].every(Number.isFinite) && radius > 0).slice(0, maxHighlights);
+    const highlightCount = highlights.length;
     gl.uniform1i(uniforms.HighlightCount, highlightCount);
-    if (highlightCount) gl.uniform3fv(highlightsLocation, highlightData);
-    const [gazeX, gazeY] = gazeOffset(state);
+    const gaze = gazeOffset(state);
+    const [gazeX, gazeY] = gaze;
     gl.uniform2f(uniforms.HighlightGaze, -gazeX / unit, -gazeY / unit);
     for (const [index, eye] of eyes.entries()) {
       gl.uniform2f(uniforms.EyeCenter, eye.center[0], eye.center[1]);
       gl.uniform2fv(uniforms.Direction, gradientDirection(index, state.angle));
       gl.uniform2fv(uniforms.Gaze, eye.toIris(gazeX, gazeY));
       gl.uniform1f(uniforms.HighlightMirror, highlightMirror(index, state));
+      if (highlightCount) {
+        const centers = highlightCenters(index, highlights, state, iris, gaze);
+        for (const [i, [x, y]] of centers.entries()) {
+          highlightData.set([x, y, highlightRadius(highlights[i].radius, state)], i * 3);
+        }
+        gl.uniform3fv(highlightsLocation, highlightData);
+      }
       renderMesh(eye);
     }
 

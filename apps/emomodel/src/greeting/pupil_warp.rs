@@ -97,6 +97,10 @@ impl PupilWarp {
         self.identity
     }
 
+    pub(super) fn outline(self) -> (Vec2, Vec2) {
+        (self.center, self.inv_target_radii.recip())
+    }
+
     pub(super) fn sample(self, pixel: Vec2) -> Vec2 {
         if self.identity {
             return pixel;

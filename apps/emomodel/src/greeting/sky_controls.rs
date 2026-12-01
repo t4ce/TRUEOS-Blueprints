@@ -58,11 +58,19 @@ const MSAA_LABEL: &str = "MSAA ";
 const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
 const OUTLINE_LABEL: &str = "Outline ";
 const OUTLINE_WIDTH: u16 = OUTLINE_LABEL.len() as u16 + 2 * (MAX_LEVEL - MIN_LEVEL) as u16 + 1;
+const FACE_LIGHT_LABEL: &str = "Face light [l]";
+const HAIR_SHADOW_LABEL: &str = "Hair shadow [b]";
 const KELVIN_VALUE_WIDTH: u16 = 5;
 const MAX_TRACK_WIDTH: u16 = 16;
 const EVENTS_PER_FRAME: usize = 8;
 const FPS_WIDTH: u16 = 9;
 const FPS_MSAA_WIDTH: u16 = " | MSAA Off".len() as u16;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct LightingExperiments {
+    pub(super) face_light: bool,
+    pub(super) hair_shadow: bool,
+}
 
 pub(super) struct SkyControls {
     events: EventStream,
@@ -78,6 +86,7 @@ pub(super) struct SkyControls {
     msaa: Option<Msaa>,
     outline_level: Option<u8>,
     outline_choice: Option<u8>,
+    lighting_experiments: Option<LightingExperiments>,
 }
 
 impl SkyControls {
@@ -102,6 +111,7 @@ impl SkyControls {
             msaa: None,
             outline_level: None,
             outline_choice: None,
+            lighting_experiments: None,
         };
         controls.draw(true)?;
         Ok(controls)
@@ -236,12 +246,36 @@ impl SkyControls {
         self.outline_choice.take()
     }
 
+    pub(super) fn enable_lighting_experiments(&mut self) -> io::Result<()> {
+        self.lighting_experiments = Some(LightingExperiments::default());
+        self.draw(false)
+    }
+
+    pub(super) fn lighting_experiments(&self) -> LightingExperiments {
+        self.lighting_experiments.unwrap_or_default()
+    }
+
+    pub(super) fn set_lighting_experiments(
+        &mut self,
+        experiments: LightingExperiments,
+    ) -> io::Result<()> {
+        if self
+            .lighting_experiments
+            .is_some_and(|selected| selected != experiments)
+        {
+            self.lighting_experiments = Some(experiments);
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn poll(&mut self) -> io::Result<Option<Levels>> {
         let before = self.levels;
         let before_dress = self.dress;
         let before_hair = self.hair;
         let before_trim_relighting = self.trim_relighting;
         let before_msaa = self.msaa_samples();
+        let before_experiments = self.lighting_experiments;
         let mut redraw = false;
         let mut reentered = false;
         let mut context = Context::from_waker(Waker::noop());
@@ -269,6 +303,16 @@ impl SkyControls {
                                 msaa.toggle();
                             }
                         }
+                        KeyCode::Char('l') => {
+                            if let Some(experiments) = &mut self.lighting_experiments {
+                                experiments.face_light = !experiments.face_light;
+                            }
+                        }
+                        KeyCode::Char('b') => {
+                            if let Some(experiments) = &mut self.lighting_experiments {
+                                experiments.hair_shadow = !experiments.hair_shadow;
+                            }
+                        }
                         _ => (),
                     }
                 }
@@ -291,6 +335,7 @@ impl SkyControls {
             || self.hair != before_hair
             || self.trim_relighting != before_trim_relighting
             || self.msaa_samples() != before_msaa
+            || self.lighting_experiments != before_experiments
             || redraw
         {
             self.draw(reentered)?;
@@ -318,6 +363,21 @@ impl SkyControls {
         let Ok((columns, rows)) = terminal::size() else {
             return;
         };
+        let [face_light, hair_shadow] = self.lighting_controls(columns, rows);
+        if let Some(experiments) = &mut self.lighting_experiments {
+            if let Some(enabled) = face_light
+                .and_then(|control| control.selection(row, column, experiments.face_light, &[]))
+            {
+                experiments.face_light = enabled;
+                return;
+            }
+            if let Some(enabled) = hair_shadow
+                .and_then(|control| control.selection(row, column, experiments.hair_shadow, &[]))
+            {
+                experiments.hair_shadow = enabled;
+                return;
+            }
+        }
         if self.outline_row(columns, rows) == Some(row)
             && let Some((_, level)) = outline_choices().find(|&(at, _)| at == column)
         {
@@ -537,6 +597,20 @@ impl SkyControls {
                 draw_choice(&mut output, level, self.outline_level == Some(level))?;
             }
         }
+        if let Some(experiments) = self.lighting_experiments {
+            for row in self.after_outline(columns, rows)..self.frame_budget_row(columns, rows) {
+                draw_label(&mut output, row, columns, "")?;
+            }
+            let controls = self.lighting_controls(columns, rows);
+            for (control, enabled) in controls
+                .into_iter()
+                .zip([experiments.face_light, experiments.hair_shadow])
+            {
+                if let Some(control) = control {
+                    control.draw_inline(&mut output, enabled)?;
+                }
+            }
+        }
         self.draw_fps(&mut output, columns, rows)?;
         self.draw_frame_budget(&mut output, columns, rows)?;
         write_terminal(&output)?;
@@ -592,11 +666,40 @@ impl SkyControls {
         (row < rows && columns >= OUTLINE_WIDTH).then_some(row)
     }
 
-    fn draw_frame_budget(&self, output: &mut Vec<u8>, columns: u16, rows: u16) -> io::Result<()> {
-        let start = self.outline_row(columns, rows).map_or_else(
+    fn after_outline(&self, columns: u16, rows: u16) -> u16 {
+        self.outline_row(columns, rows).map_or_else(
             || self.controls_before_outline(columns, rows),
             |row| row + 1,
-        );
+        )
+    }
+
+    fn lighting_controls(&self, columns: u16, rows: u16) -> [Option<ToggleControl>; 2] {
+        if self.lighting_experiments.is_none() {
+            return [None, None];
+        }
+        let row = self.after_outline(columns, rows);
+        let face = inline_control(row, 0, FACE_LIGHT_LABEL, columns, rows);
+        let next_column = FACE_LIGHT_LABEL.len() as u16 + 2;
+        let shadow = inline_control(row, next_column, HAIR_SHADOW_LABEL, columns, rows)
+            .or_else(|| inline_control(row + 1, 0, HAIR_SHADOW_LABEL, columns, rows));
+        [face, shadow]
+    }
+
+    fn frame_budget_row(&self, columns: u16, rows: u16) -> u16 {
+        self.lighting_controls(columns, rows)
+            .into_iter()
+            .flatten()
+            .fold(
+                self.after_outline(columns, rows),
+                |start, control| match control {
+                    ToggleControl::Inline { row, .. } => start.max(row + 1),
+                    ToggleControl::Row(_) => start,
+                },
+            )
+    }
+
+    fn draw_frame_budget(&self, output: &mut Vec<u8>, columns: u16, rows: u16) -> io::Result<()> {
+        let start = self.frame_budget_row(columns, rows);
         if start >= rows {
             return Ok(());
         }

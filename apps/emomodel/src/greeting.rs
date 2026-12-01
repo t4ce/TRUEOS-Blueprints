@@ -34,7 +34,7 @@ use hand_contact::HandProbe;
 use outline_level::{OutlineLevels, Scene as OutlineScene};
 use reel_preview::FireflyPhase;
 use short_hair_cutout::ShortHairCutout;
-use sky_controls::SkyControls;
+use sky_controls::{LightingExperiments, SkyControls};
 use sky_light::{Key, Levels, SkyLight};
 use sky_palette::NormalPalette;
 use top_controls::TopControls;
@@ -52,8 +52,11 @@ mod eye_detail;
 mod eye_highlight_curves;
 mod eye_lash_triangles;
 mod eye_motion;
+mod eye_rim;
+mod eye_rim_tint;
 mod eye_sprite;
 mod eye_surface;
+mod face_lighting;
 mod fire_light;
 mod floor;
 mod floor_material;
@@ -65,6 +68,7 @@ mod hand_contact;
 mod heart_arm;
 mod idle;
 mod lico_graph;
+mod lighting_shadow;
 mod live_butterfly;
 mod metal_wire;
 mod normal_detail;
@@ -290,15 +294,19 @@ pub(super) async fn show(
             let framing = renderer.framing;
             (Playback::Retained(renderer, skin), framing)
         };
-        if matches!(playback, Playback::Reel(_))
+        if let Playback::Reel(preview) = &playback
             && let Some(terminal) = &mut controls
             && let Err(error) = terminal
                 .enable_dress()
                 .and_then(|()| terminal.enable_trim_relighting())
+                .and_then(|()| {
+                    if preview.lighting_experiments_available() {
+                        terminal.enable_lighting_experiments()?;
+                    }
+                    Ok(())
+                })
         {
-            report(format_args!(
-                "avatar clothing controls unavailable: {error}"
-            ));
+            report(format_args!("avatar reel controls unavailable: {error}"));
             controls = None;
         }
         let preset = if matches!(playback, Playback::Reel(_)) && !drawing_butterfly {
@@ -1496,6 +1504,7 @@ async fn play(
     let mut display_backdrop = None::<(DisplayBackdrop, [u8; 3])>;
     let mut saiyajin_blue_cue = None;
     let mut levels = Levels::default();
+    let mut lighting_experiments = LightingExperiments::default();
     let outline_available = matches!(playback, Playback::Reel(_));
     let mut outline_levels = OutlineLevels::default();
     let mut outline_scene = playback.outline_scene(levels.firefly);
@@ -1557,6 +1566,15 @@ async fn play(
                 terminal.set_outline_level(
                     outline_available.then(|| outline_levels.level(outline_scene)),
                 )?;
+                let mut lighting_changed = false;
+                if let Playback::Reel(preview) = playback {
+                    let active = preview.lighting_experiments();
+                    lighting_changed = active != lighting_experiments;
+                    if lighting_changed {
+                        lighting_experiments = active;
+                        terminal.set_lighting_experiments(active)?;
+                    }
+                }
                 if let Some(selected) = terminal.poll()? {
                     levels = selected;
                 }
@@ -1575,8 +1593,19 @@ async fn play(
                     report(format_args!("avatar back hair enabled={hair_enabled}"));
                 }
                 let trim_relighting = terminal.trim_relighting_enabled();
+                let selected_lighting = terminal.lighting_experiments();
+                let lighting_selected = selected_lighting != lighting_experiments;
                 let trim_relighting_changed = if let Playback::Reel(preview) = playback {
                     preview.set_dress(terminal.dress());
+                    if lighting_selected {
+                        lighting_experiments =
+                            preview.set_lighting_experiments(device, selected_lighting);
+                        terminal.set_lighting_experiments(lighting_experiments)?;
+                        report(format_args!(
+                            "avatar face_light={} hair_shadow={}",
+                            lighting_experiments.face_light, lighting_experiments.hair_shadow,
+                        ));
+                    }
                     preview.set_trim_relighting(trim_relighting)
                 } else {
                     false
@@ -1586,7 +1615,8 @@ async fn play(
                         "avatar trim relighting enabled={trim_relighting}"
                     ));
                 }
-                if hair_changed || trim_relighting_changed {
+                if hair_changed || trim_relighting_changed || lighting_changed || lighting_selected
+                {
                     stats = Timing::default();
                     receipts.clear();
                     fps = PresentedFps::default();

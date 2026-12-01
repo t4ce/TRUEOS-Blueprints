@@ -165,6 +165,21 @@ and outlines in flat colors while the skin and fabric in the same texture
 patches continue to follow the current light. Switch between Off and On after
 the outfit settles to compare CPU frame time and presented FPS.
 
+The **Face light** (`l`) and **Hair shadow** (`b`) experiments start off in
+Shell3. Use `4` in the avatar window for the face close-up. Face light shades
+an animated face texture using the authored normal map and the current key or
+Firefly. Hair shadow draws posed hair and face geometry from the key's view
+through the native GPU, then filters the resulting depth values for the face
+and nearby skin under the chin. Compare either switch on its own or use both
+together. The terminal starts a new frame-time sample after each switch.
+
+The host preview uses OpenCL and Pillow to compare the bundled avatar's face
+normals under a fixed light and a moved light in the rest pose.
+
+```sh
+python3 apps/emomodel/tools/lighting-opencl/preview.py /tmp/emomodel-face-light.png
+```
+
 The animated avatar uses the Combined selective contour at level 2 by
 default. Click a level from 2 through 5 in Shell3's **Outline** row to change
 it. The row highlights the active level. Firefly lighting uses level 4, and
@@ -304,6 +319,8 @@ the opposite side.
 The [packed face detail atlas](assets/AvatarSample_B-face-detail.png) stores
 the eyebrow and lash art. Skin, Reel, and Butterfly shade the face through
 the shared skin-light lookup.
+The Face Skin around each eye opening has a narrow white cosmetic tint. It
+fades into the surrounding skin and follows the eyelids during blinks.
 
 The default skin preview also samples a [32 × 32 belly normal crop](assets/AvatarSample_B-belly-normal.png)
 from the authored body atlas. It adds the original navel relief to the nearby

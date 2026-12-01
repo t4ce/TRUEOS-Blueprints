@@ -64,7 +64,7 @@
 <body>
 <header>
   <h1>Eye highlight layout</h1>
-  <p>The eye on your right defines the layout. Drag a glint or use the controls to adjust it.</p>
+  <p>The eye on your right defines the layout. Drag a glint, then move the gaze to see the pattern roll and slide within the pupils.</p>
 </header>
 <main>
   <figure class="preview">
@@ -234,8 +234,8 @@
     activePreset = null;
   }
 
-  function pointFor(eye, spot, state) {
-    return renderer.highlightPoint(eye, spot.x, spot.y, state);
+  function pointFor(eye, spot, state, index = spots.indexOf(spot), guideOffset = 0) {
+    return renderer.highlightPoint(eye, spot.x, spot.y, {...state, highlights: spots}, index, guideOffset);
   }
 
   function drawGuides(state) {
@@ -253,7 +253,7 @@
     for (const eye of [0, 1]) {
       spots.forEach((spot, index) => {
         const [x, y] = pointFor(eye, spot, state);
-        const rim = pointFor(eye, {...spot, y: spot.y + renderer.highlightRadius(spot.radius, state)}, state);
+        const rim = pointFor(eye, spot, state, index, renderer.highlightRadius(spot.radius, state));
         const radius = Math.max(7, Math.abs(rim[1] - y) * height + 4);
         ctx.beginPath();
         ctx.arc(x * width, y * height, radius, 0, 2 * Math.PI);
@@ -306,15 +306,23 @@
   function dragTo(eye, target, state) {
     const estimate = {...spots[selected]};
     const step = .02;
-    // The true curved-sheet projection shifts slightly with head yaw.
-    for (let iteration = 0; iteration < 2; iteration++) {
-      const [x, y] = pointFor(eye, estimate, state);
-      const [nextX, nextY] = pointFor(eye, {...estimate, y: estimate.y + step}, state);
-      const [across] = pointFor(eye, {...estimate, x: estimate.x + step}, state);
-      const dy = (target[1] - y) * step / (nextY - y);
-      const dx = (target[0] - x - dy * (nextX - x) / step) * step / (across - x);
-      estimate.x += dx;
-      estimate.y += dy;
+    const cap = value => Math.max(-.35, Math.min(.35, value));
+    // Fit and roll can couple the two axes. Damping keeps drags stable at the pupil boundary.
+    for (let iteration = 0; iteration < 3; iteration++) {
+      const current = pointFor(eye, estimate, state, selected);
+      const [dx, dy] = target.map((value, axis) => value - current[axis]);
+      const [ax, ay] = pointFor(eye, {...estimate, x: estimate.x + step}, state, selected)
+        .map((value, axis) => (value - current[axis]) / step);
+      const [bx, by] = pointFor(eye, {...estimate, y: estimate.y + step}, state, selected)
+        .map((value, axis) => (value - current[axis]) / step);
+      const aa = ax * ax + ay * ay + .000001;
+      const ab = ax * bx + ay * by;
+      const bb = bx * bx + by * by + .000001;
+      const d = aa * bb - ab * ab;
+      const da = dx * ax + dy * ay;
+      const db = dx * bx + dy * by;
+      estimate.x += cap((bb * da - ab * db) / d);
+      estimate.y += cap((aa * db - ab * da) / d);
     }
     if (Number.isFinite(estimate.x) && Number.isFinite(estimate.y)) {
       setSpot("x", estimate.x);
