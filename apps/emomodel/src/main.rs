@@ -45,6 +45,7 @@ mod greeting {
     mod live_butterfly;
     mod metal_wire;
     mod normal_detail;
+    mod outline_level;
     mod pupil;
     mod pupil_warp;
     mod reel;
@@ -54,6 +55,7 @@ mod greeting {
     mod saiyajin_ride;
     mod saiyajin_wind;
     mod short_hair_cutout;
+    mod skin_contour;
     mod skirt_heart;
     pub(super) mod sky_light;
 }

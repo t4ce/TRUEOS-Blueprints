@@ -827,7 +827,7 @@ fn load_part(primitive: gltf::Primitive<'_>, blob: &[u8], show_jacket: bool) -> 
         source.name(),
         Some("N00_000_00_Face_00_SKIN (Instance)" | "N00_000_00_Body_00_SKIN (Instance)")
     )
-    .then(|| ContourEdges::new(&vertices, &triangles));
+    .then(|| ContourEdges::new(&triangles, |index| vertices[index as usize].position));
     let pbr = source.pbr_metallic_roughness();
     let material = Material {
         texture: pbr
@@ -1227,7 +1227,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn contour_levels_refresh_the_cached_stroke_with_the_shared_skin_color() {
-        use crate::outline::{CONTOUR_LEVELS, next_contour_level};
+        use crate::outline::{MAX_CONTOUR_LEVEL, next_contour_level};
 
         let mut controls = Controls {
             yaw: 23_f32.to_radians(),
@@ -1241,7 +1241,7 @@ mod tests {
         assert!(controls.outline == OutlineMode::SelectiveContour);
         assert_eq!(controls.contour_level, DEFAULT_CONTOUR_LEVEL);
 
-        for _ in 0..CONTOUR_LEVELS {
+        for _ in hair::contour::MIN_LEVEL..=MAX_CONTOUR_LEVEL {
             scene.draw(controls, &mut pixels);
             assert!(!frames.contains(&pixels));
             frames.push(pixels.clone());
@@ -1252,7 +1252,7 @@ mod tests {
         scene.draw(controls, &mut pixels);
         assert_eq!(pixels, frames[0]);
         assert_eq!(
-            contour_color(CONTOUR_LEVELS)
+            contour_color(MAX_CONTOUR_LEVEL)
                 .to_array()
                 .map(|channel| (channel * 255.0).round() as u8),
             hair::SKIN_SRGB

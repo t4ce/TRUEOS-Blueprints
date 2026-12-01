@@ -18,6 +18,7 @@ use trueos::vshell::{self, TerminalLease};
 
 use super::{
     FrameBudget,
+    outline_level::{self, MAX_LEVEL, MIN_LEVEL},
     sky_light::{DEFAULT_KELVIN, Key, Levels, MAX_KELVIN, MIN_KELVIN},
 };
 
@@ -55,6 +56,8 @@ const TRIM_LIGHT_CHOICES: &[(u16, &str, bool)] = &[
 const INLINE_TRIM_LIGHT_LABEL: &str = "Trim light";
 const MSAA_LABEL: &str = "MSAA ";
 const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
+const OUTLINE_LABEL: &str = "Outline ";
+const OUTLINE_WIDTH: u16 = OUTLINE_LABEL.len() as u16 + 2 * (MAX_LEVEL - MIN_LEVEL) as u16 + 1;
 const KELVIN_VALUE_WIDTH: u16 = 5;
 const MAX_TRACK_WIDTH: u16 = 16;
 const EVENTS_PER_FRAME: usize = 8;
@@ -73,6 +76,8 @@ pub(super) struct SkyControls {
     hair: bool,
     trim_relighting: Option<bool>,
     msaa: Option<Msaa>,
+    outline_level: Option<u8>,
+    outline_choice: Option<u8>,
 }
 
 impl SkyControls {
@@ -95,6 +100,8 @@ impl SkyControls {
             hair: true,
             trim_relighting: None,
             msaa: None,
+            outline_level: None,
+            outline_choice: None,
         };
         controls.draw(true)?;
         Ok(controls)
@@ -217,6 +224,18 @@ impl SkyControls {
         Ok(())
     }
 
+    pub(super) fn set_outline_level(&mut self, level: Option<u8>) -> io::Result<()> {
+        if self.outline_level != level {
+            self.outline_level = level;
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn take_outline_choice(&mut self) -> Option<u8> {
+        self.outline_choice.take()
+    }
+
     pub(super) fn poll(&mut self) -> io::Result<Option<Levels>> {
         let before = self.levels;
         let before_dress = self.dress;
@@ -248,6 +267,11 @@ impl SkyControls {
                         KeyCode::Char('m') => {
                             if let Some(msaa) = &mut self.msaa {
                                 msaa.toggle();
+                            }
+                        }
+                        KeyCode::Char('o') => {
+                            if let Some(level) = self.outline_choice.or(self.outline_level) {
+                                self.outline_choice = Some(outline_level::next(level));
                             }
                         }
                         _ => (),
@@ -299,6 +323,12 @@ impl SkyControls {
         let Ok((columns, rows)) = terminal::size() else {
             return;
         };
+        if self.outline_row(columns, rows) == Some(row)
+            && let Some((_, level)) = outline_choices().find(|&(at, _)| at == column)
+        {
+            self.outline_choice = Some(level);
+            return;
+        }
         let firefly = firefly_control(self.levels.key, columns, rows);
         let dress = self
             .dress
@@ -440,7 +470,8 @@ impl SkyControls {
                 }
             }
         }
-        for row in KELVIN_ROW..self.control_end(columns, rows).min(rows) {
+        let outline_row = self.outline_row(columns, rows);
+        for row in KELVIN_ROW..self.controls_before_outline(columns, rows).min(rows) {
             if matches!(firefly, Some(ToggleControl::Row(at)) if at == row) {
                 draw_toggle_row(
                     &mut output,
@@ -504,6 +535,13 @@ impl SkyControls {
         if let Some(control) = trim_light {
             control.draw_inline(&mut output, self.trim_relighting_enabled())?;
         }
+        if let Some(row) = outline_row {
+            draw_label(&mut output, row, columns, OUTLINE_LABEL)?;
+            for (column, level) in outline_choices() {
+                queue!(output, MoveTo(column, row))?;
+                draw_choice(&mut output, level, self.outline_level == Some(level))?;
+            }
+        }
         self.draw_fps(&mut output, columns, rows)?;
         self.draw_frame_budget(&mut output, columns, rows)?;
         write_terminal(&output)?;
@@ -548,13 +586,22 @@ impl SkyControls {
         inline_control(row, end + 2, INLINE_TRIM_LIGHT_LABEL, columns, rows)
     }
 
-    fn control_end(&self, columns: u16, rows: u16) -> u16 {
+    fn controls_before_outline(&self, columns: u16, rows: u16) -> u16 {
         self.trim_light_row(columns, rows)
             .map_or_else(|| self.base_control_end(), |row| row + 1)
     }
 
+    fn outline_row(&self, columns: u16, rows: u16) -> Option<u16> {
+        self.outline_level?;
+        let row = self.controls_before_outline(columns, rows);
+        (row < rows && columns >= OUTLINE_WIDTH).then_some(row)
+    }
+
     fn draw_frame_budget(&self, output: &mut Vec<u8>, columns: u16, rows: u16) -> io::Result<()> {
-        let start = self.control_end(columns, rows);
+        let start = self.outline_row(columns, rows).map_or_else(
+            || self.controls_before_outline(columns, rows),
+            |row| row + 1,
+        );
         if start >= rows {
             return Ok(());
         }
@@ -903,6 +950,15 @@ fn level_at(column: u16) -> Option<u8> {
     let offset = column.checked_sub(FIRST_COLUMN)?;
     let level = offset / 2;
     (offset.is_multiple_of(2) && level < LEVEL_COUNT).then_some(level as u8)
+}
+
+fn outline_choices() -> impl Iterator<Item = (u16, u8)> {
+    (MIN_LEVEL..=MAX_LEVEL).map(|level| {
+        (
+            OUTLINE_LABEL.len() as u16 + 2 * u16::from(level - MIN_LEVEL),
+            level,
+        )
+    })
 }
 
 fn fps_column(columns: u16) -> Option<u16> {

@@ -36,8 +36,10 @@ to exit.
 
 Hair starts with Selective contour at level 3. In the Ubuntu and UI4 viewers,
 `H` cycles between Selective contour, Soft silhouette, and no outline.
-While Selective contour is active, `O` cycles its strength from level 1
+While Selective contour is active, `O` cycles its brightness from level 2
 through 5. Press `I` to cycle Angle fade, Soft stroke, and Combined smoothing.
+Angle fade eases the contour in as a face turns edge-on. Soft stroke uses
+feathered, rounded ends. Combined applies both. Angle fade is the default.
 The window title shows the outline mode, contour level, and smoothing.
 Use `--outline none|hull|contour|silhouette` to choose a starting mode or
 save it with a headless snapshot. Choose `--outline hull` to preview the

@@ -31,6 +31,7 @@ use crate::{
 use floor_material::CLEAR_RGBA;
 use foot_contact::FootProbe;
 use hand_contact::HandProbe;
+use outline_level::{OutlineLevels, Scene as OutlineScene};
 use reel_preview::FireflyPhase;
 use short_hair_cutout::ShortHairCutout;
 use sky_controls::SkyControls;
@@ -67,6 +68,7 @@ mod lico_graph;
 mod live_butterfly;
 mod metal_wire;
 mod normal_detail;
+mod outline_level;
 mod pelvis_detail;
 mod pupil;
 mod pupil_warp;
@@ -80,6 +82,7 @@ mod saiyajin_pose;
 mod saiyajin_ride;
 mod saiyajin_wind;
 mod short_hair_cutout;
+mod skin_contour;
 mod skin_study;
 mod skirt_heart;
 mod sky_controls;
@@ -122,6 +125,7 @@ const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
+const KEY_O: u16 = 0x12;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
@@ -1341,6 +1345,20 @@ enum Playback<'a> {
     Reel(reel_preview::Preview<'a>),
 }
 
+impl Playback<'_> {
+    fn outline_scene(&self, firefly_enabled: bool) -> OutlineScene {
+        match self {
+            Self::Reel(preview) => OutlineScene::active(
+                preview.saiyajin_active(),
+                firefly_enabled
+                    && (preview.butterfly_active()
+                        || preview.firefly_phase() != FireflyPhase::Idle),
+            ),
+            Self::Retained(..) => OutlineScene::Normal,
+        }
+    }
+}
+
 fn import_surface(device: Device, window: u32, deadline: u64) -> Result<Ui4Surface, i32> {
     loop {
         match device.acquire_ui4_surface(window) {
@@ -1469,6 +1487,9 @@ async fn play(
     let mut display_backdrop = None::<(DisplayBackdrop, [u8; 3])>;
     let mut saiyajin_blue_cue = None;
     let mut levels = Levels::default();
+    let outline_available = matches!(playback, Playback::Reel(_));
+    let mut outline_levels = OutlineLevels::default();
+    let mut outline_scene = playback.outline_scene(levels.firefly);
     let mut hair_enabled = true;
     let mut presented_levels = None;
     let lighting_active = !matches!(playback, Playback::Retained(_, Skin::BaseColor(_)));
@@ -1524,8 +1545,14 @@ async fn play(
                     frame.width(),
                     frame.height(),
                 ))?;
+                terminal.set_outline_level(
+                    outline_available.then(|| outline_levels.level(outline_scene)),
+                )?;
                 if let Some(selected) = terminal.poll()? {
                     levels = selected;
+                }
+                if let Some(selected) = terminal.take_outline_choice() {
+                    outline_levels.select(outline_scene, selected);
                 }
                 if let Some(samples) = terminal.msaa_samples() {
                     requested_samples = samples;
@@ -1617,6 +1644,7 @@ async fn play(
                                 }
                             }
                             TOP_ROW_8 => camera_requested = Some(CameraPreset::Hair),
+                            KEY_O => outline_levels.cycle(outline_scene),
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
                                     tops.roll_full_outfit(
@@ -1832,6 +1860,7 @@ async fn play(
                 (pose, Phase::Reel(phase), framing_changed)
             }
         };
+        outline_scene = playback.outline_scene(levels.firefly);
         // Keep the last published camera through the atomic backing swap.
         let held_camera_pose = if resizing && !framing_changed {
             last_camera_pose
@@ -1911,6 +1940,7 @@ async fn play(
                     samples,
                     levels,
                     cursor_ndc,
+                    outline_levels.level(outline_scene),
                 )
             }
         };

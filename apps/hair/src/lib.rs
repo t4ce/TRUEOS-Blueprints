@@ -1,5 +1,6 @@
 //! Procedural back hair shared by the Hair preview and animated avatars.
 
+pub mod contour;
 mod geometry;
 mod guide_followers;
 mod guide_neighbors;

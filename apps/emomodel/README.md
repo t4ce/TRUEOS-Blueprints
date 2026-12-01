@@ -165,6 +165,11 @@ and outlines in flat colors while the skin and fabric in the same texture
 patches continue to follow the current light. Switch between Off and On after
 the outfit settles to compare CPU frame time and presented FPS.
 
+The animated avatar uses the Combined selective contour at level 2 by
+default. Select levels 2 through 5 in Shell3's **Outline** row, or press `O`
+in the avatar window or Shell3 to cycle them. The row highlights the active
+level. Saiyajin and Butterfly lighting use level 5.
+
 The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
 Off uses single-sample rendering.
@@ -247,13 +252,13 @@ with the same metal shading as the skirt heart and a silver base color.
 The two front clips follow the short lock beneath them. Star3 follows the
 outer ribbon at its attachment.
 
-The animated previews use the irises from [the Lily sprite atlas](assets/lily-eyes.png)
-with AvatarSample_B's eye decorations. The crossed and uncrossed
-Lily portraits supplied the baseline eye shape and violet palette. The atlas
-contains three 512 × 512 RGBA cells, in order from left to right. Gaze slides
-the iris artwork across the authored `EyeR` and `EyeL` NURBS surfaces, which
-follow the head. One iris is mirrored in the renderer. On an animated launch,
-TRUEOS picks one style at random and keeps it for both eyes throughout the run.
+The animated previews pair AvatarSample_B's eye decorations with one embedded
+[Lily iris atlas](assets/lily-eyes-clean.png). The crossed and uncrossed Lily
+portraits supplied the baseline eye shape and violet palette. The cleaned atlas
+has three square RGBA cells, one for each iris style in the order below.
+Gaze slides the iris artwork across the authored `EyeR` and `EyeL` NURBS
+surfaces, which follow the head. One iris is mirrored in the renderer. On an
+animated launch, TRUEOS picks one style at random for both eyes.
 Pass `--eyes` to pick a specific style.
 
 | `--eyes` | Style |
@@ -268,9 +273,16 @@ surrounding iris while the outer eye stays fixed. It eases between the animation
 cues in the motion reel, built-in Nod, Greeting, Butterfly, and Lico Dance.
 Both eyes use the same Lily artwork. A soft upper-lid cast shades the white and
 the iris together, with opposite tilts on the two eye surfaces. The cast stays
-fixed as the iris moves underneath it. The live preview caches the shaded
-tiles in its existing material atlas and uses one texture lookup per eye fragment.
-The eyelash and decoration cutouts stay in front of the eyes.
+fixed as the iris moves underneath it. Three small white catchlights are
+composited over the cast and follow gaze. The renderer mirrors the viewer's
+right-eye layout onto the left. Each catchlight grows from 0.8× its
+base radius at neutral to 1.375× at full pupil expansion. The live preview
+caches the finished eye tiles in its existing material atlas and uses one
+texture lookup per eye fragment. The eyelash and decoration cutouts stay in
+front of the eyes.
+
+Serve the [eye highlight study](studies/eyes/eye-highlights.html) over local HTTP
+to preview catchlight placement, gaze, and pupil expansion.
 
 Open the [pupil warp editor](studies/eyes/pupil-warp.html) to position the ellipse
 center, edit the three seeds, and scrub or play the expansion. Download the

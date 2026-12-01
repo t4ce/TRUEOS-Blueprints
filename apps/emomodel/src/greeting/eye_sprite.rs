@@ -19,8 +19,8 @@ use super::{
 use crate::EyeStyle;
 use crate::light::AMBIENT;
 
-const PNG: &[u8] = include_bytes!("../../assets/lily-eyes.png");
-const SOURCE_SIZE: usize = 512;
+const PNG: &[u8] = include_bytes!("../../assets/lily-eyes-clean.png");
+const PUPIL_PROFILE_SIZE: usize = 512;
 const STYLES: usize = 3;
 const IRIS_SIZE: usize = 96;
 const WHITE_MARGIN: usize = (SIZE - IRIS_SIZE) / 2;
@@ -83,32 +83,43 @@ impl EyeSprite {
             .await
             .map_err(gpu_error)
             .context("decode the Lily eye atlas")?;
-        let stride = SOURCE_SIZE * STYLES * 4;
+        let cell_size = image.info.height as usize;
         ensure!(
-            image.info.width as usize == SOURCE_SIZE * STYLES
-                && image.info.height as usize == SOURCE_SIZE
-                && image.info.stride_bytes as usize == stride
-                && image.rgba.len() == stride * SOURCE_SIZE,
+            image.info.width as usize == cell_size * STYLES,
             "unexpected Lily eye atlas extent"
         );
         Self::prepare(
             &image.rgba,
             style as usize,
-            stride,
+            cell_size,
+            image.info.stride_bytes as usize,
             &face.collect::<Vec<_>>(),
         )
     }
 
-    fn prepare(source: &[u8], cell: usize, stride: usize, face: &[Vec3]) -> Result<Self> {
+    fn prepare(
+        source: &[u8],
+        cell: usize,
+        cell_size: usize,
+        stride: usize,
+        face: &[Vec3],
+    ) -> Result<Self> {
+        ensure!(
+            cell < STYLES
+                && cell_size >= IRIS_SIZE
+                && stride == cell_size * STYLES * 4
+                && source.len() == stride * cell_size,
+            "unexpected Lily eye atlas layout"
+        );
         let mut rgba = [255, 255, 255, 255].repeat(SIZE * SIZE);
         let mut low = Vec2::splat(SIZE as f32);
         let mut high = Vec2::ZERO;
         for y in 0..IRIS_SIZE {
-            let first_row = y * SOURCE_SIZE / IRIS_SIZE;
-            let last_row = (y + 1) * SOURCE_SIZE / IRIS_SIZE;
+            let first_row = y * cell_size / IRIS_SIZE;
+            let last_row = (y + 1) * cell_size / IRIS_SIZE;
             for x in 0..IRIS_SIZE {
-                let first_column = x * SOURCE_SIZE / IRIS_SIZE + cell * SOURCE_SIZE;
-                let last_column = (x + 1) * SOURCE_SIZE / IRIS_SIZE + cell * SOURCE_SIZE;
+                let first_column = x * cell_size / IRIS_SIZE + cell * cell_size;
+                let last_column = (x + 1) * cell_size / IRIS_SIZE + cell * cell_size;
                 let mut alpha = 0_u32;
                 let mut color = [0_u32; 3];
                 for row in first_row..last_row {
@@ -176,7 +187,7 @@ impl EyeSprite {
         });
         let pupil = PupilProfile::load(
             cell,
-            IRIS_SIZE as f32 / SOURCE_SIZE as f32,
+            IRIS_SIZE as f32 / PUPIL_PROFILE_SIZE as f32,
             WHITE_MARGIN as f32,
         )?;
         Ok(Self {
@@ -244,7 +255,13 @@ impl EyeSprite {
             // Sub-texel quantization keeps tiny gaze changes from rewriting the atlas.
             let gaze = (pixels * 16.0).round() / 16.0;
             if self.baked_gaze[eye] != Some(gaze) {
-                self.cast[eye].compose(&self.linear_source, gaze, &mut self.cast_rgba[eye]);
+                self.cast[eye].compose(
+                    &self.linear_source,
+                    gaze,
+                    expansion,
+                    &self.linear_levels,
+                    &mut self.cast_rgba[eye],
+                );
                 self.baked_gaze[eye] = Some(gaze);
             }
         }
@@ -257,7 +274,13 @@ impl EyeSprite {
         self.prepare_cast_source(expansion, false);
         self.baked_expansion = None;
         for (cast, output) in self.cast.iter().zip(&mut self.cast_rgba) {
-            cast.compose(&self.linear_source, Vec2::ZERO, output);
+            cast.compose(
+                &self.linear_source,
+                Vec2::ZERO,
+                expansion,
+                &self.linear_levels,
+                output,
+            );
         }
         self.cast_rgba
             .each_ref()
@@ -343,7 +366,8 @@ mod tests {
         let mut rgba = vec![0; reader.output_buffer_size().unwrap()];
         let image = reader.next_frame(&mut rgba).unwrap();
         assert_eq!(image.color_type, png::ColorType::Rgba);
-        let mut sprite = EyeSprite::prepare(&rgba, 0, image.line_size, &face).unwrap();
+        let mut sprite =
+            EyeSprite::prepare(&rgba, 0, image.height as usize, image.line_size, &face).unwrap();
         let sky = SkyLight::new(Vec3::NEG_Z, Default::default());
         let head = Mat4::IDENTITY;
         let neutral = EyePose::NEUTRAL;

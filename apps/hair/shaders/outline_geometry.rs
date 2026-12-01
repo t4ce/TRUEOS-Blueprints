@@ -1,26 +1,14 @@
-use std::collections::HashMap;
-
 use glam::{Vec2, Vec3};
+use hair::contour::{SOFT_RADIUS_PX, smooth_unit, soft_strength};
+
+pub(crate) use hair::contour::ContourEdges;
 
 use super::{Alpha, Camera, Material, Projected, Surface, Vertex};
 use crate::outline::ContourSmoothing;
 
 const HULL_WIDTH: f32 = 1.8;
 const HULL_COLOR: Vec3 = Vec3::new(0.24, 0.15, 0.28);
-const CONTOUR_RADIUS: f32 = 1.5;
-// Cosine of the view angle, measured either side of grazing (about 2.3°).
-const FACING_FADE: f32 = 0.04;
 const DEPTH_BIAS: f32 = 0.001;
-
-struct Edge {
-    vertices: [u32; 2],
-    faces: [usize; 2],
-}
-
-pub(crate) struct ContourEdges {
-    triangles: Vec<[u32; 3]>,
-    edges: Vec<Edge>,
-}
 
 #[derive(Default)]
 pub(crate) struct ContourCoverage {
@@ -46,58 +34,6 @@ impl ContourCoverage {
         for index in self.touched.drain(..) {
             let alpha = std::mem::take(&mut self.alpha[index]);
             target.blend(index, color, alpha);
-        }
-    }
-}
-
-impl ContourEdges {
-    pub(crate) fn new(vertices: &[Vertex], triangles: &[[u32; 3]]) -> Self {
-        // Weld UV and normal seams for adjacency while keeping the render mesh intact.
-        let mut positions = HashMap::new();
-        let owners: Vec<_> = vertices
-            .iter()
-            .enumerate()
-            .map(|(index, vertex)| {
-                let key = vertex
-                    .position
-                    .to_array()
-                    .map(|coordinate| (coordinate * 100_000.0).round() as i32);
-                *positions.entry(key).or_insert(index as u32)
-            })
-            .collect();
-
-        let mut adjacent = HashMap::<_, ([usize; 2], usize)>::new();
-        for (face, &triangle) in triangles.iter().enumerate() {
-            let [a, b, c] = triangle.map(|index| vertices[index as usize].position);
-            if (b - a).cross(c - a).length_squared() < 1e-20 {
-                continue;
-            }
-            let [a, b, c] = triangle.map(|index| owners[index as usize]);
-            if a == b || b == c || c == a {
-                continue;
-            }
-            for mut endpoints in [[a, b], [b, c], [c, a]] {
-                endpoints.sort_unstable();
-                let (faces, count) = adjacent.entry(endpoints).or_default();
-                if let Some(slot) = faces.get_mut(*count) {
-                    *slot = face;
-                }
-                *count += 1;
-            }
-        }
-
-        // Open rims around eyes and mouth and edges shared by more than two faces
-        // cannot define the front/back transition of the contour.
-        let mut edges: Vec<_> = adjacent
-            .into_iter()
-            .filter_map(|(vertices, (faces, count))| {
-                (count == 2).then_some(Edge { vertices, faces })
-            })
-            .collect();
-        edges.sort_unstable_by_key(|edge| edge.vertices);
-        Self {
-            triangles: triangles.to_vec(),
-            edges,
         }
     }
 }
@@ -154,26 +90,10 @@ impl Surface<'_> {
             .iter()
             .map(|vertex| camera.project(vertex.position))
             .collect();
-        let facing: Vec<_> = edges
-            .triangles
-            .iter()
-            .map(|triangle| {
-                let [a, b, c] = triangle.map(|index| vertices[index as usize].position);
-                let normal = (b - a).cross(c - a);
-                if fade_at_grazing {
-                    front_weight(normal.normalize_or_zero().dot(camera.toward))
-                } else {
-                    f32::from(u8::from(normal.dot(camera.toward) > 0.0))
-                }
-            })
-            .collect();
-        for edge in &edges.edges {
-            let [first, second] = edge.faces;
-            let visibility = (facing[first] - facing[second]).abs();
-            if visibility > 0.0 {
-                let [start, end] = edge.vertices.map(|index| projected[index as usize]);
-                self.contour_segment(start, end, visibility, soft_stroke, coverage);
-            }
+        let position = |index: u32| vertices[index as usize].position;
+        for (ends, visibility) in edges.visible_edges(position, camera.toward, fade_at_grazing) {
+            let [start, end] = ends.map(|index| projected[index as usize]);
+            self.contour_segment(start, end, visibility, soft_stroke, coverage);
         }
     }
 
@@ -192,10 +112,10 @@ impl Surface<'_> {
         }
         let length = length_squared.sqrt();
         let inverse_length_squared = length_squared.recip();
-        let radius = Vec2::splat(CONTOUR_RADIUS);
+        let radius = Vec2::splat(SOFT_RADIUS_PX);
         // A rounded segment becomes a dot as it foreshortens. Fade the dot out.
         let strength = if soft_stroke {
-            0.68 * smooth_unit(length / CONTOUR_RADIUS) * visibility
+            soft_strength(length, visibility)
         } else {
             0.85 * smooth_unit(length / 0.5) * visibility
         };
@@ -212,7 +132,7 @@ impl Surface<'_> {
                     continue;
                 }
                 let distance = (offset - on_segment * segment).length();
-                let across = distance / CONTOUR_RADIUS;
+                let across = distance / SOFT_RADIUS_PX;
                 if across >= 1.0 {
                     continue;
                 }
@@ -229,17 +149,6 @@ impl Surface<'_> {
             }
         }
     }
-}
-
-fn front_weight(facing: f32) -> f32 {
-    // Equal grazing neighbors cancel. At handoff, the shared face contributes
-    // partial coverage to both neighboring contour edges.
-    smooth_unit((facing + FACING_FADE) / (2.0 * FACING_FADE))
-}
-
-fn smooth_unit(value: f32) -> f32 {
-    let value = value.clamp(0.0, 1.0);
-    value * value * (3.0 - 2.0 * value)
 }
 
 #[cfg(test)]
@@ -261,7 +170,9 @@ mod tests {
             normal: Vec3::ZERO,
             uv: Vec2::ZERO,
         });
-        let edges = ContourEdges::new(&vertices, &[[0, 1, 2], [1, 0, 3]]);
+        let edges = ContourEdges::new(&[[0, 1, 2], [1, 0, 3]], |index| {
+            vertices[index as usize].position
+        });
         let at_angle = |angle: f32, smoothing| {
             let (sin, cos) = angle.sin_cos();
             // Rotating about X leaves the shared edge on the center scanline.

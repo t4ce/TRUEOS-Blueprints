@@ -1,17 +1,11 @@
 use glam::Vec3;
-use hair::SKIN_SRGB;
+use hair::contour::skin_color;
 
-const CONTOUR_BRIGHTNESS: [f32; 5] = [0.50, 0.62, 0.75, 0.87, 1.0];
-pub(crate) const CONTOUR_LEVELS: u8 = CONTOUR_BRIGHTNESS.len() as u8;
+pub(crate) use hair::contour::{MAX_LEVEL as MAX_CONTOUR_LEVEL, next_level as next_contour_level};
 pub(crate) const DEFAULT_CONTOUR_LEVEL: u8 = 3;
 
-pub(crate) fn next_contour_level(level: u8) -> u8 {
-    level % CONTOUR_LEVELS + 1
-}
-
 pub(crate) fn contour_color(level: u8) -> Vec3 {
-    let brightness = CONTOUR_BRIGHTNESS[usize::from(level - 1)];
-    Vec3::from_array(SKIN_SRGB.map(f32::from)) * (brightness / 255.0)
+    Vec3::from_array(skin_color(level).map(f32::from)) / 255.0
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

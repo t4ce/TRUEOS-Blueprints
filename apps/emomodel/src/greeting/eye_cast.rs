@@ -9,11 +9,22 @@ const OFFSET: f32 = -0.21;
 const FEATHER: f32 = 0.55;
 const STRENGTH: f32 = 0.76;
 const TINT: [u8; 3] = [0x6c, 0x52, 0x7c];
+// Authored on the viewer's right eye in iris-relative units.
+const HIGHLIGHTS: [(Vec2, f32); 3] = [
+    (Vec2::new(0.16, -0.20), 0.10),
+    (Vec2::new(-0.19, 0.03), 0.08),
+    (Vec2::new(0.02, 0.10), 0.055),
+];
+const MIN_HIGHLIGHT_SCALE: f32 = 0.8;
+const MAX_HIGHLIGHT_SCALE: f32 = 1.375;
 
 pub(super) struct CastTile {
     first: Vec2,
     step: Vec2,
     transmission: Vec<Vec3>,
+    units_per_texel: Mat2,
+    highlight_extent: Vec2,
+    highlights: [(Vec2, f32); HIGHLIGHTS.len()],
 }
 
 impl CastTile {
@@ -47,10 +58,22 @@ impl CastTile {
                 })
             })
             .collect();
+        let mirror = Mat2::from_diagonal(Vec2::new(if eye == 0 { -1.0 } else { 1.0 }, 1.0));
+        let units_per_texel = (mirror * to_bind * Mat2::from_diagonal(step)) * (-1.0 / EYE_UNIT);
+        let texels_per_unit = units_per_texel.inverse();
+        let highlight_extent = texels_per_unit.transpose();
+        let iris_texel = (iris_center - first) / step;
         Self {
             first,
             step,
             transmission,
+            units_per_texel,
+            highlight_extent: Vec2::new(
+                highlight_extent.x_axis.length(),
+                highlight_extent.y_axis.length(),
+            ),
+            highlights: HIGHLIGHTS
+                .map(|(center, radius)| (iris_texel + texels_per_unit * center, radius)),
         }
     }
 
@@ -60,7 +83,19 @@ impl CastTile {
             .to_array()
     }
 
-    pub(super) fn compose(&self, source: &[Vec3], gaze: Vec2, output: &mut [[u8; 4]]) {
+    pub(super) fn compose(
+        &self,
+        source: &[Vec3],
+        gaze: Vec2,
+        expansion: f32,
+        linear_levels: &[f32; 256],
+        output: &mut [[u8; 4]],
+    ) {
+        self.compose_cast(source, gaze, output);
+        self.draw_highlights(gaze, expansion, linear_levels, output);
+    }
+
+    fn compose_cast(&self, source: &[Vec3], gaze: Vec2, output: &mut [[u8; 4]]) {
         // Gaze translates the artwork. Both the rectangular surface mapping
         // and the cast light stay in bind space.
         let origin = self.first - gaze - Vec2::splat(0.5);
@@ -86,6 +121,66 @@ impl CastTile {
             }
         }
     }
+
+    fn draw_highlights(
+        &self,
+        gaze: Vec2,
+        expansion: f32,
+        linear_levels: &[f32; 256],
+        output: &mut [[u8; 4]],
+    ) {
+        let scale = MIN_HIGHLIGHT_SCALE
+            + (MAX_HIGHLIGHT_SCALE - MIN_HIGHLIGHT_SCALE) * expansion.clamp(0.0, 1.0);
+        let gaze_texel = gaze / self.step;
+        let limits = Vec2::splat(SIZE as f32);
+        // Shade only the few texels around each glint after the cast is applied.
+        // The glints share the eye mesh's depth, including the eyelid occlusion.
+        for &(center, radius) in &self.highlights {
+            let center = center + gaze_texel;
+            let radius = radius * scale;
+            let extent = self.highlight_extent * radius + Vec2::ONE;
+            let [left, top] = (center - extent)
+                .floor()
+                .clamp(Vec2::ZERO, limits)
+                .as_uvec2()
+                .to_array();
+            let [right, bottom] = (center + extent + Vec2::ONE)
+                .ceil()
+                .clamp(Vec2::ZERO, limits)
+                .as_uvec2()
+                .to_array();
+            let local_per_texel = self.units_per_texel * radius.recip();
+            for y in top..bottom {
+                for x in left..right {
+                    let local = local_per_texel * (Vec2::new(x as f32, y as f32) - center);
+                    let distance = local.length();
+                    let radial = local.normalize_or_zero();
+                    let slope = local_per_texel.transpose() * radial;
+                    let edge = (0.5 * slope.abs().element_sum()).max(0.015);
+                    let coverage = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, distance);
+                    if coverage == 0.0 {
+                        continue;
+                    }
+                    let reflection =
+                        1.0 - smoothstep(0.08, 1.16, (local + Vec2::new(0.22, 0.29)).length());
+                    let core = 1.0 - smoothstep(0.35, 0.92, distance);
+                    let sheen = 0.82 + 0.18 * reflection.max(0.78 * core);
+                    let opacity = coverage * (0.48 + 0.51 * reflection.max(0.84 * core));
+                    let pixel = &mut output[y as usize * SIZE + x as usize];
+                    let base = Vec3::from_array(
+                        [pixel[0], pixel[1], pixel[2]]
+                            .map(|value| linear_levels[usize::from(value)]),
+                    );
+                    pixel[..3].copy_from_slice(&encode_rgb(base.lerp(Vec3::splat(sheen), opacity)));
+                }
+            }
+        }
+    }
+}
+
+fn smoothstep(low: f32, high: f32, value: f32) -> f32 {
+    let t = ((value - low) / (high - low)).clamp(0.0, 1.0);
+    t * t * (3.0 - 2.0 * t)
 }
 
 fn taps(first: f32, step: f32) -> [(usize, usize, f32); SIZE] {
@@ -149,13 +244,49 @@ mod tests {
         }
         let mut neutral = vec![[0; 4]; SIZE * SIZE];
         let mut moved = neutral.clone();
-        tile.compose(&source, Vec2::ZERO, &mut neutral);
-        tile.compose(&source, Vec2::new(12.0, 0.0), &mut moved);
+        tile.compose_cast(&source, Vec2::ZERO, &mut neutral);
+        tile.compose_cast(&source, Vec2::new(12.0, 0.0), &mut moved);
         for row in 0..SIZE {
             let start = row * SIZE;
             assert_eq!(neutral[start], moved[start]);
             assert!(moved[start + SIZE / 2][0] > neutral[start + SIZE / 2][0]);
             assert!(moved[start + SIZE / 2 + 12][0] < neutral[start + SIZE / 2 + 12][0]);
+        }
+    }
+
+    #[test]
+    fn highlights_mirror_follow_gaze_and_expand() {
+        let left = tile(0);
+        let right = tile(1);
+        let linear_levels = std::array::from_fn(|level| linear_rgb([level as u8; 3]).x);
+        let background = [16, 20, 24, 255];
+        let render = |tile: &CastTile, gaze, expansion| {
+            let mut output = vec![background; SIZE * SIZE];
+            tile.draw_highlights(gaze, expansion, &linear_levels, &mut output);
+            output
+        };
+        let left_min = render(&left, Vec2::ZERO, 0.0);
+        let right_min = render(&right, Vec2::ZERO, 0.0);
+        let right_max = render(&right, Vec2::ZERO, 1.0);
+        let coverage =
+            |pixels: &[[u8; 4]]| pixels.iter().filter(|&&pixel| pixel != background).count();
+        assert!(coverage(&right_max) > 2 * coverage(&right_min));
+        for &(center, _) in &right.highlights {
+            let [x, y] = center.round().as_uvec2().to_array();
+            assert!(right_min[y as usize * SIZE + x as usize][0] > 180);
+        }
+
+        let moved = render(&right, right.step * Vec2::new(8.0, 5.0), 0.0);
+        let similar =
+            |a: [u8; 4], b: [u8; 4]| a.into_iter().zip(b).all(|(a, b)| a.abs_diff(b) <= 1);
+        for y in 0..SIZE {
+            for x in 0..SIZE {
+                let expected = right_min[y * SIZE + x];
+                assert!(similar(left_min[y * SIZE + SIZE - 1 - x], expected));
+                if y + 5 < SIZE && x + 8 < SIZE {
+                    assert!(similar(moved[(y + 5) * SIZE + x + 8], expected));
+                }
+            }
         }
     }
 }

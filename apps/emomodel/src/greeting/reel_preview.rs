@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
-use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve, SunAngle};
+use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve, SunAngle, contour};
 use trueos::{
     clock,
     vgpu::{Device, RetainedCamera, Ui4Surface},
@@ -38,6 +38,7 @@ use super::{
     saiyajin_cloud,
     saiyajin_pose::SaiyajinPose,
     saiyajin_ride,
+    skin_contour::SkinContour,
     skin_study::{self, Lighting, Material},
     skirt_heart,
     sky_light::{Key, Levels, SkyLight},
@@ -82,6 +83,7 @@ const SPARK_EDGE: [Vec2; 8] = [
 const SPARK_VERTICES: usize = 1 + SPARK_EDGE.len();
 const SPARK_INDICES: usize = 3 * SPARK_EDGE.len();
 const HAIRBAND_ROW: usize = EYE_ROW + eye_detail::HEIGHT;
+const SKIN_CONTOUR_COLUMN: usize = hairband::WIDTH;
 const CROSS_COLUMN: usize = hairband::WIDTH + 1;
 const BODY_MARKS_COLUMN: usize = CROSS_COLUMN + metal_wire::RAMP_WIDTH + 1;
 const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
@@ -522,6 +524,7 @@ pub(super) struct Preview<'a> {
     hands: HandProbe,
     contacts: floor::Atlas,
     skin_materials: Option<Vec<Material>>,
+    skin_contours: [SkinContour; 2],
     sky_palette: sky_palette::Palette,
     dress: Dress,
     dress_ramp: Vec<u8>,
@@ -614,6 +617,17 @@ impl<'a> Preview<'a> {
             mesh.compact_vertices(true);
         let nail_outlines = mesh.white_nail_outlines()?;
         let nail_triangles = mesh.white_nail_triangles();
+        let skin_contours = std::array::from_fn(|section| {
+            let first_vertex = mesh.material_vertices[section].start;
+            let positions: Vec<_> = blend_rig.bind_positions(section).collect();
+            let mut triangles = mesh.material_triangles[section].clone();
+            if section == 1 && !nail_triangles.is_empty() {
+                triangles.end = nail_triangles.start;
+            }
+            SkinContour::new(&mesh.indices.as_chunks::<3>().0[triangles], |index| {
+                positions[index as usize - first_vertex]
+            })
+        });
         source_vertices.truncate(nail_start);
         body_tint.remap_indices(&mut compact_indices, u32::try_from(source_vertices.len())?);
         // Static and baked views keep the full fans. The live draw inserts
@@ -674,7 +688,8 @@ impl<'a> Preview<'a> {
             + 2 * stroke_pairs
             + SPARK_VERTICES
             + 8 // Aura and cloud billboards.
-            + LIVE_VERTICES;
+            + LIVE_VERTICES
+            + skin_contours.iter().map(SkinContour::vertex_capacity).sum::<usize>();
         let transient_indices = floor::CONTACTS * 6
             + nail_triangles.len() * 3
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
@@ -683,7 +698,8 @@ impl<'a> Preview<'a> {
             + 12 // Aura and cloud billboards.
             + LIVE_VERTICES
             + dress.indices().len()
-            + dress.heart().indices().len();
+            + dress.heart().indices().len()
+            + skin_contours.iter().map(SkinContour::index_capacity).sum::<usize>();
         let mut indices = Vec::with_capacity(
             (compact_indices.len()
                 + hair_cutout.indices().len()
@@ -841,6 +857,7 @@ impl<'a> Preview<'a> {
             hands,
             contacts: floor::Atlas::new(1),
             skin_materials,
+            skin_contours,
             sky_palette: sky_palette::Palette::new(Key::Neutral),
             dress,
             dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
@@ -889,6 +906,10 @@ impl<'a> Preview<'a> {
 
     pub(super) fn saiyajin_active(&self) -> bool {
         self.saiyajin.is_some()
+    }
+
+    pub(super) fn butterfly_active(&self) -> bool {
+        self.butterfly_started_ns.is_some() || matches!(self.motion, Motion::Butterfly { .. })
     }
 
     pub(super) fn start_saiyajin(&mut self, now_ns: u64, elapsed_ns: u64) -> bool {
@@ -1294,6 +1315,7 @@ impl<'a> Preview<'a> {
         samples: u8,
         levels: Levels,
         cursor_ndc: Option<Vec2>,
+        outline_level: u8,
     ) -> Result<(super::RenderWork, ObserverPose, RetainedCamera), i32> {
         let info = surface.info();
         let stage_started = clock::monotonic_nanos();
@@ -1307,6 +1329,7 @@ impl<'a> Preview<'a> {
             now_ns,
             levels,
             cursor_ndc,
+            outline_level,
             &mut phases,
         ) {
             Ok(staged) => staged,
@@ -1342,6 +1365,7 @@ impl<'a> Preview<'a> {
         now_ns: u64,
         levels: Levels,
         cursor_ndc: Option<Vec2>,
+        outline_level: u8,
         phases: &mut super::StageWork,
     ) -> Result<([u32; 2], ObserverPose, RetainedCamera)> {
         let hair_power = self.saiyajin_power(now_ns);
@@ -1637,6 +1661,14 @@ impl<'a> Preview<'a> {
         if textured_hair {
             palette.set_texture_height(TEXTURED_ATLAS_HEIGHT);
         }
+        let contour_uv = (outline_level > 0).then(|| {
+            palette.set(
+                SKIN_CONTOUR_COLUMN,
+                HAIRBAND_ROW,
+                contour::skin_color(outline_level),
+            );
+            palette.texel_uv(SKIN_CONTOUR_COLUMN, HAIRBAND_ROW)
+        });
         let hair_colors = back_hair::saiyajin_colors(hair_power);
         if self.hair_enabled {
             let colors = sky.satin_line_colors(hair_colors, pose.head_from_bind.z_axis.truncate());
@@ -2323,6 +2355,32 @@ impl<'a> Preview<'a> {
                 [u0, v0],
                 [u1, v1],
             );
+        }
+        if let Some(uv) = contour_uv {
+            let skin_visible = |index: u32| {
+                !(index as usize)
+                    .checked_sub(self.body_start)
+                    .and_then(|index| self.top_rows.get(index))
+                    .is_some_and(|&row| {
+                        let row = row as usize;
+                        row == SHOE_VERTEX_ROW
+                            || paints_outfit
+                                && self.top_appearance.opacity >= 1.0
+                                && self.top_appearance.style.surface_at_row(row) != Surface::Skin
+                    })
+            };
+            for contour in &mut self.skin_contours {
+                contour.append(
+                    back,
+                    view_projection,
+                    viewport,
+                    |index| Vec3::from_array(position_at(index as usize)),
+                    skin_visible,
+                    uv,
+                    output,
+                    &mut self.indices,
+                );
+            }
         }
         Ok(([width, height], camera_pose, camera))
     }
