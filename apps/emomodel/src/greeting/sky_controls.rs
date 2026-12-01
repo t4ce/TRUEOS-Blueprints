@@ -18,7 +18,7 @@ use trueos::vshell::{self, TerminalLease};
 
 use super::{
     FrameBudget,
-    outline_level::{MAX_LEVEL, MIN_LEVEL},
+    outline_level::{MAX_LEVEL, MIN_LEVEL, OFF_LEVEL},
     sky_light::{DEFAULT_KELVIN, Key, Levels, MAX_KELVIN, MIN_KELVIN},
 };
 
@@ -58,6 +58,7 @@ const MSAA_LABEL: &str = "MSAA ";
 const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
 const OUTLINE_LABEL: &str = "Outline ";
 const OUTLINE_WIDTH: u16 = OUTLINE_LABEL.len() as u16 + 2 * (MAX_LEVEL - MIN_LEVEL) as u16 + 1;
+const OUTLINE_OFF_LABEL: &str = "Off";
 const FACE_LIGHT_LABEL: &str = "Face light [l]";
 const HAIR_SHADOW_LABEL: &str = "Hair shadow [b]";
 const KELVIN_VALUE_WIDTH: u16 = 5;
@@ -379,7 +380,8 @@ impl SkyControls {
             }
         }
         if self.outline_row(columns, rows) == Some(row)
-            && let Some((_, level)) = outline_choices().find(|&(at, _)| at == column)
+            && let Some((_, level)) =
+                outline_choices().find(|(cells, _)| cells.end <= columns && cells.contains(&column))
         {
             self.outline_choice = Some(level);
             return;
@@ -592,9 +594,14 @@ impl SkyControls {
         }
         if let Some(row) = outline_row {
             draw_label(&mut output, row, columns, OUTLINE_LABEL)?;
-            for (column, level) in outline_choices() {
-                queue!(output, MoveTo(column, row))?;
-                draw_choice(&mut output, level, self.outline_level == Some(level))?;
+            for (cells, level) in outline_choices().filter(|(cells, _)| cells.end <= columns) {
+                queue!(output, MoveTo(cells.start, row))?;
+                let selected = self.outline_level == Some(level);
+                if level == OFF_LEVEL {
+                    draw_choice(&mut output, OUTLINE_OFF_LABEL, selected)?;
+                } else {
+                    draw_choice(&mut output, level, selected)?;
+                }
             }
         }
         if let Some(experiments) = self.lighting_experiments {
@@ -1050,13 +1057,16 @@ fn level_at(column: u16) -> Option<u8> {
     (offset.is_multiple_of(2) && level < LEVEL_COUNT).then_some(level as u8)
 }
 
-fn outline_choices() -> impl Iterator<Item = (u16, u8)> {
-    (MIN_LEVEL..=MAX_LEVEL).map(|level| {
-        (
-            OUTLINE_LABEL.len() as u16 + 2 * u16::from(level - MIN_LEVEL),
-            level,
-        )
-    })
+fn outline_choices() -> impl Iterator<Item = (Range<u16>, u8)> {
+    let levels = (MIN_LEVEL..=MAX_LEVEL).map(|level| {
+        let start = OUTLINE_LABEL.len() as u16 + 2 * u16::from(level - MIN_LEVEL);
+        (start..start + 1, level)
+    });
+    let off = OUTLINE_WIDTH + 1;
+    levels.chain(std::iter::once((
+        off..off + OUTLINE_OFF_LABEL.len() as u16,
+        OFF_LEVEL,
+    )))
 }
 
 fn fps_column(columns: u16) -> Option<u16> {

@@ -107,10 +107,11 @@ skin-tone fabric and the rolled ribbon colors, then grows and colors the
 fabric over the rest of the 1.75-second transition. Later rolls shrink the
 current outfit before growing into the next fit and palette.
 
-When **Saiyajin** mode is enabled, number-row `5` starts it in the avatar window. The observer
-sweeps around the avatar for seven seconds, rising behind her before settling
-front-on. At 4.5 seconds, as the camera sweeps around her side, the outfit
-rolls to orange with navy trim and a small lightning badge over 2.2 seconds.
+When **Saiyajin** mode is enabled, number-row `2` starts it in the avatar
+window. The observer sweeps around the avatar for seven seconds, rising behind
+her before settling front-on. At 4.5 seconds, as the camera sweeps around her
+side, the outfit rolls to orange with navy trim and a small lightning badge
+over 2.2 seconds.
 The opaque display backdrop starts fading from its current color to sky blue
 at the same cue. The blue stays after the flight until the display color is
 changed again. After the orbit and outfit change finish, an updraft lifts the
@@ -136,7 +137,12 @@ her feet. Over 2.6 seconds she eases into the opening Greeting crouch as the
 aura fades. The wind and transformed hair carry through the ride. She turns
 as the cloud flies out of view, curves back near center, then jumps back into
 her hover. The sequence restores the previous playback and outfit after the
-landing. Press `5` again at any point to exit early.
+landing. Press `2` again at any point to exit early.
+
+In the normal `skin`, `greeting`, or `reel` scene, press top-row `6` in the
+avatar window to loop the bundled Plask motion capture in a full-body view.
+Press `6` again to resume the previous playback and camera preset. The loop
+skips the export's calibration pose and blends the end back to the start.
 
 The sock roll adds a 20% margin on each side of the partial-overlap range.
 The cuffs slide together as they meet. The waistband fades as the pants
@@ -166,12 +172,12 @@ patches continue to follow the current light. Switch between Off and On after
 the outfit settles to compare CPU frame time and presented FPS.
 
 The **Face light** (`l`) and **Hair shadow** (`b`) experiments start off in
-Shell3. Use `4` in the avatar window for the face close-up. Face light shades
-an animated face texture using the authored normal map and the current key or
-Firefly. Hair shadow draws posed hair and face geometry from the key's view
-through the native GPU, then filters the resulting depth values for the face
-and nearby skin under the chin. Compare either switch on its own or use both
-together. The terminal starts a new frame-time sample after each switch.
+Shell3. Use `Tab` in the avatar window to select the face close-up. Face light
+shades an animated face texture using the authored normal map and the current
+key or Firefly. Hair shadow draws posed hair and face geometry from the key's
+view through the native GPU, then filters the resulting depth values for the
+face and nearby skin under the chin. Compare either switch on its own or use
+both together. The terminal starts a new frame-time sample after each switch.
 
 The host preview uses OpenCL and Pillow to compare the bundled avatar's face
 normals under a fixed light and a moved light in the rest pose.
@@ -181,9 +187,9 @@ python3 apps/emomodel/tools/lighting-opencl/preview.py /tmp/emomodel-face-light.
 ```
 
 The animated avatar uses the Combined selective contour at level 2 by
-default. Click a level from 2 through 5 in Shell3's **Outline** row to change
-it. The row highlights the active level. Firefly lighting uses level 4, and
-Saiyajin uses level 5.
+default. In Shell3's **Outline** row, choose **Off** to hide the contour across
+scenes, or choose a level from 2 through 5 to re-enable it. Firefly lighting
+defaults to level 4 and Saiyajin defaults to level 5.
 
 The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
@@ -203,7 +209,7 @@ low-light reference with a moving light pattern. Strength, speed, mask scale,
 contrast, and two colors can be tuned independently.
 
 When the drawing animation is enabled, Firefly is on by default in Shell3.
-During the top-row `3` sketch, the
+During the top-row `1` sketch, the
 direct key fades toward the rolled butterfly's colors. The lead butterfly
 drives the key from its flight position and wingbeat. The previous key returns
 when the leader leaves, and the lead from the next completed sketch takes over.
@@ -227,7 +233,7 @@ under `motions/`, relative to `/apps/emomodel` or `--root`. Greeting uses
 `motions/02.glb` from VRMA_02.
 Animation credits to pixiv Inc.'s VRoid Project.
 
-`butterfly` opens a front-on preview of the gesture. Top-row `3`
+`butterfly` opens a front-on preview of the gesture. Top-row `1`
 rolls one of the two `bfly` Key 5 wing shapes and traces it in the current
 camera view. The fingertip trail and live outline share the rolled color, with
 a white spark at the end of the active stroke. When drawing ends, the
@@ -357,17 +363,18 @@ mesh memory. Reverse Greeting shares forward body poses, and idle wind frames
 share their settled body pose.
 
 In `skin`, `reel`, and `greeting`, the observer starts in a straight-on face
-close-up and follows the avatar's head through the current motion. Use the
-top-row keys to glide between views while playback continues.
+close-up and follows the avatar's head through the current motion. Press `Tab`
+in the avatar window to glide through these views in order while playback
+continues.
 
-- `1` frames the full pose, including raised and outstretched hands. Butterfly
+- Full pose frames the avatar, including raised and outstretched hands. Butterfly
   and Lico Dance use their own full-pose framing. Once the camera settles, the
   limiting window axis leaves at least four pixels of clearance around the
   motion bounds.
-- `2` follows the upper body in a portrait from straight ahead and 15° below.
-- `4` selects the face close-up.
-- `8` follows the back hair at the same scale as the face close-up. Move the
-  pointer up or down within the avatar window to inspect from roots to tips.
+- Portrait follows the upper body from straight ahead and 15° below.
+- Face close-up follows the head.
+- Rear hair close-up follows the back hair at the same scale as the face close-up.
+  Move the pointer up or down within the avatar window to inspect from roots to tips.
 
 Soft black contact marks show nearby heels, toes, and fingertips. Each pose
 projects contacts onto the ground plane and composites overlaps from one R8

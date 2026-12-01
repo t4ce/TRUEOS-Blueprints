@@ -1,5 +1,7 @@
 pub(super) use procedural_hair::contour::{MAX_LEVEL, MIN_LEVEL};
 
+pub(super) const OFF_LEVEL: u8 = 0;
+
 #[derive(Clone, Copy)]
 pub(super) enum Scene {
     Normal,
@@ -17,21 +19,34 @@ impl Scene {
     }
 }
 
-pub(super) struct OutlineLevels([u8; 3]);
+pub(super) struct OutlineLevels {
+    levels: [u8; 3],
+    enabled: bool,
+}
 
 impl Default for OutlineLevels {
     fn default() -> Self {
-        Self([MIN_LEVEL, MAX_LEVEL, 4])
+        Self {
+            levels: [MIN_LEVEL, MAX_LEVEL, 4],
+            enabled: true,
+        }
     }
 }
 
 impl OutlineLevels {
     pub(super) fn level(&self, scene: Scene) -> u8 {
-        self.0[scene as usize]
+        if self.enabled {
+            self.levels[scene as usize]
+        } else {
+            OFF_LEVEL
+        }
     }
 
     pub(super) fn select(&mut self, scene: Scene, level: u8) {
-        self.0[scene as usize] = level.clamp(MIN_LEVEL, MAX_LEVEL);
+        self.enabled = level != OFF_LEVEL;
+        if self.enabled {
+            self.levels[scene as usize] = level.clamp(MIN_LEVEL, MAX_LEVEL);
+        }
     }
 }
 
@@ -57,5 +72,21 @@ mod tests {
         assert_eq!(levels.level(Scene::active(false, false)), 3);
         assert_eq!(levels.level(Scene::active(false, true)), 5);
         assert_eq!(levels.level(Scene::active(true, false)), 2);
+    }
+
+    #[test]
+    fn off_applies_across_scenes_until_a_level_is_selected() {
+        let mut levels = OutlineLevels::default();
+        levels.select(Scene::Normal, 3);
+        levels.select(Scene::Normal, OFF_LEVEL);
+
+        for scene in [Scene::Normal, Scene::Saiyajin, Scene::Butterfly] {
+            assert_eq!(levels.level(scene), OFF_LEVEL);
+        }
+
+        levels.select(Scene::Butterfly, 2);
+        assert_eq!(levels.level(Scene::Normal), 3);
+        assert_eq!(levels.level(Scene::Saiyajin), 5);
+        assert_eq!(levels.level(Scene::Butterfly), 2);
     }
 }

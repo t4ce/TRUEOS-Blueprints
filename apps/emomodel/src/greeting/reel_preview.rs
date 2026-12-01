@@ -31,6 +31,7 @@ use super::{
     lighting_shadow::Shadow,
     live_butterfly::{self, BUTTERFLIES_PER_SKETCH, Birth, FlightLight, LiveButterfly},
     metal_wire,
+    outline_level::OFF_LEVEL,
     pupil::{self, Stage},
     reel::{GROUND_Y, PlacedPose, Reel},
     reel_draw::{ReelDraw, VERTEX_BYTES},
@@ -262,6 +263,7 @@ fn roll_butterfly() -> u32 {
 pub(super) enum Motion {
     Reel(Reel),
     Still(Animation),
+    Plask(Animation),
     Butterfly {
         variants: Box<[Butterfly; 2]>,
         artwork: usize,
@@ -309,6 +311,7 @@ impl Motion {
         match self {
             Self::Reel(reel) => reel.frame_count(),
             Self::Still(_) => 1,
+            Self::Plask(rig) => (rig.plask_loop_duration() * super::HZ as f32).ceil() as usize,
             Self::Butterfly { variants, artwork } => variants[*artwork].frame_count(),
         }
     }
@@ -316,6 +319,7 @@ impl Motion {
     fn frame(&self, tick: usize) -> usize {
         match self {
             Self::Reel(reel) => reel.frame(tick),
+            Self::Plask(_) => tick % self.frame_count(),
             Self::Butterfly { .. } => tick.min(self.frame_count() - 1),
             Self::Still(_) => 0,
         }
@@ -325,6 +329,7 @@ impl Motion {
         match self {
             Self::Reel(reel) => reel.phase(frame),
             Self::Still(_) => "Still",
+            Self::Plask(_) => "Plask loop",
             Self::Butterfly { variants, artwork } => variants[*artwork].phase(frame),
         }
     }
@@ -332,7 +337,7 @@ impl Motion {
     fn pupil_stage(&self, frame: usize) -> Stage {
         match self {
             Self::Reel(reel) => reel.pupil_stage(frame),
-            Self::Still(_) => Stage::Neutral,
+            Self::Still(_) | Self::Plask(_) => Stage::Neutral,
             Self::Butterfly { variants, artwork } => variants[*artwork].pupil_stage(frame),
         }
     }
@@ -378,27 +383,33 @@ impl Motion {
             Self::Butterfly { variants, artwork } => variants[*artwork].sample(frame),
             Self::Still(rig) => {
                 rig.apply(0.0);
-                let head_from_bind = rig
-                    .head_from_bind()
-                    .context("missing rest-pose head joint")?;
-                let body_yaw = rig.body_yaw().context("missing rest-pose hips joint")?;
-                let pose = rig.skin();
-                Ok(PlacedPose {
-                    positions: pose.positions,
-                    normals: pose.normals,
-                    head_from_bind,
-                    body_yaw,
-                    joint_world: pose.joint_world,
-                    world_offset: Vec3::ZERO,
-                })
+                Self::sample_rig(rig)
+            }
+            Self::Plask(rig) => {
+                rig.apply_plask_loop(frame as f32 / super::HZ as f32);
+                Self::sample_rig(rig)
             }
         }
+    }
+
+    fn sample_rig(rig: &mut Animation) -> Result<PlacedPose<'_>> {
+        let head_from_bind = rig.head_from_bind().context("missing pose head joint")?;
+        let body_yaw = rig.body_yaw().context("missing pose hips joint")?;
+        let pose = rig.skin();
+        Ok(PlacedPose {
+            positions: pose.positions,
+            normals: pose.normals,
+            head_from_bind,
+            body_yaw,
+            joint_world: pose.joint_world,
+            world_offset: Vec3::ZERO,
+        })
     }
 
     fn apply_bind_normals(&mut self, section: usize, normals: &[[f32; 3]]) -> Result<()> {
         match self {
             Self::Reel(reel) => reel.apply_bind_normals(section, normals),
-            Self::Still(rig) => rig.apply_bind_normals(section, normals),
+            Self::Still(rig) | Self::Plask(rig) => rig.apply_bind_normals(section, normals),
             Self::Butterfly { variants, .. } => variants
                 .iter_mut()
                 .try_for_each(|butterfly| butterfly.apply_bind_normals(section, normals)),
@@ -440,7 +451,9 @@ fn skin_materials(motion: &Motion, mesh: &Mesh) -> Result<Vec<Material>> {
         let start = materials.len();
         match motion {
             Motion::Reel(reel) => materials.extend(reel.bind_positions(section).map(Material::at)),
-            Motion::Still(rig) => materials.extend(rig.bind_positions(section).map(Material::at)),
+            Motion::Still(rig) | Motion::Plask(rig) => {
+                materials.extend(rig.bind_positions(section).map(Material::at));
+            }
             Motion::Butterfly { variants, artwork } => {
                 materials.extend(variants[*artwork].bind_positions(section).map(Material::at))
             }
@@ -479,9 +492,16 @@ pub(super) struct HairFocus {
     pub(super) rear: Vec3,
 }
 
+struct PlaskLoop {
+    motion: Motion,
+    framing: Framing,
+    started_ns: Option<u64>,
+}
+
 pub(super) struct Preview<'a> {
     mesh: &'a Mesh,
     motion: Motion,
+    plask: Option<PlaskLoop>,
     butterfly: Option<Motion>,
     motion_framing: Framing,
     dance_framing: Framing,
@@ -586,6 +606,9 @@ impl<'a> Preview<'a> {
         let mut dance = (!is_butterfly)
             .then(|| Dance::new(glb, &super::MATERIALS))
             .transpose()?;
+        let mut plask = (!is_butterfly)
+            .then(|| Animation::plask(glb, &super::MATERIALS).map(Motion::Plask))
+            .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;
         let mut saiyajin_pose = SaiyajinPose::new(glb)?;
         let portrait_hips = blend_rig
@@ -598,6 +621,9 @@ impl<'a> Preview<'a> {
             }
             if let Some(dance) = &mut dance {
                 dance.apply_bind_normals(section, normals)?;
+            }
+            if let Some(plask) = &mut plask {
+                plask.apply_bind_normals(section, normals)?;
             }
             blend_rig.apply_bind_normals(section, normals)
         })
@@ -681,6 +707,16 @@ impl<'a> Preview<'a> {
         let gesture = butterfly.as_ref().unwrap_or(&motion);
         let (stroke_pairs, stroke_indices) = gesture.stroke_capacity();
         let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
+        let plask = plask
+            .map(|mut motion| -> Result<_> {
+                let framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
+                Ok(PlaskLoop {
+                    motion,
+                    framing,
+                    started_ns: None,
+                })
+            })
+            .transpose()?;
         let has_greeting = matches!(motion, Motion::Reel(_));
         let initial = motion.sample(0)?;
         if has_greeting {
@@ -813,6 +849,7 @@ impl<'a> Preview<'a> {
                 "reel",
             ),
             Motion::Still(_) => ("none", "still"),
+            Motion::Plask(_) => ("Plask", "loop"),
             Motion::Butterfly { .. } => ("Butterfly", "gesture"),
         };
         report(format_args!(
@@ -823,6 +860,7 @@ impl<'a> Preview<'a> {
         Ok(Self {
             mesh,
             motion,
+            plask,
             butterfly,
             motion_framing,
             dance_framing: dance_framing(),
@@ -936,6 +974,28 @@ impl<'a> Preview<'a> {
         self.butterfly_started_ns.is_some() || matches!(self.motion, Motion::Butterfly { .. })
     }
 
+    pub(super) fn plask_active(&self) -> bool {
+        self.plask
+            .as_ref()
+            .is_some_and(|clip| clip.started_ns.is_some())
+    }
+
+    pub(super) fn toggle_plask(&mut self, elapsed_ns: u64) -> Option<bool> {
+        if self.saiyajin.is_some() || self.butterfly_active() {
+            return None;
+        }
+        let clip = self.plask.as_mut()?;
+        let active = clip.started_ns.is_none();
+        clip.started_ns = active.then_some(elapsed_ns);
+        self.clock
+            .select(active || self.dance_clue.is_some(), elapsed_ns);
+        self.blend_from_displayed(elapsed_ns);
+        report(format_args!(
+            "avatar plask loop active={active} source=key-6"
+        ));
+        Some(active)
+    }
+
     pub(super) fn start_saiyajin(&mut self, now_ns: u64, elapsed_ns: u64) -> bool {
         if self.displayed_pose.joints.is_empty() {
             return false;
@@ -954,7 +1014,7 @@ impl<'a> Preview<'a> {
         self.clock.select(true, elapsed_ns);
         self.transition = None;
         self.previous_pose = None;
-        report(format_args!("avatar mode=saiyajin source=key-5"));
+        report(format_args!("avatar mode=saiyajin source=key-2"));
         true
     }
 
@@ -970,7 +1030,7 @@ impl<'a> Preview<'a> {
         self.saiyajin = None;
         self.clock.select(self.dance_clue.is_some(), elapsed_ns);
         self.blend_from_displayed(elapsed_ns);
-        let source = if ride_finished { "cloud-ride" } else { "key-5" };
+        let source = if ride_finished { "cloud-ride" } else { "key-2" };
         report(format_args!("avatar mode=saiyajin-exit source={source}"));
     }
 
@@ -1217,6 +1277,9 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn sync_motion(&mut self, elapsed_ns: u64, butterfly_requested: bool) -> Framing {
+        if let Some(clip) = self.plask.as_ref().filter(|clip| clip.started_ns.is_some()) {
+            return clip.framing;
+        }
         if self.saiyajin.is_some() {
             return self.current_framing();
         }
@@ -1233,7 +1296,7 @@ impl<'a> Preview<'a> {
             self.sketch_seed = Some(seed);
             self.clock.select(true, elapsed_ns);
             self.blend_from_displayed(elapsed_ns);
-            report(format_args!("avatar mode=butterfly source=key-3"));
+            report(format_args!("avatar mode=butterfly source=key-1"));
             return self.current_framing();
         }
         if let (Some(butterfly), Some(start)) = (&self.butterfly, self.butterfly_started_ns) {
@@ -1329,7 +1392,13 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn pose(&self, elapsed_ns: u64, now_ns: u64) -> (usize, &'static str) {
-        if let Some(mode) = &self.saiyajin {
+        if let Some(clip) = &self.plask
+            && let Some(start) = clip.started_ns
+        {
+            let tick = ((elapsed_ns - start) * u64::from(super::HZ) / SECOND_NS) as usize;
+            let frame = clip.motion.frame(tick);
+            (frame, clip.motion.phase(frame))
+        } else if let Some(mode) = &self.saiyajin {
             (
                 0,
                 if mode.wind.is_some() {
@@ -1431,9 +1500,12 @@ impl<'a> Preview<'a> {
         let mut ride = None;
         let skirt = self.saiyajin_skirt(now_ns);
         let saiyajin = self.saiyajin.as_ref();
+        let plask = self.plask.as_mut().filter(|clip| clip.started_ns.is_some());
+        let plask_active = plask.is_some();
         let butterfly = self.butterfly_started_ns.is_some();
-        let motion = match (&mut self.butterfly, butterfly) {
-            (Some(butterfly), true) => butterfly,
+        let motion = match (plask, &mut self.butterfly, butterfly) {
+            (Some(clip), _, _) => &mut clip.motion,
+            (None, Some(butterfly), true) => butterfly,
             _ => &mut self.motion,
         };
         let frame_count = motion.frame_count();
@@ -1441,7 +1513,7 @@ impl<'a> Preview<'a> {
         let dance_clue = self
             .dance_clue
             .as_ref()
-            .filter(|_| !butterfly && saiyajin.is_none());
+            .filter(|_| !plask_active && !butterfly && saiyajin.is_none());
         let dancing = dance_clue.is_some();
         if self
             .transition
@@ -1571,18 +1643,22 @@ impl<'a> Preview<'a> {
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
-            let loop_blend =
-                if opening || dancing || self.transition.is_some() || saiyajin.is_some() {
-                    0.0
-                } else {
-                    if self.previous_pose.is_some_and(|previous| frame < previous) {
-                        self.hair.reset(HairReset::Opening);
-                    }
-                    let blend_start = frame_count.saturating_sub(super::HZ as usize);
-                    let t = (frame.saturating_sub(blend_start) as f32 / super::HZ as f32)
-                        .clamp(0.0, 1.0);
-                    t * t * (3.0 - 2.0 * t)
-                };
+            let loop_blend = if opening
+                || plask_active
+                || dancing
+                || self.transition.is_some()
+                || saiyajin.is_some()
+            {
+                0.0
+            } else {
+                if self.previous_pose.is_some_and(|previous| frame < previous) {
+                    self.hair.reset(HairReset::Opening);
+                }
+                let blend_start = frame_count.saturating_sub(super::HZ as usize);
+                let t =
+                    (frame.saturating_sub(blend_start) as f32 / super::HZ as f32).clamp(0.0, 1.0);
+                t * t * (3.0 - 2.0 * t)
+            };
             self.hair.update(
                 elapsed_ns,
                 &pose.positions[self.mesh.material_vertices[1].clone()],
@@ -1715,12 +1791,14 @@ impl<'a> Preview<'a> {
         if textured_hair {
             palette.set_texture_height(TEXTURED_ATLAS_HEIGHT);
         }
-        palette.set(
-            SKIN_CONTOUR_COLUMN,
-            HEART_METAL_ROW,
-            contour::skin_color(outline_level),
-        );
-        let contour_uv = palette.texel_uv(SKIN_CONTOUR_COLUMN, HEART_METAL_ROW);
+        let contour_uv = (outline_level != OFF_LEVEL).then(|| {
+            palette.set(
+                SKIN_CONTOUR_COLUMN,
+                HEART_METAL_ROW,
+                contour::skin_color(outline_level),
+            );
+            palette.texel_uv(SKIN_CONTOUR_COLUMN, HEART_METAL_ROW)
+        });
         let hair_colors = back_hair::saiyajin_colors(hair_power);
         if self.hair_enabled {
             let colors = sky.satin_line_colors(hair_colors, pose.head_from_bind.z_axis.truncate());
@@ -2228,11 +2306,12 @@ impl<'a> Preview<'a> {
         };
         let pink_eye_uv = swatches[floor_material::PINK_EYE_SLOT];
         for (position, stroke) in self.eye_curves.vertices(pose.head_from_bind, eyes.blink) {
-            let uv = match stroke {
-                Stroke::Hair => curve_uv,
-                Stroke::Outline => contour_uv,
-                Stroke::Pink => pink_eye_uv,
-                Stroke::Black => eye_black,
+            let (position, uv) = match stroke {
+                Stroke::Hair => (position, curve_uv),
+                // Collapse the outlined brow strips while keeping their fixed vertex slots.
+                Stroke::Outline => contour_uv.map_or((Vec3::ZERO, [0.0; 2]), |uv| (position, uv)),
+                Stroke::Pink => (position, pink_eye_uv),
+                Stroke::Black => (position, eye_black),
             };
             append(position, uv);
         }
@@ -2323,29 +2402,31 @@ impl<'a> Preview<'a> {
             );
             phases.hair_ns += clock::monotonic_nanos() - hair_started;
         }
-        let skin_visible = |index: u32| {
-            !(index as usize)
-                .checked_sub(self.body_start)
-                .and_then(|index| self.top_rows.get(index))
-                .is_some_and(|&row| {
-                    let row = row as usize;
-                    row == SHOE_VERTEX_ROW
-                        || paints_outfit
-                            && self.top_appearance.opacity >= 1.0
-                            && self.top_appearance.style.surface_at_row(row) != Surface::Skin
-                })
-        };
-        for contour in &self.skin_contours {
-            contour.append(
-                back,
-                view_projection,
-                viewport,
-                |index| Vec3::from_array(position_at(index as usize)),
-                skin_visible,
-                contour_uv,
-                output,
-                &mut self.indices,
-            );
+        if let Some(contour_uv) = contour_uv {
+            let skin_visible = |index: u32| {
+                !(index as usize)
+                    .checked_sub(self.body_start)
+                    .and_then(|index| self.top_rows.get(index))
+                    .is_some_and(|&row| {
+                        let row = row as usize;
+                        row == SHOE_VERTEX_ROW
+                            || paints_outfit
+                                && self.top_appearance.opacity >= 1.0
+                                && self.top_appearance.style.surface_at_row(row) != Surface::Skin
+                    })
+            };
+            for contour in &self.skin_contours {
+                contour.append(
+                    back,
+                    view_projection,
+                    viewport,
+                    |index| Vec3::from_array(position_at(index as usize)),
+                    skin_visible,
+                    contour_uv,
+                    output,
+                    &mut self.indices,
+                );
+            }
         }
         next_vertex = (output.len() / VERTEX_BYTES) as u32;
         let mut append = |position: Vec3, uv: [f32; 2]| {

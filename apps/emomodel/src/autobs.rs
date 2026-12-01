@@ -227,6 +227,16 @@ pub(super) enum CameraPreset {
 }
 
 impl CameraPreset {
+    #[cfg(any(test, target_os = "trueos"))]
+    pub(super) fn next(self) -> Self {
+        match self {
+            Self::FullPose => Self::Portrait,
+            Self::Portrait => Self::Face,
+            Self::Face => Self::Hair,
+            Self::Hair => Self::FullPose,
+        }
+    }
+
     fn weights(self) -> Vec3 {
         match self {
             Self::FullPose => Vec3::ZERO,
@@ -501,6 +511,11 @@ impl Autobs {
         }
     }
 
+    #[cfg(target_os = "trueos")]
+    pub(super) fn selected_preset(&self) -> CameraPreset {
+        self.preset.selected
+    }
+
     pub(super) fn select_preset(&mut self, selected: CameraPreset, now_ns: u64) -> bool {
         if selected == self.preset.selected {
             return false;
@@ -739,6 +754,17 @@ mod tests {
 
     fn observer() -> Autobs {
         Autobs::new(REFERENCE, NORMAL, PIXELS_PER_UNIT, CameraPreset::FullPose)
+    }
+
+    #[test]
+    fn camera_presets_cycle_through_all_views_and_wrap() {
+        use CameraPreset::{Face, FullPose, Hair, Portrait};
+
+        let mut preset = FullPose;
+        for expected in [Portrait, Face, Hair, FullPose] {
+            preset = preset.next();
+            assert!(preset == expected);
+        }
     }
 
     #[test]

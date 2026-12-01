@@ -167,7 +167,7 @@ impl TopControls {
                 )
             }
             None => format!(
-                "{base}{sampling} · Space rolls an outfit · 5 Saiyajin · Right-click for clothing"
+                "{base}{sampling} · Tab camera · 1 Butterfly · 2 Saiyajin · Space outfit · Right-click menu"
             ),
         }
     }

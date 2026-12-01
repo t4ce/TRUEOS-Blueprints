@@ -11,6 +11,9 @@ mod greeting_knees;
 #[path = "animation/palette.rs"]
 #[allow(dead_code)]
 mod palette;
+#[cfg(any(target_os = "trueos", test))]
+#[path = "animation/plask.rs"]
+mod plask;
 #[cfg(not(target_os = "trueos"))]
 #[allow(unused_imports)]
 pub(super) use palette::Palette;
@@ -166,13 +169,6 @@ impl Animation {
 
     pub(super) fn prepare(clip_glb: &[u8], avatar_glb: &[u8], materials: &[&str]) -> Result<Self> {
         let asset = gltf::Gltf::from_slice(clip_glb).context("parse animated humanoid GLB")?;
-        let blob = asset
-            .blob
-            .as_deref()
-            .context("animated GLB has no BIN chunk")?;
-        let embedded = |buffer: gltf::Buffer<'_>| {
-            matches!(buffer.source(), gltf::buffer::Source::Bin).then_some(blob)
-        };
         let mut clips = asset.animations();
         let clip = clips.next().context("animated GLB has no Greeting clip")?;
         ensure!(
@@ -192,73 +188,7 @@ impl Animation {
                 && a.weights == b.weights),
             "Greeting differs from the embedded rig"
         );
-        let mut properties = vec![[false; 2]; animation.nodes.len()];
-        let mut duration = 0.0_f32;
-        let mut channels = Vec::new();
-        for channel in clip.channels() {
-            ensure!(
-                channel.sampler().interpolation() == Interpolation::Linear,
-                "expected linear Greeting interpolation"
-            );
-            let reader = channel.reader(embedded);
-            let times: Vec<_> = reader
-                .read_inputs()
-                .context("missing Greeting input times")?
-                .collect();
-            ensure!(
-                times.first().is_some_and(|&time| time >= 0.0)
-                    && times.iter().all(|time| time.is_finite())
-                    && times.windows(2).all(|pair| pair[0] < pair[1]),
-                "invalid Greeting input times"
-            );
-            duration = duration.max(*times.last().expect("checked nonempty times"));
-            let target = channel.target();
-            let node = target.node().index();
-            let outputs = reader.read_outputs().context("missing Greeting outputs")?;
-            let (property, values) = match (target.property(), outputs) {
-                (Property::Translation, ReadOutputs::Translations(translations)) => {
-                    let values: Vec<_> = translations.map(Vec3::from_array).collect();
-                    ensure!(
-                        values.len() == times.len() && values.iter().all(|value| value.is_finite()),
-                        "invalid Greeting translation keys"
-                    );
-                    (0, Keyframes::Translations(values))
-                }
-                (Property::Rotation, ReadOutputs::Rotations(rotations)) => {
-                    let values = rotations
-                        .into_f32()
-                        .map(|value| {
-                            let rotation = Quat::from_array(value);
-                            let length_squared = rotation.length_squared();
-                            ensure!(
-                                length_squared.is_finite() && length_squared > f32::EPSILON,
-                                "invalid Greeting rotation key"
-                            );
-                            Ok(rotation.normalize())
-                        })
-                        .collect::<Result<Vec<_>>>()?;
-                    ensure!(
-                        values.len() == times.len(),
-                        "invalid Greeting rotation count"
-                    );
-                    (1, Keyframes::Rotations(values))
-                }
-                _ => anyhow::bail!("expected skeletal Greeting translation or rotation"),
-            };
-            ensure!(
-                !core::mem::replace(&mut properties[node][property], true),
-                "duplicate Greeting channel"
-            );
-            channels.push(Channel {
-                node,
-                times,
-                values,
-            });
-        }
-        ensure!(duration > 0.0, "empty Greeting clip");
-
-        animation.duration = duration;
-        animation.channels = channels;
+        (animation.duration, animation.channels) = read_clip(&asset, clip, "Greeting")?;
         Ok(animation)
     }
 
@@ -1056,6 +986,87 @@ pub(super) fn two_bone_positions(
 
 fn around(point: Vec3, rotation: Quat) -> Mat4 {
     Mat4::from_rotation_translation(rotation, point - rotation * point)
+}
+
+fn read_clip(
+    asset: &gltf::Gltf,
+    clip: gltf::animation::Animation<'_>,
+    title: &str,
+) -> Result<(f32, Vec<Channel>)> {
+    let blob = asset
+        .blob
+        .as_deref()
+        .with_context(|| format!("{title} GLB has no BIN chunk"))?;
+    let embedded = |buffer: gltf::Buffer<'_>| {
+        matches!(buffer.source(), gltf::buffer::Source::Bin).then_some(blob)
+    };
+    let mut properties = vec![[false; 2]; asset.nodes().len()];
+    let mut duration = 0.0_f32;
+    let mut channels = Vec::new();
+    for channel in clip.channels() {
+        ensure!(
+            channel.sampler().interpolation() == Interpolation::Linear,
+            "expected linear {title} interpolation"
+        );
+        let reader = channel.reader(embedded);
+        let times: Vec<_> = reader
+            .read_inputs()
+            .with_context(|| format!("missing {title} input times"))?
+            .collect();
+        ensure!(
+            times.first().is_some_and(|&time| time >= 0.0)
+                && times.iter().all(|time| time.is_finite())
+                && times.windows(2).all(|pair| pair[0] < pair[1]),
+            "invalid {title} input times"
+        );
+        duration = duration.max(*times.last().expect("checked nonempty times"));
+        let target = channel.target();
+        let node = target.node().index();
+        let outputs = reader
+            .read_outputs()
+            .with_context(|| format!("missing {title} outputs"))?;
+        let (property, values) = match (target.property(), outputs) {
+            (Property::Translation, ReadOutputs::Translations(translations)) => {
+                let values: Vec<_> = translations.map(Vec3::from_array).collect();
+                ensure!(
+                    values.len() == times.len() && values.iter().all(|value| value.is_finite()),
+                    "invalid {title} translation keys"
+                );
+                (0, Keyframes::Translations(values))
+            }
+            (Property::Rotation, ReadOutputs::Rotations(rotations)) => {
+                let values = rotations
+                    .into_f32()
+                    .map(|value| {
+                        let rotation = Quat::from_array(value);
+                        let length_squared = rotation.length_squared();
+                        ensure!(
+                            length_squared.is_finite() && length_squared > f32::EPSILON,
+                            "invalid {title} rotation key"
+                        );
+                        Ok(rotation.normalize())
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                ensure!(
+                    values.len() == times.len(),
+                    "invalid {title} rotation count"
+                );
+                (1, Keyframes::Rotations(values))
+            }
+            _ => anyhow::bail!("expected skeletal {title} translation or rotation"),
+        };
+        ensure!(
+            !core::mem::replace(&mut properties[node][property], true),
+            "duplicate {title} channel"
+        );
+        channels.push(Channel {
+            node,
+            times,
+            values,
+        });
+    }
+    ensure!(duration > 0.0, "empty {title} clip");
+    Ok((duration, channels))
 }
 
 fn joint_named(asset: &gltf::Gltf, name: &str) -> Result<usize> {

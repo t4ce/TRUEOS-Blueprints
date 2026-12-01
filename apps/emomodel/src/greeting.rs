@@ -133,11 +133,9 @@ const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
-const TOP_ROW_3: u16 = 0x20;
-const TOP_ROW_4: u16 = 0x21;
-const TOP_ROW_5: u16 = 0x22;
+const TOP_ROW_6: u16 = 0x23;
 const TOP_ROW_7: u16 = 0x24;
-const TOP_ROW_8: u16 = 0x25;
+const TAB: u16 = 0x2b;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
@@ -1523,6 +1521,8 @@ async fn play(
     let mut pointer_sample = None;
     let mut butterfly_requested = false;
     let mut saiyajin_requested = false;
+    let mut plask_requested = false;
+    let mut camera_before_plask = None;
     let mut outfit_before_saiyajin = None;
     if msaa2_available {
         report(format_args!("avatar 2x MSAA available, press M to toggle"));
@@ -1643,13 +1643,9 @@ async fn play(
                             && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0 =>
                     {
                         match event.key_code {
-                            TOP_ROW_1 => camera_requested = Some(CameraPreset::FullPose),
-                            TOP_ROW_2 => camera_requested = Some(CameraPreset::Portrait),
-                            TOP_ROW_3 => butterfly_requested = true,
-                            TOP_ROW_4 => camera_requested = Some(CameraPreset::Face),
-                            TOP_ROW_5 => {
-                                saiyajin_requested = !saiyajin_requested;
-                            }
+                            TOP_ROW_1 => butterfly_requested = true,
+                            TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
+                            TOP_ROW_6 => plask_requested = !plask_requested,
                             TOP_ROW_7 => {
                                 if let Playback::Reel(preview) = &mut *playback {
                                     let enabled = preview.toggle_hair_texture();
@@ -1660,7 +1656,11 @@ async fn play(
                                     report(format_args!("avatar hair texture enabled={enabled}"));
                                 }
                             }
-                            TOP_ROW_8 => camera_requested = Some(CameraPreset::Hair),
+                            TAB => {
+                                let current =
+                                    camera_requested.unwrap_or_else(|| observer.selected_preset());
+                                camera_requested = Some(current.next());
+                            }
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
                                     tops.roll_full_outfit(
@@ -1747,22 +1747,37 @@ async fn play(
             if let Playback::Reel(preview) = &mut *playback {
                 let now = clock::monotonic_nanos();
                 let ride_finished = preview.saiyajin_finished(now);
-                if (saiyajin_requested || ride_finished)
-                    && let Some(epoch) = epoch
-                {
+                if let Some(epoch) = epoch {
                     let elapsed = now - epoch;
-                    if preview.saiyajin_active() {
-                        preview.stop_saiyajin(now, elapsed, ride_finished);
-                        observer.stop_saiyajin(now);
-                        saiyajin_blue_cue = None;
-                        if let Some(style) = outfit_before_saiyajin.take() {
-                            tops.restore_outfit(preview.outfit_appearance(), style, now);
+                    let plask_toggle = std::mem::take(&mut plask_requested);
+                    let other_gesture_requested = butterfly_requested || saiyajin_requested;
+                    let toggle_plask = if other_gesture_requested {
+                        preview.plask_active()
+                    } else {
+                        plask_toggle
+                    };
+                    if toggle_plask && let Some(active) = preview.toggle_plask(elapsed) {
+                        if active {
+                            camera_before_plask = Some(observer.selected_preset());
+                            observer.select_preset(CameraPreset::FullPose, now);
+                        } else if let Some(preset) = camera_before_plask.take() {
+                            observer.select_preset(preset, now);
                         }
-                        saiyajin_requested = false;
-                    } else if preview.start_saiyajin(now, elapsed) {
-                        observer.start_saiyajin(now);
-                        saiyajin_blue_cue = Some(now + SAIYAJIN_BLUE_CUE_NS);
-                        saiyajin_requested = false;
+                    }
+                    if saiyajin_requested || ride_finished {
+                        if preview.saiyajin_active() {
+                            preview.stop_saiyajin(now, elapsed, ride_finished);
+                            observer.stop_saiyajin(now);
+                            saiyajin_blue_cue = None;
+                            if let Some(style) = outfit_before_saiyajin.take() {
+                                tops.restore_outfit(preview.outfit_appearance(), style, now);
+                            }
+                            saiyajin_requested = false;
+                        } else if preview.start_saiyajin(now, elapsed) {
+                            observer.start_saiyajin(now);
+                            saiyajin_blue_cue = Some(now + SAIYAJIN_BLUE_CUE_NS);
+                            saiyajin_requested = false;
+                        }
                     }
                 }
                 if preview.cue_saiyajin_outfit(now) {
