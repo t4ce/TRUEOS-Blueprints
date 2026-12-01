@@ -145,6 +145,7 @@ pub(crate) fn run(
     if controls.water {
         eprintln!("Hair · {WATER_KEYS}");
     } else {
+        eprintln!("Hair · O cycles selective contour levels · I cycles contour smoothing");
         if let Some(clip) = &clip {
             eprintln!(
                 "Hair · {} clip {:.3}s · Space replays",
@@ -186,7 +187,11 @@ pub(crate) fn run(
         let previous_lights = controls.light_levels;
         let previous_stabilize = controls.stabilize_head_motion;
         let previous_curls = controls.flex_curls;
-        let previous_outline = controls.outline;
+        let previous_outline = (
+            controls.outline,
+            controls.contour_level,
+            controls.contour_smoothing,
+        );
         if !video.poll(&mut controls, &mut turns) {
             break;
         }
@@ -243,7 +248,12 @@ pub(crate) fn run(
             || previous_lights != controls.light_levels
             || previous_stabilize != controls.stabilize_head_motion
             || previous_curls != controls.flex_curls
-            || previous_outline != controls.outline
+            || previous_outline
+                != (
+                    controls.outline,
+                    controls.contour_level,
+                    controls.contour_smoothing,
+                )
         {
             video.set_title(&window_title(&controls, fps, clip.as_ref()));
         }
@@ -257,10 +267,10 @@ pub(crate) fn run(
 
 fn window_title(controls: &Controls, fps: Option<f32>, clip: Option<&MotionClip>) -> String {
     let fps = fps.map_or_else(String::new, |fps| format!(" · {fps:.1} FPS"));
-    let outline = controls.outline.label();
+    let outline = controls.outline_title();
     if controls.water {
         format!(
-            "Hair · Water · Outline {outline} (H){fps} · A/D orbit · Volume {:.2}× · Flow {:.2}× · Viscosity {:.3} · {WATER_KEYS}",
+            "Hair · Water · {outline}{fps} · A/D orbit · Volume {:.2}× · Flow {:.2}× · Viscosity {:.3} · {WATER_KEYS}",
             controls.water_volume, controls.flow.speed, controls.flow.viscosity,
         )
     } else if rod_controls_active(controls) {
@@ -287,18 +297,18 @@ fn window_title(controls: &Controls, fps: Option<f32>, clip: Option<&MotionClip>
             Key::Kelvin(temperature) => format!("Kelvin {temperature} K (6)"),
         };
         format!(
-            "Hair guides · Outline {outline} (H){fps}{curls} · {motion} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun orbit · A/D orbit · Root 3px · Taper from 50% · Wind {}% toward {} (1/2)",
+            "Hair guides · {outline}{fps}{curls} · {motion} · {light} · Sheen {}/{MAX_SHEEN} (4) · Sun orbit · A/D orbit · Root 3px · Taper from 50% · Wind {}% toward {} (1/2)",
             controls.light_levels.sheen,
             controls.rod_tuning.wind_strength_percent,
             controls.rod_tuning.wind_heading_label(),
         )
     } else if let Some(motion) = controls.hair_motion {
         format!(
-            "Hair · {} · Outline {outline} (H){fps} · {SPIN_KEYS} · {HELP}",
+            "Hair · {} · {outline}{fps} · {SPIN_KEYS} · {HELP}",
             motion.label()
         )
     } else {
-        format!("Hair · Outline {outline} (H){fps} · {SPIN_KEYS} · {HELP}")
+        format!("Hair · {outline}{fps} · {SPIN_KEYS} · {HELP}")
     }
 }
 
@@ -646,6 +656,12 @@ impl Video {
                     if pressed && key.repeat == 0 {
                         match key.scancode {
                             KEY_H => controls.outline = controls.outline.next(),
+                            KEY_I => {
+                                controls.cycle_contour_smoothing();
+                            }
+                            KEY_O => {
+                                controls.cycle_contour_level();
+                            }
                             KEY_SPACE => turns.replay_clip = true,
                             KEY_8 if controls.head_motion.is_some() => {
                                 controls.stabilize_head_motion = !controls.stabilize_head_motion;
@@ -895,13 +911,21 @@ mod tests {
         };
         assert_eq!(
             window_title(&controls, None, None),
-            "Hair guides · Outline None (H) · J/K spin · White · Sheen 5/9 (4) · Sun orbit · A/D orbit · Root 3px · Taper from 50% · Wind 0% toward +X/+Z (1/2)"
+            "Hair guides · Outline Selective contour (H) · Level 3/5 (O) · Angle fade (I) · J/K spin · White · Sheen 5/9 (4) · Sun orbit · A/D orbit · Root 3px · Taper from 50% · Wind 0% toward +X/+Z (1/2)"
         );
         rod_key(&mut controls, KEY_1, false, 0);
-        controls.outline = crate::outline::OutlineMode::InvertedHull;
+        assert!(controls.cycle_contour_level());
+        assert!(window_title(&controls, None, None).contains("Level 4/5 (O)"));
+        for smoothing in ["Soft stroke (I)", "Combined (I)", "Angle fade (I)"] {
+            assert!(controls.cycle_contour_smoothing());
+            assert!(window_title(&controls, None, None).contains(smoothing));
+        }
+        controls.outline = controls.outline.next();
+        assert!(!controls.cycle_contour_level());
+        assert!(!controls.cycle_contour_smoothing());
         assert_eq!(
             window_title(&controls, Some(45.0), None),
-            "Hair guides · Outline Inverted hull (H) · 45.0 FPS · J/K spin · White · Sheen 5/9 (4) · Sun orbit · A/D orbit · Root 3px · Taper from 50% · Wind 10% toward +X/+Z (1/2)"
+            "Hair guides · Outline Soft silhouette (H) · 45.0 FPS · J/K spin · White · Sheen 5/9 (4) · Sun orbit · A/D orbit · Root 3px · Taper from 50% · Wind 10% toward +X/+Z (1/2)"
         );
     }
 

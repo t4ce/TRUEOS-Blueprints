@@ -11,6 +11,8 @@ const FRAME_NS: u64 = 1_000_000_000 / 45;
 const KEY_A: u8 = 0x04;
 const KEY_D: u8 = 0x07;
 const KEY_H: u16 = 0x0b;
+const KEY_I: u16 = 0x0c;
+const KEY_O: u16 = 0x12;
 
 pub(crate) fn run(width: u32, height: u32, controls: Controls, limit: Option<usize>) -> Result<()> {
     match present(width, height, controls, limit) {
@@ -37,9 +39,8 @@ fn present(
     } else {
         "Hair · Flow study"
     };
-    let outline_title =
-        |outline: crate::outline::OutlineMode| format!("{title} · Outline {} (H)", outline.label());
-    frame.set_title(&outline_title(controls.outline))?;
+    let outline_title = |controls: &Controls| format!("{title} · {}", controls.outline_title());
+    frame.set_title(&outline_title(&controls))?;
     let mut scene = Scene::new(width, height, controls).map_err(|error| {
         eprintln!("hair: {error:#}");
         Error::Invalid
@@ -96,11 +97,20 @@ fn present(
         }
         while let Some(event) = frame.take_physical_keyboard_event()? {
             if event.kind == input::KEYBOARD_OUTPUT_KIND_PHYSICAL
-                && event.key_code == KEY_H
                 && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0
             {
-                controls.outline = controls.outline.next();
-                frame.set_title(&outline_title(controls.outline))?;
+                let changed = match event.key_code {
+                    KEY_H => {
+                        controls.outline = controls.outline.next();
+                        true
+                    }
+                    KEY_I => controls.cycle_contour_smoothing(),
+                    KEY_O => controls.cycle_contour_level(),
+                    _ => false,
+                };
+                if changed {
+                    frame.set_title(&outline_title(&controls))?;
+                }
             }
         }
         if let Some(keyboard) = frame.keyboard_state()? {

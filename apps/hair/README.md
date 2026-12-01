@@ -34,11 +34,14 @@ left or right to roll the avatar or up and down to tilt. Scroll down to pull
 back and up to return to the starting close-up. Use the window close button
 to exit.
 
-Press `H` to cycle the avatar's skin outline in the Ubuntu or UI4 viewer.
-The window title shows the active mode. The cycle starts with no outline,
-then shows Inverted hull, Selective contour, and Soft silhouette.
+Hair starts with Selective contour at level 3. In the Ubuntu and UI4 viewers,
+`H` cycles between Selective contour, Soft silhouette, and no outline.
+While Selective contour is active, `O` cycles its strength from level 1
+through 5. Press `I` to cycle Angle fade, Soft stroke, and Combined smoothing.
+The window title shows the outline mode, contour level, and smoothing.
 Use `--outline none|hull|contour|silhouette` to choose a starting mode or
-save it with a headless snapshot.
+save it with a headless snapshot. Choose `--outline hull` to preview the
+Inverted hull mode.
 
 The hair lines use the same sky lighting as EmoModel's skin with a subtle
 material response. Press `4` to step Sheen from 0 to 9. Press `6` to select

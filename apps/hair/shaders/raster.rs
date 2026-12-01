@@ -10,7 +10,7 @@ mod outline_geometry;
 #[path = "outline_silhouette.rs"]
 mod outline_silhouette;
 
-pub(crate) use outline_geometry::ContourEdges;
+pub(crate) use outline_geometry::{ContourCoverage, ContourEdges};
 
 const BACKGROUND: [u8; 4] = [229, 235, 239, 255];
 const NO_JOIN_PIXELS: [usize; MAX_ROOT_LINE_WIDTH as usize] =

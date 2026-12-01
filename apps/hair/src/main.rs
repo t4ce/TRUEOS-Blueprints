@@ -91,6 +91,8 @@ pub(crate) struct Controls {
     pub(crate) flex_curls: bool,
     pub(crate) hair_motion: Option<HairMotion>,
     pub(crate) outline: outline::OutlineMode,
+    pub(crate) contour_level: u8,
+    pub(crate) contour_smoothing: outline::ContourSmoothing,
     pub(crate) rod_tuning: hair_rope::RodTuning,
     #[cfg(target_os = "linux")]
     pub(crate) light_levels: sky_light::Levels,
@@ -138,7 +140,9 @@ impl Default for Controls {
             #[cfg(target_os = "linux")]
             flex_curls: true,
             hair_motion,
-            outline: outline::OutlineMode::None,
+            outline: outline::OutlineMode::SelectiveContour,
+            contour_level: outline::DEFAULT_CONTOUR_LEVEL,
+            contour_smoothing: outline::ContourSmoothing::AngleFade,
             rod_tuning: hair_rope::RodTuning::default(),
             #[cfg(target_os = "linux")]
             light_levels: sky_light::Levels::default(),
@@ -158,6 +162,42 @@ impl Default for Controls {
 
 fn default_guides(hair_motion: Option<HairMotion>) -> bool {
     DRAW_ROD_GUIDES || hair_motion != Some(HairMotion::Rod)
+}
+
+impl Controls {
+    fn contour_controls_active(&self) -> bool {
+        self.outline == outline::OutlineMode::SelectiveContour && !self.water
+    }
+
+    fn cycle_contour_level(&mut self) -> bool {
+        if !self.contour_controls_active() {
+            return false;
+        }
+        self.contour_level = outline::next_contour_level(self.contour_level);
+        true
+    }
+
+    fn cycle_contour_smoothing(&mut self) -> bool {
+        if !self.contour_controls_active() {
+            return false;
+        }
+        self.contour_smoothing = self.contour_smoothing.next();
+        true
+    }
+
+    fn outline_title(&self) -> String {
+        let mode = self.outline.label();
+        if self.contour_controls_active() {
+            format!(
+                "Outline {mode} (H) · Level {}/{} (O) · {} (I)",
+                self.contour_level,
+                outline::CONTOUR_LEVELS,
+                self.contour_smoothing.label(),
+            )
+        } else {
+            format!("Outline {mode} (H)")
+        }
+    }
 }
 
 #[cfg(target_os = "trueos")]
@@ -260,7 +300,7 @@ fn main() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--outline none|hull|contour|silhouette] [--shoot-clip PATH | --spin-clip PATH] [--curls] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nPress H to cycle the skin outline in the window. The title shows the active mode. Use --outline to select a mode for snapshots.\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis, ramping up to 112.5 degrees per second. Hold A or D to orbit the camera. Left-drag to roll or tilt the avatar. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 4 adjusts sheen and 6 adjusts Kelvin. The Sun orbits automatically. Angular damping and quiet settling are automatic. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit.\n\nUse --shoot-clip PATH to play the Shoot gesture's neck and head motion from a local GLB or VRMA. Space replays it. Press 8 to compare stabilized and original hair interpolation.\n\nUse --curls for a close-up of the hair curls and ribbons. Press 9 to compare flex with the original mesh.\n\nUse --spin-clip PATH to play the authored hip turn from a local GLB or VRMA once in the rod preview. Space replays the turn."
+                    "hair [--snapshot PATH] [--frames COUNT] [--yaw DEGREES] [--roll DEGREES] [--tilt DEGREES] [--motion 1|2|3|flow] [--outline none|hull|contour|silhouette] [--shoot-clip PATH | --spin-clip PATH] [--curls] [--speed] [--no-tip-spread] [--hide LAYER] [--show LAYER]\n\nLayers: avatar, jacket, hair, sphere, guides, field, flow (both line layers), reach, body-obstacles\n\nHair starts with Selective contour at level 3. Press H to cycle Selective contour, Soft silhouette, and no outline. While Selective contour is active, press O to cycle levels 1 through 5 and I to cycle Angle fade, Soft stroke, and Combined smoothing. The window title shows the outline mode, contour level, and smoothing. Use --outline to choose a starting mode or select a mode for snapshots.\n\nUbuntu preview: Hold J or K to spin the avatar around the vertical axis, ramping up to 112.5 degrees per second. Hold A or D to orbit the camera. Left-drag to roll or tilt the avatar. Scroll down to pull back and up to return to the starting close-up. In bending-rod mode, 1 and 2 cycle wind strength and direction. Top-row 4 adjusts sheen and 6 adjusts Kelvin. The Sun orbits automatically. Angular damping and quiet settling are automatic. Rod strands start at 3 pixels wide, taper from halfway down, and finish at one pixel. Two-tone grouping is always active. The tip fade spans the last five links. Follower starts are fixed near the headband. Hold Shift to cycle settings backward. Close the window to exit.\n\nUse --shoot-clip PATH to play the Shoot gesture's neck and head motion from a local GLB or VRMA. Space replays it. Press 8 to compare stabilized and original hair interpolation.\n\nUse --curls for a close-up of the hair curls and ribbons. Press 9 to compare flex with the original mesh.\n\nUse --spin-clip PATH to play the authored hip turn from a local GLB or VRMA once in the rod preview. Space replays the turn."
                 );
                 if controls.water {
                     println!("Water preview keys: I/K volume, J/L flow speed, U/O viscosity.");

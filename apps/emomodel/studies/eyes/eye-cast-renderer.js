@@ -3,8 +3,10 @@
 async function createEyeCastRenderer(canvas, assets) {
   const tileSize = 128;
   const irisSize = 96;
-  const cellSize = 512;
+  const irisMargin = (tileSize - irisSize) / 2;
+  const pupilScale = irisSize / 512;
   const atlasWidth = 3 * tileSize;
+  const maxHighlights = 3;
   const unit = .014;
   const focusY = 1.372;
   const focusZ = -.055;
@@ -25,9 +27,10 @@ async function createEyeCastRenderer(canvas, assets) {
     return source;
   }
 
-  const [model, surfaces, atlas, details, cutout] = await Promise.all([
+  const [model, surfaces, atlas, details, cutout, cleanAtlas] = await Promise.all([
     bytes(assets.model), bytes(assets.surfaces), image(assets.atlas),
     image(assets.details), bytes(assets.cutout),
+    assets.cleanAtlas ? image(assets.cleanAtlas) : null,
   ]);
 
   function readFace(buffer) {
@@ -121,8 +124,9 @@ async function createEyeCastRenderer(canvas, assets) {
   }
 
   function prepareAtlas(source) {
-    if (source.naturalWidth !== 3 * cellSize || source.naturalHeight !== cellSize) {
-      throw new Error("Expected three 512 pixel Lily iris cells.");
+    const cellSize = source.naturalHeight;
+    if (source.naturalWidth !== 3 * cellSize || cellSize < irisSize) {
+      throw new Error("Expected three square Lily iris cells side by side.");
     }
     const scratch = document.createElement("canvas");
     scratch.width = source.naturalWidth;
@@ -131,7 +135,6 @@ async function createEyeCastRenderer(canvas, assets) {
     context.drawImage(source, 0, 0);
     const input = context.getImageData(0, 0, scratch.width, scratch.height).data;
     const output = new Uint8Array(atlasWidth * tileSize * 4).fill(255);
-    const margin = (tileSize - irisSize) / 2;
     const styles = [];
     for (let style = 0; style < 3; style += 1) {
       const low = [tileSize, tileSize];
@@ -157,14 +160,14 @@ async function createEyeCastRenderer(canvas, assets) {
           const samples = (lastRow - firstRow) * (lastColumn - firstColumn);
           const opaque = samples * 255;
           const white = (opaque - alpha) * 255;
-          const pixel = ((y + margin) * atlasWidth + style * tileSize + x + margin) * 4;
+          const pixel = ((y + irisMargin) * atlasWidth + style * tileSize + x + irisMargin) * 4;
           for (let channel = 0; channel < 3; channel += 1) {
             output[pixel + channel] = Math.round((color[channel] + white) / opaque);
           }
           if (alpha >= samples * 160) {
             for (const [axis, value] of [x, y].entries()) {
-              low[axis] = Math.min(low[axis], value + margin + .5);
-              high[axis] = Math.max(high[axis], value + margin + .5);
+              low[axis] = Math.min(low[axis], value + irisMargin + .5);
+              high[axis] = Math.max(high[axis], value + irisMargin + .5);
             }
           }
         }
@@ -203,11 +206,20 @@ async function createEyeCastRenderer(canvas, assets) {
     uniform vec2 uGaze;
     uniform float uIrisRadius;
     uniform float uIrisCell;
+    uniform bool uWarpPupil;
+    uniform vec2 uPupilCenter;
+    uniform vec2 uPupilShift;
+    uniform vec2 uPupilInvSourceRadii;
+    uniform vec2 uPupilInvTargetRadii;
     uniform vec2 uDirection;
     uniform float uOffset;
     uniform float uFeather;
     uniform float uStrength;
     uniform vec3 uTint;
+    uniform int uHighlightCount;
+    uniform vec3 uHighlights[${maxHighlights}];
+    uniform float uHighlightMirror;
+    uniform vec2 uHighlightGaze;
     out vec4 outputColor;
 
     vec3 srgb(vec3 linearColor) {
@@ -217,6 +229,47 @@ async function createEyeCastRenderer(canvas, assets) {
         step(vec3(0.0031308), linearColor)
       );
     }
+
+    vec2 samplePupil(vec2 pixel) {
+      if (!uWarpPupil) return pixel;
+      vec2 offset = pixel - uPupilCenter;
+      vec2 support = offset / vec2(${(156 * pupilScale).toFixed(3)}, ${(176 * pupilScale).toFixed(3)});
+      float squared = dot(support, support);
+      if (squared >= 1.0) return pixel;
+      if (squared == 0.0) return uPupilCenter + uPupilShift;
+      float radius = sqrt(squared);
+      vec2 ray = offset / radius;
+      float source = 1.0 / length(ray * uPupilInvSourceRadii);
+      float target = 1.0 / length(ray * uPupilInvTargetRadii);
+      float slope = source / target;
+      if (radius <= target) return uPupilCenter + slope * offset + uPupilShift;
+      // Join the pupil and fixed outer iris with their original boundary slopes.
+      float span = 1.0 - target;
+      float t = (radius - target) / span;
+      float delta = 1.0 - source;
+      float m0 = slope * span;
+      float m1 = span;
+      float sampleRadius = source + t * (m0 + t * (3.0 * delta - 2.0 * m0 - m1 + t * (m0 + m1 - 2.0 * delta)));
+      float shift = 1.0 - t * t * (3.0 - 2.0 * t);
+      return uPupilCenter + ray * sampleRadius + uPupilShift * shift;
+    }
+
+    vec3 surfaceHighlights(vec3 base) {
+      vec2 point = (vEye - uHighlightGaze) * vec2(uHighlightMirror, 1.0);
+      for (int i = 0; i < uHighlightCount; ++i) {
+        vec3 highlight = uHighlights[i];
+        vec2 local = (point - highlight.xy) / highlight.z;
+        float distanceFromCenter = length(local);
+        float edge = max(fwidth(distanceFromCenter) * 0.5, 0.015);
+        float coverage = 1.0 - smoothstep(1.0 - edge, 1.0 + edge, distanceFromCenter);
+        float reflection = 1.0 - smoothstep(0.08, 1.16, length(local + vec2(0.22, 0.29)));
+        float core = 1.0 - smoothstep(0.35, 0.92, distanceFromCenter);
+        vec3 sheen = mix(vec3(0.82), vec3(1.0), max(reflection, 0.78 * core));
+        base = mix(base, sheen, coverage * mix(0.48, 0.99, max(reflection, 0.84 * core)));
+      }
+      return base;
+    }
+
     void main() {
       if (uLayer == 0) {
         vec3 normal = normalize(vNormal);
@@ -224,13 +277,14 @@ async function createEyeCastRenderer(canvas, assets) {
         vec3 skin = vec3(0.76, 0.48, 0.40) * (0.63 + 0.37 * diffuse);
         outputColor = vec4(srgb(skin), 1.0);
       } else if (uLayer == 1) {
-        vec2 pixel = clamp(uIrisCenter + (vUv - uGaze) * uIrisRadius, vec2(0.5), vec2(127.5));
+        vec2 pixel = uIrisCenter + (vUv - uGaze) * uIrisRadius;
+        pixel = clamp(samplePupil(pixel), vec2(0.5), vec2(127.5));
         vec2 atlasUv = (pixel + vec2(uIrisCell * 128.0, 0.0)) / vec2(384.0, 128.0);
         vec3 eye = texture(uTexture, atlasUv).rgb;
         float projection = dot(vEye, uDirection);
         float transition = smoothstep(uOffset - uFeather * 0.5, uOffset + uFeather * 0.5, projection);
         vec3 multiplier = mix(vec3(1.0), uTint, (1.0 - transition) * uStrength);
-        outputColor = vec4(srgb(eye * multiplier), 1.0);
+        outputColor = vec4(srgb(surfaceHighlights(eye * multiplier)), 1.0);
       } else {
         vec4 detail = texture(uTexture, vUv);
         if (detail.a < 0.02) discard;
@@ -261,8 +315,12 @@ async function createEyeCastRenderer(canvas, assets) {
   }
   const uniforms = Object.fromEntries([
     "View", "EyeCenter", "Layer", "Texture", "IrisCenter", "Gaze", "IrisRadius", "IrisCell",
-    "Direction", "Offset", "Feather", "Strength", "Tint",
+    "WarpPupil", "PupilCenter", "PupilShift", "PupilInvSourceRadii", "PupilInvTargetRadii",
+    "Direction", "Offset", "Feather", "Strength", "Tint", "HighlightCount", "HighlightMirror",
+    "HighlightGaze",
   ].map(name => [name, gl.getUniformLocation(program, "u" + name)]));
+  const highlightsLocation = gl.getUniformLocation(program, "uHighlights[0]");
+  const highlightData = new Float32Array(maxHighlights * 3);
 
   function mesh({ positions, normals, uv, indices }) {
     const vao = gl.createVertexArray();
@@ -306,10 +364,14 @@ async function createEyeCastRenderer(canvas, assets) {
     for (let i = 0; i < uv.length / 2; i += 1) {
       uv.set(mapping.toIris(surface.positions[i * 3] - x, surface.positions[i * 3 + 1] - y), i * 2);
     }
-    return { ...mesh({ ...surface, uv }), ...mapping };
+    return { ...mesh({ ...surface, uv }), ...mapping, surface };
   });
-  const iris = prepareAtlas(atlas);
-  const irisTexture = texture(iris.pixels, atlasWidth, tileSize);
+  function irisAtlas(source) {
+    const { pixels, styles } = prepareAtlas(source);
+    return { styles, texture: texture(pixels, atlasWidth, tileSize) };
+  }
+  const original = irisAtlas(atlas);
+  const cleaned = cleanAtlas ? irisAtlas(cleanAtlas) : null;
   const detailTexture = texture(details);
 
   function view(state) {
@@ -327,12 +389,86 @@ async function createEyeCastRenderer(canvas, assets) {
     ];
   }
 
+  function project(x, y, z, state) {
+    const matrix = view(state);
+    const clipX = matrix[0] * x + matrix[8] * z + matrix[12];
+    const clipY = matrix[5] * y + matrix[13];
+    return [(1 + clipX) / 2, (1 - clipY) / 2];
+  }
+
   function screenPoint(eye, x, y, state) {
     const [cx, cy, cz] = eyes[eye].center;
-    const matrix = view(state);
-    const clipX = matrix[0] * (cx - x * unit) + matrix[8] * cz + matrix[12];
-    const clipY = matrix[5] * (cy - y * unit) + matrix[13];
-    return [(1 + clipX) / 2, (1 - clipY) / 2];
+    return project(cx - x * unit, cy - y * unit, cz, state);
+  }
+
+  function highlightMirror(eye, state) {
+    return eye === 0 && state.mirrorHighlights !== false ? -1 : 1;
+  }
+
+  function gazeOffset(state) {
+    return [-state.gazeX * .0058, -state.gazeY * .0045];
+  }
+
+  function pupilAmount(state) {
+    const amount = state.pupilExpansion;
+    return Number.isFinite(amount) ? Math.min(1, Math.max(0, amount)) : 0;
+  }
+
+  function highlightRadius(radius, state) {
+    const minimumScale = .8;
+    const maximumScale = 1.375;
+    return radius * (minimumScale + (maximumScale - minimumScale) * pupilAmount(state));
+  }
+
+  function applyPupilShape(profile, amount) {
+    if (!profile) {
+      gl.uniform1i(uniforms.WarpPupil, 0);
+      return;
+    }
+    const [sourceX, sourceY, sourceRx, sourceRy] = profile.source;
+    const [centerX, centerY] = profile.center;
+    const progress = 2 * amount;
+    const index = Math.min(Math.floor(progress), 1);
+    const blend = progress - index;
+    const [fromX, fromY] = profile.seeds[index];
+    const [toX, toY] = profile.seeds[index + 1];
+    const targetRx = fromX + (toX - fromX) * blend;
+    const targetRy = fromY + (toY - fromY) * blend;
+    const warp = sourceX !== centerX || sourceY !== centerY || sourceRx !== targetRx || sourceRy !== targetRy;
+    gl.uniform1i(uniforms.WarpPupil, warp ? 1 : 0);
+    if (!warp) return;
+    gl.uniform2f(uniforms.PupilCenter, centerX * pupilScale + irisMargin, centerY * pupilScale + irisMargin);
+    gl.uniform2f(uniforms.PupilShift, (sourceX - centerX) * pupilScale, (sourceY - centerY) * pupilScale);
+    gl.uniform2f(uniforms.PupilInvSourceRadii, 1 / (sourceRx * pupilScale), 1 / (sourceRy * pupilScale));
+    gl.uniform2f(uniforms.PupilInvTargetRadii, 1 / (targetRx * pupilScale), 1 / (targetRy * pupilScale));
+  }
+
+  function highlightPoint(eye, x, y, state) {
+    const { center: [cx, cy, cz], surface: { positions, indices } } = eyes[eye];
+    const [gazeX, gazeY] = gazeOffset(state);
+    const px = cx + gazeX - x * unit * highlightMirror(eye, state);
+    const py = cy + gazeY - y * unit;
+    for (let i = 0; i < indices.length; i += 3) {
+      const a = indices[i] * 3;
+      const b = indices[i + 1] * 3;
+      const c = indices[i + 2] * 3;
+      const ax = positions[a];
+      const ay = positions[a + 1];
+      const bx = positions[b] - ax;
+      const by = positions[b + 1] - ay;
+      const cx = positions[c] - ax;
+      const cy = positions[c + 1] - ay;
+      const dx = px - ax;
+      const dy = py - ay;
+      const determinant = bx * cy - by * cx;
+      const u = (dx * cy - dy * cx) / determinant;
+      const v = (bx * dy - by * dx) / determinant;
+      if (u >= 0 && v >= 0 && u + v <= 1) {
+        const depth = positions[a + 2] * (1 - u - v) + positions[b + 2] * u + positions[c + 2] * v;
+        return project(px, py, depth, state);
+      }
+    }
+    return project(px, py, cz, state);
   }
 
   function gradientDirection(eye, angle) {
@@ -372,22 +508,37 @@ async function createEyeCastRenderer(canvas, assets) {
     renderMesh(face);
 
     const style = Number(state.style);
+    const iris = state.useCleanAtlas === true && cleaned ? cleaned : original;
     const { center, halfHeight } = iris.styles[style];
     gl.activeTexture(gl.TEXTURE0);
-    gl.bindTexture(gl.TEXTURE_2D, irisTexture);
+    gl.bindTexture(gl.TEXTURE_2D, iris.texture);
     gl.uniform1i(uniforms.Texture, 0);
     gl.uniform1i(uniforms.Layer, 1);
     gl.uniform2fv(uniforms.IrisCenter, center);
     gl.uniform1f(uniforms.IrisRadius, halfHeight);
     gl.uniform1f(uniforms.IrisCell, style);
+    const pupilShapes = state.pupilShapes ?? assets.pupilShapes;
+    applyPupilShape(pupilShapes?.[style], pupilAmount(state));
     gl.uniform1f(uniforms.Offset, state.offset);
     gl.uniform1f(uniforms.Feather, Math.max(.001, state.feather));
     gl.uniform1f(uniforms.Strength, state.enabled ? state.strength : 0);
     gl.uniform3fv(uniforms.Tint, linearTint(state.tint));
+    let highlightCount = 0;
+    for (const { x, y, radius } of state.highlights ?? []) {
+      if (highlightCount === maxHighlights) break;
+      if (![x, y, radius].every(Number.isFinite) || radius <= 0) continue;
+      highlightData.set([x, y, highlightRadius(radius, state)], highlightCount * 3);
+      highlightCount += 1;
+    }
+    gl.uniform1i(uniforms.HighlightCount, highlightCount);
+    if (highlightCount) gl.uniform3fv(highlightsLocation, highlightData);
+    const [gazeX, gazeY] = gazeOffset(state);
+    gl.uniform2f(uniforms.HighlightGaze, -gazeX / unit, -gazeY / unit);
     for (const [index, eye] of eyes.entries()) {
       gl.uniform2f(uniforms.EyeCenter, eye.center[0], eye.center[1]);
       gl.uniform2fv(uniforms.Direction, gradientDirection(index, state.angle));
-      gl.uniform2fv(uniforms.Gaze, eye.toIris(-state.gazeX * .0058, -state.gazeY * .0045));
+      gl.uniform2fv(uniforms.Gaze, eye.toIris(gazeX, gazeY));
+      gl.uniform1f(uniforms.HighlightMirror, highlightMirror(index, state));
       renderMesh(eye);
     }
 
@@ -404,5 +555,5 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.disable(gl.BLEND);
   }
 
-  return { draw, screenPoint, gradientDirection };
+  return { draw, screenPoint, highlightPoint, highlightRadius, gradientDirection };
 }

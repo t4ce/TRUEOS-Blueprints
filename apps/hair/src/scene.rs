@@ -8,10 +8,10 @@ use crate::{
     hair_roots::{back_hair_roots, checked_triangles},
     hair_rope::{FRAME_SECONDS, GuidePose, HairMotion, MAX_SEGMENTS, RopeGuides},
     obstacle::{BODY_OBSTACLES, HEAD, HEAD_CENTER},
-    outline::OutlineMode,
+    outline::{ContourSmoothing, DEFAULT_CONTOUR_LEVEL, OutlineMode, contour_color},
     raster::{
-        Alpha, Camera, ContourEdges, Finish, HairColors, HairWidths, Material, Surface, Texture,
-        Vertex,
+        Alpha, Camera, ContourCoverage, ContourEdges, Finish, HairColors, HairWidths, Material,
+        Surface, Texture, Vertex,
     },
     solver::{HAIR_REACH_RADIUS, Solver},
     water::WaterPass,
@@ -81,10 +81,17 @@ pub(crate) struct Scene {
     water: Option<WaterPass>,
     camera_scale: Option<f32>,
     camera_center: Option<Vec3>,
-    base_key: Option<([f32; 6], bool, bool, OutlineMode)>,
+    base_key: Option<([f32; 6], bool, bool, OutlineMode, ContourStyle)>,
     base_pixels: Vec<u8>,
     base_depth: Vec<f32>,
     depth: Vec<f32>,
+    contour_coverage: ContourCoverage,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ContourStyle {
+    level: u8,
+    smoothing: ContourSmoothing,
 }
 
 impl Scene {
@@ -213,6 +220,7 @@ impl Scene {
             base_pixels: vec![0; count * 4],
             base_depth: vec![0.0; count],
             depth: vec![0.0; count],
+            contour_coverage: ContourCoverage::default(),
         })
     }
 
@@ -326,6 +334,18 @@ impl Scene {
         } else {
             OutlineMode::None
         };
+        let contour = ContourStyle {
+            level: controls.contour_level,
+            smoothing: controls.contour_smoothing,
+        };
+        let base_contour = if base_outline == OutlineMode::SelectiveContour {
+            contour
+        } else {
+            ContourStyle {
+                level: DEFAULT_CONTOUR_LEVEL,
+                smoothing: ContourSmoothing::AngleFade,
+            }
+        };
         let key = (
             [
                 controls.yaw,
@@ -338,6 +358,7 @@ impl Scene {
             layers.avatar,
             reference_hair,
             base_outline,
+            base_contour,
         );
         if self.base_key != Some(key) {
             let mut base = Surface::new(
@@ -364,7 +385,15 @@ impl Scene {
                     );
                 }
             }
-            draw_outline(&mut base, camera, &self.parts, base_outline, false);
+            draw_outline(
+                &mut base,
+                camera,
+                &self.parts,
+                base_outline,
+                base_contour,
+                false,
+                &mut self.contour_coverage,
+            );
             self.base_key = Some(key);
         }
         pixels.copy_from_slice(&self.base_pixels);
@@ -428,7 +457,9 @@ impl Scene {
                     camera,
                     &self.parts,
                     controls.outline,
+                    contour,
                     controls.head_motion.is_some(),
+                    &mut self.contour_coverage,
                 );
             }
         }
@@ -599,7 +630,9 @@ fn draw_outline(
     camera: Camera,
     parts: &[Part],
     mode: OutlineMode,
+    contour: ContourStyle,
     pose_head: bool,
+    coverage: &mut ContourCoverage,
 ) {
     match mode {
         OutlineMode::None => (),
@@ -612,15 +645,17 @@ fn draw_outline(
             }
         }
         OutlineMode::SelectiveContour => {
+            coverage.prepare(surface);
             for part in parts {
                 if let Some(edges) = &part.outline_edges {
                     let vertices = match &part.head {
                         Some(head) if pose_head => &head.vertices,
                         _ => &part.vertices,
                     };
-                    surface.outline_contour(camera, vertices, edges);
+                    surface.outline_contour(camera, vertices, edges, contour.smoothing, coverage);
                 }
             }
+            coverage.blend(surface, contour_color(contour.level));
         }
         OutlineMode::SoftSilhouette => surface.outline_silhouette(),
     }
@@ -1165,6 +1200,7 @@ mod tests {
     fn outline_cycle_redraws_the_cached_avatar_and_restores_the_original_frame() {
         let mut controls = Controls {
             yaw: core::f32::consts::PI,
+            outline: OutlineMode::None,
             ..Controls::default()
         };
         controls.layers.hair = false;
@@ -1174,11 +1210,7 @@ mod tests {
         scene.draw(controls, &mut pixels);
         let mut frames = vec![pixels.clone()];
 
-        for expected in [
-            OutlineMode::InvertedHull,
-            OutlineMode::SelectiveContour,
-            OutlineMode::SoftSilhouette,
-        ] {
+        for expected in [OutlineMode::SelectiveContour, OutlineMode::SoftSilhouette] {
             controls.outline = controls.outline.next();
             assert!(controls.outline == expected);
             scene.draw(controls, &mut pixels);
@@ -1190,6 +1222,41 @@ mod tests {
         assert!(controls.outline == OutlineMode::None);
         scene.draw(controls, &mut pixels);
         assert_eq!(pixels, frames[0]);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn contour_levels_refresh_the_cached_stroke_with_the_shared_skin_color() {
+        use crate::outline::{CONTOUR_LEVELS, next_contour_level};
+
+        let mut controls = Controls {
+            yaw: 23_f32.to_radians(),
+            ..Controls::default()
+        };
+        controls.layers.hair = false;
+        controls.layers.body_obstacles = false;
+        let mut scene = Scene::new(240, 180, controls).unwrap();
+        let mut pixels = vec![0; 240 * 180 * 4];
+        let mut frames = Vec::new();
+        assert!(controls.outline == OutlineMode::SelectiveContour);
+        assert_eq!(controls.contour_level, DEFAULT_CONTOUR_LEVEL);
+
+        for _ in 0..CONTOUR_LEVELS {
+            scene.draw(controls, &mut pixels);
+            assert!(!frames.contains(&pixels));
+            frames.push(pixels.clone());
+            controls.contour_level = next_contour_level(controls.contour_level);
+        }
+
+        assert_eq!(controls.contour_level, DEFAULT_CONTOUR_LEVEL);
+        scene.draw(controls, &mut pixels);
+        assert_eq!(pixels, frames[0]);
+        assert_eq!(
+            contour_color(CONTOUR_LEVELS)
+                .to_array()
+                .map(|channel| (channel * 255.0).round() as u8),
+            hair::SKIN_SRGB
+        );
     }
 
     #[cfg(target_os = "linux")]

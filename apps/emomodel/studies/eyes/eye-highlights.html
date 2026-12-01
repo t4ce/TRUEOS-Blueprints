@@ -1,0 +1,426 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eye highlight layout · Emomodel</title>
+<style>
+  :root {
+    color-scheme: dark;
+    color: #eee8f5;
+    background: #17141e;
+    font: 15px/1.5 system-ui, sans-serif;
+    --panel: #211c2c;
+    --line: #473b57;
+    --muted: #c8bcd2;
+    --accent: #d7baff;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 1160px; margin: auto; padding: 38px 28px; }
+  h1 { margin: 0; font-size: clamp(29px, 5vw, 43px); letter-spacing: -.025em; line-height: 1.15; }
+  header p { margin: 8px 0 24px; color: var(--muted); }
+  main { display: grid; grid-template-columns: minmax(0, 1fr) minmax(320px, .47fr); gap: 20px; align-items: start; }
+  .preview, .controls { min-width: 0; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); }
+  .preview { margin: 0; overflow: hidden; }
+  .stage { position: relative; background: #100e17; }
+  canvas { display: block; width: 100%; aspect-ratio: 1.95; }
+  #guides { position: absolute; inset: 0; touch-action: none; }
+  .preview:not(:has(#show-guides:checked)) #guides { opacity: 0; }
+  figcaption { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 16px; padding: 12px 15px; }
+  .check { display: flex; align-items: center; gap: 7px; cursor: pointer; }
+  .check input { margin: 0; accent-color: var(--accent); }
+  .controls { padding: 15px; display: grid; gap: 14px; }
+  fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+  legend { color: #f3ebfc; font-weight: 650; padding: 0; margin-bottom: 6px; }
+  fieldset + fieldset { border-top: 1px solid var(--line); padding-top: 10px; }
+  .presets { display: grid; grid-template-columns: repeat(3, 1fr); gap: 7px; margin-bottom: 10px; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 7px; }
+  .selection { margin-bottom: 9px; }
+  .selection button { min-width: 31px; padding-inline: 8px; }
+  .selection .count { color: var(--muted); margin-right: auto; }
+  .slider { display: grid; grid-template-columns: 1fr auto; gap: 0 10px; margin-bottom: 7px; }
+  .slider output { text-align: right; color: var(--muted); font-variant-numeric: tabular-nums; }
+  input[type="range"] { grid-column: 1 / -1; width: 100%; accent-color: var(--accent); margin: 2px 0 3px; }
+  .row { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 12px; margin-bottom: 8px; }
+  button, select, textarea {
+    font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d;
+  }
+  button, select { min-height: 34px; padding: 4px 10px; }
+  button { cursor: pointer; }
+  button:hover:enabled { background: #433351; }
+  button[aria-pressed="true"], button[aria-pressed="true"]:hover { background: var(--accent); color: #271b38; border-color: var(--accent); }
+  button:disabled { opacity: .48; cursor: default; }
+  button:focus-visible, select:focus-visible, input:focus-visible, textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  output[role="status"] { color: var(--muted); }
+  output[role="status"]:empty { display: none; }
+  textarea { width: 100%; min-height: 118px; padding: 8px; }
+  [hidden] { display: none !important; }
+  @media (max-width: 760px) {
+    body { padding: 23px 15px; }
+    main { grid-template-columns: 1fr; gap: 14px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Eye highlight layout</h1>
+  <p>The eye on your right defines the layout. Drag a glint or use the controls to adjust it.</p>
+</header>
+<main>
+  <figure class="preview">
+    <div class="stage">
+      <canvas id="eye-preview" aria-label="Emomodel eyes with adjustable highlights"></canvas>
+      <canvas id="guides" aria-hidden="true"></canvas>
+    </div>
+    <figcaption>
+      <label class="check"><input id="show-highlights" type="checkbox" checked> Highlights</label>
+      <label class="check"><input id="show-guides" type="checkbox"> Placement guides</label>
+      <label class="check" id="baked-option" hidden><input id="baked" type="checkbox"> Show baked artwork</label>
+      <output id="preview-status" role="status">Loading eye surfaces…</output>
+    </figcaption>
+  </figure>
+
+  <section class="controls" aria-label="Eye highlight controls">
+    <fieldset>
+      <legend>Highlights</legend>
+      <div class="presets">
+        <button type="button" data-preset="single">Single</button>
+        <button type="button" data-preset="pair">Pair</button>
+        <button type="button" data-preset="cluster">Cluster</button>
+      </div>
+      <div class="actions selection">
+        <div id="spots" class="actions" aria-label="Select a highlight"></div>
+        <span id="spot-count" class="count"></span>
+        <button id="add" type="button">Add</button>
+        <button id="remove" type="button">Remove</button>
+      </div>
+      <label class="slider"><span>Horizontal position</span><output for="spot-x"></output>
+        <input id="spot-x" type="range" min="-1.25" max="1.25" step=".01">
+      </label>
+      <label class="slider"><span>Vertical position</span><output for="spot-y"></output>
+        <input id="spot-y" type="range" min="-1.10" max="1.10" step=".01">
+      </label>
+      <label class="slider"><span>Base radius</span><output for="spot-radius"></output>
+        <input id="spot-radius" type="range" min=".02" max=".24" step=".005">
+      </label>
+      <label class="check"><input id="mirror" type="checkbox" checked> Mirror onto the left eye</label>
+    </fieldset>
+    <fieldset>
+      <legend>Eye preview</legend>
+      <label class="row"><span>Iris</span><select id="style">
+        <option value="0">Amethyst</option>
+        <option value="1">Nebula</option>
+        <option value="2">Doll</option>
+      </select></label>
+      <label class="slider"><span>Pupil expansion</span><output for="pupil-expansion"></output>
+        <input id="pupil-expansion" type="range" min="0" max="100" value="0">
+      </label>
+      <label class="slider"><span>Gaze left / right</span><output for="gaze-x"></output>
+        <input id="gaze-x" type="range" min="-100" max="100" value="0">
+      </label>
+      <label class="slider"><span>Gaze up / down</span><output for="gaze-y"></output>
+        <input id="gaze-y" type="range" min="-100" max="100" value="0">
+      </label>
+      <label class="slider"><span>Head turn</span><output for="yaw"></output>
+        <input id="yaw" type="range" min="-25" max="25" value="0">
+      </label>
+    </fieldset>
+    <div class="actions">
+      <button id="copy" type="button">Copy layout</button>
+      <button id="reset" type="button">Reset preview</button>
+    </div>
+    <output id="feedback" role="status"></output>
+    <textarea id="settings-text" aria-label="Highlight layout" readonly hidden></textarea>
+  </section>
+</main>
+<script src="eye-cast-renderer.js"></script>
+<script src="../../assets/eye-pupil-shapes.js"></script>
+<script>
+  "use strict";
+
+  const assets = {
+    model: "../../assets/AvatarSample_B.glb",
+    surfaces: "../../assets/eye-surfaces.bin",
+    atlas: "../../assets/lily-eyes.png",
+    details: "../../assets/AvatarSample_B-face-detail.png",
+    cutout: "../../assets/AvatarSample_B-eye-cutout.bin",
+    cleanAtlas: null,
+    pupilShapes: PUPIL_SHAPES,
+  };
+  const presets = {
+    single: [{x: -.26, y: -.52, radius: .10}],
+    pair: [{x: -.29, y: -.53, radius: .10}, {x: .28, y: -.10, radius: .055}],
+    cluster: [
+      {x: .16, y: -.20, radius: .10}, {x: -.19, y: .03, radius: .08},
+      {x: .02, y: .10, radius: .055},
+    ],
+  };
+  const cast = {angle: -1, offset: -.21, feather: .55, strength: .76, tint: "#6c527c", enabled: true};
+  const $ = id => document.getElementById(id);
+  const preview = $("eye-preview");
+  const overlay = $("guides");
+  const guideContext = overlay.getContext("2d");
+  const spotList = $("spots");
+  const presetButtons = [...document.querySelectorAll("[data-preset]")];
+  const spotFields = {x: $("spot-x"), y: $("spot-y"), radius: $("spot-radius")};
+  const previewFields = {"pupil-expansion": "%", "gaze-x": "%", "gaze-y": "%", yaw: "°"};
+  let spots;
+  let activePreset;
+  let selected = 0;
+  let renderer;
+  let frame = 0;
+  let drag;
+
+  function settings() {
+    return {
+      ...cast,
+      gazeX: $("gaze-x").valueAsNumber / 100,
+      gazeY: $("gaze-y").valueAsNumber / 100,
+      pupilExpansion: $("pupil-expansion").valueAsNumber / 100,
+      yaw: $("yaw").valueAsNumber,
+      style: $("style").selectedIndex,
+      useCleanAtlas: Boolean(assets.cleanAtlas) && !$("baked").checked,
+      mirrorHighlights: $("mirror").checked,
+      highlights: $("show-highlights").checked ? spots : [],
+    };
+  }
+
+  function rebuildSpotList() {
+    spotList.replaceChildren(...spots.map((_, index) => {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = String(index + 1);
+      button.setAttribute("aria-label", "Highlight " + (index + 1));
+      button.addEventListener("click", () => select(index));
+      return button;
+    }));
+    syncControls();
+  }
+
+  function syncControls() {
+    const spot = spots[selected];
+    for (const [key, field] of Object.entries(spotFields)) {
+      field.value = spot[key];
+      document.querySelector(`output[for="${field.id}"]`).value =
+        spot[key].toFixed(key === "radius" ? 3 : 2);
+    }
+    for (const [id, suffix] of Object.entries(previewFields)) {
+      document.querySelector(`output[for="${id}"]`).value = $(id).value + suffix;
+    }
+    [...spotList.children].forEach((button, index) => button.setAttribute("aria-pressed", index === selected));
+    presetButtons.forEach(button => button.setAttribute("aria-pressed", button.dataset.preset === activePreset));
+    $("spot-count").textContent = spots.length + " of 3";
+    $("add").disabled = spots.length === 3;
+    $("remove").disabled = spots.length === 1;
+    update();
+  }
+
+  function select(index) {
+    selected = index;
+    syncControls();
+  }
+
+  function choosePreset(name) {
+    spots = structuredClone(presets[name]);
+    selected = 0;
+    activePreset = name;
+    rebuildSpotList();
+  }
+
+  function setSpot(key, value) {
+    const field = spotFields[key];
+    const safe = Math.min(Number(field.max), Math.max(Number(field.min), value));
+    spots[selected][key] = Number(safe.toFixed(key === "radius" ? 3 : 2));
+    activePreset = null;
+  }
+
+  function pointFor(eye, spot, state) {
+    return renderer.highlightPoint(eye, spot.x, spot.y, state);
+  }
+
+  function drawGuides(state) {
+    if (overlay.width !== preview.width || overlay.height !== preview.height) {
+      overlay.width = preview.width;
+      overlay.height = preview.height;
+    }
+    const width = overlay.clientWidth;
+    const height = overlay.clientHeight;
+    if (!width || !height) return;
+    const ctx = guideContext;
+    ctx.setTransform(overlay.width / width, 0, 0, overlay.height / height, 0, 0);
+    ctx.clearRect(0, 0, width, height);
+    if (!$("show-guides").checked) return;
+    for (const eye of [0, 1]) {
+      spots.forEach((spot, index) => {
+        const [x, y] = pointFor(eye, spot, state);
+        const rim = pointFor(eye, {...spot, y: spot.y + renderer.highlightRadius(spot.radius, state)}, state);
+        const radius = Math.max(7, Math.abs(rim[1] - y) * height + 4);
+        ctx.beginPath();
+        ctx.arc(x * width, y * height, radius, 0, 2 * Math.PI);
+        ctx.strokeStyle = "#22182a";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+        ctx.strokeStyle = selected === index ? "#fff0ff" : "#c2a8de";
+        ctx.lineWidth = 1.3;
+        ctx.stroke();
+      });
+    }
+  }
+
+  function update() {
+    if (!frame) {
+      frame = requestAnimationFrame(() => {
+        frame = 0;
+        if (!renderer) return;
+        const state = settings();
+        renderer.draw(state);
+        drawGuides(state);
+      });
+    }
+  }
+
+  function pointer(event) {
+    const rect = overlay.getBoundingClientRect();
+    return [(event.clientX - rect.left) / rect.width, (event.clientY - rect.top) / rect.height];
+  }
+
+  function findSpot(point, state) {
+    if (!renderer || (!$("show-highlights").checked && !$("show-guides").checked)) return null;
+    const width = overlay.clientWidth;
+    const height = overlay.clientHeight;
+    let best = null;
+    let distance = 19;
+    for (const eye of [0, 1]) {
+      spots.forEach((spot, index) => {
+        const [x, y] = pointFor(eye, spot, state);
+        const delta = Math.hypot((x - point[0]) * width, (y - point[1]) * height);
+        if (delta < distance) {
+          best = {eye, index, x, y};
+          distance = delta;
+        }
+      });
+    }
+    return best;
+  }
+
+  function dragTo(eye, target, state) {
+    const estimate = {...spots[selected]};
+    const step = .02;
+    // The true curved-sheet projection shifts slightly with head yaw.
+    for (let iteration = 0; iteration < 2; iteration++) {
+      const [x, y] = pointFor(eye, estimate, state);
+      const [nextX, nextY] = pointFor(eye, {...estimate, y: estimate.y + step}, state);
+      const [across] = pointFor(eye, {...estimate, x: estimate.x + step}, state);
+      const dy = (target[1] - y) * step / (nextY - y);
+      const dx = (target[0] - x - dy * (nextX - x) / step) * step / (across - x);
+      estimate.x += dx;
+      estimate.y += dy;
+    }
+    if (Number.isFinite(estimate.x) && Number.isFinite(estimate.y)) {
+      setSpot("x", estimate.x);
+      setSpot("y", estimate.y);
+      syncControls();
+    }
+  }
+
+  function reset() {
+    $("style").selectedIndex = 0;
+    $("mirror").checked = true;
+    $("baked").checked = false;
+    $("show-highlights").checked = true;
+    $("show-guides").checked = false;
+    for (const id of Object.keys(previewFields)) $(id).value = 0;
+    $("settings-text").hidden = true;
+    $("feedback").value = "";
+    choosePreset("cluster");
+  }
+
+  presetButtons.forEach(button => button.addEventListener("click", () => choosePreset(button.dataset.preset)));
+  for (const [key, field] of Object.entries(spotFields)) {
+    field.addEventListener("input", () => {
+      setSpot(key, field.valueAsNumber);
+      syncControls();
+    });
+  }
+  for (const id of Object.keys(previewFields)) $(id).addEventListener("input", syncControls);
+  for (const id of ["mirror", "baked", "style", "show-guides", "show-highlights"]) {
+    $(id).addEventListener("change", update);
+  }
+  $("baked-option").hidden = !assets.cleanAtlas;
+  $("add").addEventListener("click", () => {
+    if (spots.length < 3) {
+      const candidates = presets.cluster;
+      const clear = candidate => Math.min(...spots.map(spot => Math.hypot(spot.x - candidate.x, spot.y - candidate.y)));
+      const next = candidates.reduce((a, b) => clear(a) >= clear(b) ? a : b);
+      spots.push({...next});
+      activePreset = null;
+      selected = spots.length - 1;
+      rebuildSpotList();
+    }
+  });
+  $("remove").addEventListener("click", () => {
+    if (spots.length > 1) {
+      spots.splice(selected, 1);
+      selected = Math.min(selected, spots.length - 1);
+      activePreset = null;
+      rebuildSpotList();
+    }
+  });
+  $("reset").addEventListener("click", reset);
+  overlay.addEventListener("pointerdown", event => {
+    if (event.button !== 0 || drag) return;
+    const point = pointer(event);
+    const found = findSpot(point, settings());
+    if (found) {
+      select(found.index);
+      drag = {id: event.pointerId, eye: found.eye, offset: [found.x - point[0], found.y - point[1]]};
+      overlay.setPointerCapture(event.pointerId);
+      overlay.style.cursor = "grabbing";
+    }
+  });
+  overlay.addEventListener("pointermove", event => {
+    const point = pointer(event);
+    const state = settings();
+    if (!drag) {
+      overlay.style.cursor = findSpot(point, state) ? "grab" : "";
+    } else if (drag.id === event.pointerId) {
+      dragTo(drag.eye, point.map((value, axis) => value + drag.offset[axis]), state);
+    }
+  });
+  for (const name of ["pointerup", "pointercancel", "lostpointercapture"]) {
+    overlay.addEventListener(name, event => {
+      if (drag?.id === event.pointerId) {
+        drag = undefined;
+        overlay.style.cursor = "";
+      }
+    });
+  }
+  $("copy").addEventListener("click", async () => {
+    const text = JSON.stringify({mirrorHighlights: $("mirror").checked, highlights: spots}, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      $("settings-text").hidden = true;
+      $("feedback").value = "Highlight layout copied.";
+    } catch {
+      $("settings-text").value = text;
+      $("settings-text").hidden = false;
+      $("settings-text").select();
+      $("feedback").value = "Highlight layout selected for copying.";
+    }
+  });
+
+  reset();
+  createEyeCastRenderer(preview, assets).then(result => {
+    renderer = result;
+    $("preview-status").value = "";
+    new ResizeObserver(update).observe(preview);
+    update();
+  }).catch(error => {
+    $("preview-status").value = location.protocol === "file:" && !assets.model.startsWith("data:")
+      ? "Open the standalone preview or serve this study over local HTTP."
+      : error.message;
+    console.error(error);
+  });
+</script>
+</body>
+</html>

@@ -1,4 +1,4 @@
-pub(super) const SKIN_SRGB: [u8; 3] = [218, 171, 147];
+pub(super) use procedural_hair::SKIN_SRGB;
 
 #[cfg(target_os = "trueos")]
 use glam::Vec3;

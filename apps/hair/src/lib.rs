@@ -42,6 +42,8 @@ const MAX_CURVE_POINTS: usize = MAX_SEGMENTS + 2;
 
 pub const PALETTE_WIDTH: u32 = hair_hull::PALETTE_WIDTH;
 pub const PALETTE_HEIGHT: u32 = hair_hull::PALETTE_HEIGHT;
+/// Base face and body skin color used by EmoModel's AvatarSample_B palette.
+pub const SKIN_SRGB: [u8; 3] = [218, 171, 147];
 /// Opaque base color sampled at the center of the procedural locks' root.
 pub const ROOT_SRGB: [u8; 3] = BACK_HAIR_PALETTE[0].1;
 
