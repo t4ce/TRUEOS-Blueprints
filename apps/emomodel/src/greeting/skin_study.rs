@@ -16,6 +16,9 @@ pub(super) struct Material {
 }
 
 impl Material {
+    #[cfg(target_os = "trueos")]
+    pub(super) const MOUTH: Self = Self { roughness: 0.88 };
+
     pub(super) fn at(position: Vec3) -> Self {
         // Sample in bind space once. Shared positions keep their material
         // across UV seams and the roughness follows the vertices during posing.

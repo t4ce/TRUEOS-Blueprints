@@ -13,6 +13,17 @@ pub(super) const MOUTH_MATERIAL: &str = "N00_000_00_FaceMouth_00_FACE (Instance)
 const MOUTH_TRIANGLES: usize = 1_696;
 #[cfg(any(target_os = "trueos", test))]
 const EYE_WHITE_TRIANGLES: usize = 528;
+#[cfg(any(target_os = "trueos", test))]
+const MOUTH_PARTS: &[u8; MOUTH_TRIANGLES] =
+    include_bytes!("../assets/AvatarSample_B-mouth-parts.bin");
+#[cfg(any(target_os = "trueos", test))]
+const MOUTH_INTERIOR: u8 = 0;
+#[cfg(any(target_os = "trueos", test))]
+const MOUTH_TEETH: u8 = 1;
+#[cfg(any(target_os = "trueos", test))]
+const MOUTH_TONGUE: u8 = 2;
+#[cfg(any(target_os = "trueos", test))]
+const MOUTH_OMIT: u8 = 3;
 pub(super) const PREVIEW_MATERIALS: [&str; 3] = [FACE_MATERIAL, BODY_MATERIAL, HAIR_MATERIAL];
 const FRAME_FILL: f32 = 0.86;
 #[cfg(any(target_os = "trueos", test))]
@@ -97,6 +108,8 @@ pub(super) struct Mesh {
     pub skin_triangle_count: usize,
     #[cfg(any(target_os = "trueos", test))]
     pub mouth_teeth: Vec<usize>,
+    #[cfg(any(target_os = "trueos", test))]
+    pub mouth_tongue: Vec<usize>,
     #[cfg(any(target_os = "trueos", test))]
     authored_face_start: Option<usize>,
     #[cfg(any(target_os = "trueos", test))]
@@ -334,6 +347,8 @@ pub(super) fn prepare_materials(
     let mut authored_body_start = None;
     #[cfg(any(target_os = "trueos", test))]
     let mut mouth_teeth = Vec::new();
+    #[cfg(any(target_os = "trueos", test))]
+    let mut mouth_tongue = Vec::new();
     let mut skin_index_count = 0;
     let mut hair_triangle_count = 0;
     let back = camera_back(BASE_YAW);
@@ -372,28 +387,16 @@ pub(super) fn prepare_materials(
             .context("missing skin indices")?
             .into_u32();
         #[cfg(any(target_os = "trueos", test))]
+        let authored_mouth = authored && name == MOUTH_MATERIAL;
+        #[cfg(any(target_os = "trueos", test))]
         let source_indices = {
-            let count = if authored && name == MOUTH_MATERIAL {
+            let count = if authored_mouth {
                 // The two eye-white patches are the final triangles of this
                 // primitive. Keep the shared vertex layout for skinning.
                 ensure!(
                     source_indices.len() == (MOUTH_TRIANGLES + EYE_WHITE_TRIANGLES) * 3,
                     "unexpected authored mouth triangle layout"
                 );
-                let uv = reader
-                    .read_tex_coords(0)
-                    .context("missing authored oral material coordinates")?
-                    .into_f32();
-                ensure!(
-                    uv.len() == vertex_count as usize,
-                    "unexpected oral UV count"
-                );
-                // Upper and lower teeth occupy the two leftmost oral islands.
-                // Use the island layout once to assign solid mesh materials.
-                mouth_teeth.extend(uv.enumerate().filter_map(|(index, [u, v])| {
-                    ((0.50..0.60).contains(&u) && (0.75..0.875).contains(&v))
-                        .then_some(first_vertex as usize + index)
-                }));
                 MOUTH_TRIANGLES * 3
             } else {
                 source_indices.len()
@@ -403,13 +406,24 @@ pub(super) fn prepare_materials(
         for (corner, index) in source_indices.enumerate() {
             ensure!(index < vertex_count, "skin index outside its vertex range");
             let triangle = corner / 3;
+            let vertex = first_vertex + index;
+            #[cfg(any(target_os = "trueos", test))]
+            if authored_mouth {
+                match MOUTH_PARTS[triangle] {
+                    MOUTH_INTERIOR => (),
+                    MOUTH_TEETH => mouth_teeth.push(vertex as usize),
+                    MOUTH_TONGUE => mouth_tongue.push(vertex as usize),
+                    MOUTH_OMIT => continue,
+                    _ => anyhow::bail!("invalid authored mouth part for triangle {triangle}"),
+                }
+            }
             let replaced = name == HAIR_MATERIAL
                 && ((separate_hair_accessories && is_hair_accessory_triangle(triangle))
                     || covered_hair_triangles
                         .binary_search(&(triangle as u32))
                         .is_ok());
             if !replaced {
-                indices.push(first_vertex + index);
+                indices.push(vertex);
             }
         }
         let index_count = indices.len() - start;
@@ -472,6 +486,11 @@ pub(super) fn prepare_materials(
         );
     }
     let triangle_count = indices.len() / 3;
+    #[cfg(any(target_os = "trueos", test))]
+    for vertices in [&mut mouth_teeth, &mut mouth_tongue] {
+        vertices.sort_unstable();
+        vertices.dedup();
+    }
     Ok(Mesh {
         indices,
         double_sided,
@@ -488,6 +507,8 @@ pub(super) fn prepare_materials(
         #[cfg(any(target_os = "trueos", test))]
         mouth_teeth,
         #[cfg(any(target_os = "trueos", test))]
+        mouth_tongue,
+        #[cfg(any(target_os = "trueos", test))]
         authored_face_start,
         #[cfg(any(target_os = "trueos", test))]
         authored_body_start,
@@ -501,7 +522,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn embedded_mouth_draw_keeps_only_the_oral_triangles() {
+    fn embedded_mouth_draw_uses_the_authored_parts() {
         let glb = crate::HUMANOID_GLB;
         let asset = gltf::Gltf::from_slice(glb).unwrap();
         let mouth = asset
@@ -526,30 +547,29 @@ mod tests {
 
         let mesh =
             prepare_materials(glb, 640, 560, &[FACE_MATERIAL, MOUTH_MATERIAL], false, &[]).unwrap();
-        assert_eq!(
-            mesh.triangle_count,
-            AUTHORED_FACE_TRIANGLES + MOUTH_TRIANGLES
-        );
-        assert!(
-            mesh.indices[AUTHORED_FACE_TRIANGLES * 3..]
-                .iter()
-                .copied()
-                .eq(oral.iter().map(|&index| index + positions.len() as u32))
-        );
-        let teeth = mesh.indices[AUTHORED_FACE_TRIANGLES * 3..]
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .filter(|triangle| {
-                let count = triangle
-                    .iter()
-                    .filter(|&&index| mesh.mouth_teeth.binary_search(&(index as usize)).is_ok())
-                    .count();
-                assert!(count == 0 || count == 3);
-                count == 3
-            })
-            .count();
-        assert_eq!(teeth, 768);
+        assert_eq!(mesh.triangle_count, AUTHORED_FACE_TRIANGLES + 1_472);
+        let (drawn, _) = mesh.indices[AUTHORED_FACE_TRIANGLES * 3..].as_chunks::<3>();
+        let mut drawn = drawn.iter();
+        let mut counts = [0; 4];
+        for (&triangle, &part) in oral.as_chunks::<3>().0.iter().zip(MOUTH_PARTS) {
+            let triangle = triangle.map(|index| index + positions.len() as u32);
+            counts[usize::from(part)] += 1;
+            if part != MOUTH_OMIT {
+                assert_eq!(drawn.next(), Some(&triangle));
+            }
+            for index in triangle.map(|index| index as usize) {
+                assert_eq!(
+                    mesh.mouth_teeth.binary_search(&index).is_ok(),
+                    part == MOUTH_TEETH
+                );
+                assert_eq!(
+                    mesh.mouth_tongue.binary_search(&index).is_ok(),
+                    part == MOUTH_TONGUE
+                );
+            }
+        }
+        assert!(drawn.next().is_none());
+        assert_eq!(counts, [480, 768, 224, 224]);
     }
 
     #[test]

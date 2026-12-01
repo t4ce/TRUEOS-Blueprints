@@ -943,6 +943,9 @@ impl AvatarRenderer {
             for &vertex in &mesh.mouth_teeth {
                 material_coordinates[vertex] = Some(teeth_uv);
             }
+            for &vertex in &mesh.mouth_tongue {
+                material_coordinates[vertex] = Some(pink_eye_uv);
+            }
         }
         for start in (0..pose_count).step_by(POSES_PER_MESH) {
             let end = (start + POSES_PER_MESH).min(pose_count);

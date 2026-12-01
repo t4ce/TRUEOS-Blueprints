@@ -103,6 +103,10 @@ const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::S
 const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
+const ORAL_MATERIAL_ROW: usize = 3;
+const MOUTH_COLOR_COLUMN: usize = DRESS_COLUMN;
+const TEETH_COLOR_COLUMN: usize = MOUTH_COLOR_COLUMN + LIGHT_SIZE;
+const TEETH_ROUGHNESS: f32 = 0.44;
 const DRESS_ROUGHNESS: f32 = 0.55;
 const DRESS_PROJECTION_PEAK: f32 = 1.12;
 const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
@@ -141,6 +145,8 @@ const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLU
 const _: () = assert!(SKIN_CONTOUR_COLUMN < TEXTURED_ATLAS_WIDTHS[0]);
 const _: () = assert!(HEART_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(STAR_METAL_ROW < LIGHT_ROW);
+const _: () = assert!(ORAL_MATERIAL_ROW < LIGHT_ROW);
+const _: () = assert!(TEETH_COLOR_COLUMN + LIGHT_SIZE <= SKIN_CONTOUR_COLUMN);
 const _: () = assert!(LIGHT_ROW + top::COVERAGE_ROWS <= EYE_ROW);
 const _: () = assert!(BODY_TINT_COLUMN + body_tint::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(LIGHT_ROW + body_tint::HEIGHT <= EYE_ROW);
@@ -569,6 +575,8 @@ pub(super) struct Preview<'a> {
     dress_firefly_palette: sky_palette::Palette,
     heart_metal_ramp: [[u8; 4]; metal_wire::RAMP_WIDTH],
     star_metal_ramp: [[u8; 4]; metal_wire::RAMP_WIDTH],
+    mouth_ramp: Vec<u8>,
+    teeth_ramp: Vec<u8>,
     dress_visible: bool,
     top_appearance: OutfitAppearance,
     top_moving: bool,
@@ -833,6 +841,9 @@ impl<'a> Preview<'a> {
         for &vertex in &mesh.mouth_teeth {
             material_slots[vertex] = Some(floor_material::TEETH_SLOT);
         }
+        for &vertex in &mesh.mouth_tongue {
+            material_slots[vertex] = Some(floor_material::PINK_EYE_SLOT);
+        }
         let geometry_index_bytes = indices.len();
         let hair_texture = short_hair_texture::load().await?;
         let draw = ReelDraw::new(
@@ -933,6 +944,8 @@ impl<'a> Preview<'a> {
             dress_firefly_palette: sky_palette::Palette::for_firefly(dress::PINK),
             heart_metal_ramp: metal_wire::ramp(skirt_heart::GOLD),
             star_metal_ramp: metal_wire::ramp(hair_stars::SILVER),
+            mouth_ramp: skin_study::color_lookup_rgba(floor_material::MOUTH_SRGB),
+            teeth_ramp: skin_study::color_lookup_rgba(floor_material::TEETH_SRGB),
             dress_visible: false,
             top_appearance: OutfitAppearance::from_style(TopStyle::default()),
             top_moving: false,
@@ -1942,6 +1955,13 @@ impl<'a> Preview<'a> {
         let silver = self.star_metal_ramp.as_flattened();
         let start = STAR_METAL_ROW * stride + DRESS_COLUMN * 4;
         self.texture[start..start + silver.len()].copy_from_slice(silver);
+        for (column, ramp) in [
+            (MOUTH_COLOR_COLUMN, &self.mouth_ramp),
+            (TEETH_COLOR_COLUMN, &self.teeth_ramp),
+        ] {
+            let start = ORAL_MATERIAL_ROW * stride + column * 4;
+            self.texture[start..start + ramp.len()].copy_from_slice(ramp);
+        }
         let dress_visible = self.dress_visible && skirt > 0.0;
         let dress_firefly = fire.zip(emitter.as_ref()).filter(|_| dress_visible);
         if dress_visible {
@@ -2123,6 +2143,26 @@ impl<'a> Preview<'a> {
                     if textured_hair && let Some(texel) = self.short_hair.texture_texel_at(index) {
                         return hair_uv(texel);
                     }
+                }
+                if matches!(
+                    slot,
+                    floor_material::MOUTH_SLOT | floor_material::TEETH_SLOT
+                ) {
+                    let normal = Vec3::from_array(pose.normals[index]);
+                    let (column, u) = if slot == floor_material::TEETH_SLOT {
+                        let projection = lighting.dielectric_projection(normal, TEETH_ROUGHNESS);
+                        let energy = 0.89 + 0.19 * projection;
+                        (TEETH_COLOR_COLUMN, skin_study::energy_coordinate(energy))
+                    } else {
+                        (
+                            MOUTH_COLOR_COLUMN,
+                            lighting.coordinate(normal, Material::MOUTH),
+                        )
+                    };
+                    return [
+                        (column as f32 + u * LIGHT_SIZE as f32) / width as f32,
+                        (ORAL_MATERIAL_ROW as f32 + 0.5) / height as f32,
+                    ];
                 }
                 swatches[slot]
             } else {

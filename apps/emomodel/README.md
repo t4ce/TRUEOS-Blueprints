@@ -262,8 +262,10 @@ generated 64 × 64 lookup that refreshes with the camera and sky levels. Two
 1024 × 1024 RGB normal atlases from AvatarSample_B add face and body detail.
 Startup decodes them to RGBA8 and samples them at the original skin UVs in
 bind space. Playback skins the adjusted vertex normals through the existing
-diffuse pass. The hair strands, teeth, and mouth interior sample solid
-palette colors.
+diffuse pass. The live mouth uses the authored parts in the Blender `mouth`
+collection. The cavity uses burgundy with matte skin lighting, the four teeth
+meshes use ivory with a small highlight, and the tongue uses the EyeLPink
+swatch. The native draw skips the 224 triangles marked `eventual remove`.
 The headband and clasp sample the packed accessory atlas. The three crossed
 pins follow the authored [Bézier paths](assets/hair-cross-curves.bin) in gold
 and silver, with a dark edge and a narrow highlight. In the live preview, the
@@ -324,6 +326,12 @@ The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
 `Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Blink and gaze continue independently.
 To regenerate the mouth offsets, run `python3 tools/build_mouth_motion.py`
 with the original baked AvatarSample_B VRM used to derive the embedded mesh.
+To regenerate the mouth part assignments, run this from `apps/emomodel`.
+
+```sh
+blender -b --disable-autoexec source/AvatarSample_B.blend \
+  --python-exit-code 1 --python tools/build_mouth_parts.py
+```
 
 The lit avatar gets its ear color from the skin mesh. The
 [ear height map](assets/AvatarSample_B-ear-height.png) adds soft folds to the

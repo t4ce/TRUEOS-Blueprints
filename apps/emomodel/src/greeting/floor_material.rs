@@ -3,18 +3,22 @@ use std::ops::Range;
 
 pub(super) const CLEAR_RGBA: u32 = 0;
 pub(super) const SWATCH_ROWS: usize = 4;
+#[cfg(target_os = "trueos")]
+pub(super) const MOUTH_SLOT: usize = 1;
 pub(super) const WHITE_NAIL_SLOT: usize = 3;
 pub(super) const TEETH_SLOT: usize = 4;
 pub(super) const PINK_EYE_SLOT: usize = 5;
 pub(super) const SWATCH_COUNT: usize = PINK_EYE_SLOT + 1;
 pub(super) const HAIR_SRGB: [u8; 3] = [0x2a, 0x20, 0x3d];
+pub(super) const MOUTH_SRGB: [u8; 3] = [107, 52, 58];
+pub(super) const TEETH_SRGB: [u8; 3] = [190, 177, 168];
 const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     HAIR_SRGB,
-    [107, 52, 58],   // Mouth interior
+    MOUTH_SRGB,
     [0, 0, 0],       // Black eye details
     [255, 255, 255], // Fingernail
-    [190, 177, 168], // Teeth
-    [200, 87, 116],  // Pink sampled from the original eyelid art
+    TEETH_SRGB,
+    [200, 87, 116], // Pink sampled from the original eyelid art
 ];
 pub(super) struct Palette {
     size: [usize; 2],
