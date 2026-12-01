@@ -14,8 +14,7 @@ use super::{
     butterfly::Butterfly,
     dance::Dance,
     dress::{self, Dress},
-    eye_detail::{self, EyeDetail},
-    eye_highlight_curves::{self, EyeHighlightCurves},
+    eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
     eye_lash_triangles::{self, EyeLashTriangles},
     eye_motion::EyeMotion,
     eye_rim_tint::{self, EyeRimTint},
@@ -70,7 +69,7 @@ const TOP_COLUMN: usize = LIGHT_SIZE + eye_sprite::SIZE + 2;
 const BODY_TINT_COLUMN: usize = TOP_COLUMN + light::DIFFUSE_WIDTH + 1;
 const EYE_RIM_COLUMN: usize = body_tint::BELLY_TILE_EXTENT[0] + 1;
 const EYE_ROW: usize = LIGHT_ROW + eye_sprite::SIZE;
-const SKY_COLUMN: usize = eye_detail::WIDTH + 1;
+const SKY_COLUMN: usize = 0;
 const SPARK_COLUMN: usize = SKY_COLUMN + sky_palette::WIDTH;
 const SPARK_SIZE: usize = 8;
 const DRESS_FIREFLY_COLUMN: usize = SPARK_COLUMN + SPARK_SIZE;
@@ -87,7 +86,7 @@ const SPARK_EDGE: [Vec2; 8] = [
 ];
 const SPARK_VERTICES: usize = 1 + SPARK_EDGE.len();
 const SPARK_INDICES: usize = 3 * SPARK_EDGE.len();
-const HAIRBAND_ROW: usize = EYE_ROW + eye_detail::HEIGHT;
+const HAIRBAND_ROW: usize = EYE_ROW + sky_palette::HEIGHT + 1;
 const SKIN_CONTOUR_COLUMN: usize = ATLAS_WIDTHS[0] - 1;
 const CROSS_COLUMN: usize = hairband::WIDTH + 1;
 const BODY_MARKS_COLUMN: usize = CROSS_COLUMN + metal_wire::RAMP_WIDTH + 1;
@@ -525,7 +524,6 @@ pub(super) struct Preview<'a> {
     short_hair: ShortHair,
     hair_cutout: Cutout,
     hair_texture_enabled: bool,
-    eye_detail: EyeDetail,
     eye_curves: EyeHighlightCurves,
     lash_triangles: EyeLashTriangles,
     iris: EyeSprite,
@@ -607,7 +605,6 @@ impl<'a> Preview<'a> {
         let body_start = mesh.material_vertices[1].start;
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
-        let eye_detail = EyeDetail::load(glb).await?;
         let face_lighting = match FaceLighting::load(glb, mesh.material_vertices[0].clone()).await {
             Ok(lighting) => Some(lighting),
             Err(error) => {
@@ -667,8 +664,7 @@ impl<'a> Preview<'a> {
         compact_indices.drain(nail_triangles.start * 3..nail_triangles.end * 3);
         let hair_cutout_base = eye_rim_base + eye_rim_tint.vertex_count();
         let eye_base = hair_cutout_base + hair_cutout.len();
-        let detail_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
-        let lash_base = detail_base + eye_detail.len();
+        let lash_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
         let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT as usize;
         let star_base = hairband_base + hairband.len();
         let cross_base = star_base + hair_stars.vertex_count();
@@ -736,7 +732,6 @@ impl<'a> Preview<'a> {
             (compact_indices.len()
                 + hair_cutout.indices().len()
                 + eye_sprite::INDEX_COUNT
-                + eye_detail.indices().len()
                 + eye_lash_triangles::INDEX_COUNT
                 + eye_highlight_curves::INDEX_COUNT
                 + hairband.indices().len()
@@ -757,13 +752,6 @@ impl<'a> Preview<'a> {
             iris.indices(u32::try_from(eye_base)?)
                 .flatten()
                 .flat_map(u32::to_le_bytes),
-        );
-        let detail_base = u32::try_from(detail_base)?;
-        indices.extend(
-            eye_detail
-                .indices()
-                .iter()
-                .flat_map(|&index| (detail_base + index).to_le_bytes()),
         );
         indices.extend(
             EyeLashTriangles::triangles(u32::try_from(lash_base)?)
@@ -877,7 +865,6 @@ impl<'a> Preview<'a> {
             short_hair,
             hair_cutout,
             hair_texture_enabled: true,
-            eye_detail,
             eye_curves,
             lash_triangles,
             iris,
@@ -1799,7 +1786,6 @@ impl<'a> Preview<'a> {
             self.iris
                 .live_tiles(pose.head_from_bind, eyes, sky, pupil::expansion(pupil_area));
         for (column, start_row, source_width, pixels) in [
-            (0, EYE_ROW, eye_detail::WIDTH, self.eye_detail.rgba()),
             (
                 EYE_CAST_COLUMNS[0],
                 EYE_CAST_ROW,
@@ -2188,13 +2174,6 @@ impl<'a> Preview<'a> {
             );
         }
         let eye_black = palette.eye_black();
-        for (position, [u, v]) in self.eye_detail.vertices(position_at) {
-            let uv = [
-                u * eye_detail::WIDTH as f32 / width as f32,
-                (v * eye_detail::HEIGHT as f32 + EYE_ROW as f32) / height as f32,
-            ];
-            append(Vec3::from_array(position), uv);
-        }
         for position in self
             .lash_triangles
             .vertices(pose.head_from_bind, position_at)
@@ -2247,8 +2226,15 @@ impl<'a> Preview<'a> {
         } else {
             swatches[0]
         };
-        for (position, small_brow) in self.eye_curves.vertices(pose.head_from_bind) {
-            append(position, if small_brow { contour_uv } else { curve_uv });
+        let pink_eye_uv = swatches[floor_material::PINK_EYE_SLOT];
+        for (position, stroke) in self.eye_curves.vertices(pose.head_from_bind, eyes.blink) {
+            let uv = match stroke {
+                Stroke::Hair => curve_uv,
+                Stroke::Outline => contour_uv,
+                Stroke::Pink => pink_eye_uv,
+                Stroke::Black => eye_black,
+            };
+            append(position, uv);
         }
         // set_top remaps the body triangles to this fixed base. Emit the
         // ribbon vertices before any geometry whose length varies by frame.

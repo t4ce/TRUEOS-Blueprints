@@ -293,8 +293,8 @@ composited over the cast and follow gaze. The renderer mirrors the viewer's
 right-eye layout onto the left. Each catchlight grows from 0.8× its
 base radius at neutral to 1.375× at full pupil expansion. The live preview
 caches the finished eye tiles in its existing material atlas and uses one
-texture lookup per eye fragment. The eyelash and decoration cutouts stay in
-front of the eyes.
+texture lookup per eye fragment. Authored eyelid strokes and lower lashes
+sit in front of the eyes.
 
 Serve the [eye highlight study](studies/eyes/eye-highlights.html) over local HTTP
 to preview catchlight placement, gaze, and pupil expansion.
@@ -306,6 +306,9 @@ to use the updated shapes.
 The eyebrow strokes follow the authored `EyeLCurve` and `EyeRCurve` paths
 and share the short-hair color. `EyeLTriSmallBrow` and `EyeRTriSmallBrow`
 add half-width strokes that follow the selected Outline color.
+`EyeLPink`, `EyeRPink`, `EyeLBlack`, and `EyeRBlack` define the colored eyelid
+strokes. They use 2.5 times the main brow width and follow the lids during
+blinks.
 Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
 Select the live avatar window and move the pointer to direct its gaze.
@@ -316,9 +319,7 @@ The lit avatar gets its ear color from the skin mesh. The
 front ear normals. Both ears sample the same texture, using reflected UVs on
 the opposite side.
 
-The [packed face detail atlas](assets/AvatarSample_B-face-detail.png) stores
-the eyebrow and lash art. Skin, Reel, and Butterfly shade the face through
-the shared skin-light lookup.
+Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
 The Face Skin around each eye opening has a narrow white cosmetic tint. It
 fades into the surrounding skin and follows the eyelids during blinks.
 
@@ -396,7 +397,7 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,424 triangles in three meshes and seven material sections.
+The GLB contains 22,278 triangles in three meshes and six material sections.
 The `csurface` shell contributes 230 opaque triangles, including small rim
 faces that follow the original outline at the curl joins. The 15 front curls
 contribute 693 triangles with authored UVs for their alpha cutouts. The

@@ -8,7 +8,7 @@ import struct
 
 from PIL import Image
 
-from build_eye_cutout import ALPHA_CUTOFF, QUANTIZATION, area_squared, clip_rectangle, cross
+from cutout_geometry import ALPHA_CUTOFF, QUANTIZATION, area_squared, clip_rectangle, cross
 
 
 ASSETS = Path(__file__).resolve().parents[1] / "assets"

@@ -8,8 +8,8 @@ import struct
 
 from PIL import Image, ImageOps
 
-from build_eye_cutout import ALPHA_CUTOFF, QUANTIZATION, area_squared, clip_rectangle, cross, inside
 from build_hairband_cutout import ASSETS, opaque_rectangles, read_hair
+from cutout_geometry import ALPHA_CUTOFF, QUANTIZATION, area_squared, clip_rectangle, cross, inside
 
 ACCESSORY_TRIANGLES = 241
 ATLAS_SIZE = (4096, 4096)

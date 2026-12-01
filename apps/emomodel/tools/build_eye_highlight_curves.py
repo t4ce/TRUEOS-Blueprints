@@ -11,11 +11,19 @@ import struct
 import sys
 
 import bpy
-from mathutils.geometry import interpolate_bezier
+from mathutils import Vector
+from mathutils.bvhtree import BVHTree
+from mathutils.geometry import barycentric_transform, interpolate_bezier
+
+sys.dont_write_bytecode = True
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from prune_generated_short_hair import read_accessor, read_glb
 
 
-OUTPUT = Path(__file__).resolve().parents[1] / "assets" / "eye-highlight-curves.bin"
+ASSETS = Path(__file__).resolve().parents[1] / "assets"
+OUTPUT = ASSETS / "eye-highlight-curves.bin"
 CURVES = ("EyeLCurve", "EyeRCurve", "EyeLTriSmallBrow", "EyeRTriSmallBrow")
+LIDS = ("EyeLPink", "EyeRPink", "EyeLBlack", "EyeRBlack")
 SAMPLES_PER_CURVE = 13
 
 
@@ -38,15 +46,38 @@ def curve_samples(name):
         yield x, z, -y
 
 
+def lid_deltas(paths):
+    document, binary = read_glb((ASSETS / "AvatarSample_B.glb").read_bytes())
+    face, = (part for mesh in document["meshes"] for part in mesh["primitives"]
+             if document["materials"][part["material"]]["name"] == "N00_000_00_Face_00_SKIN (Instance)")
+    _, xyz, rows = read_accessor(document, binary, face["attributes"]["POSITION"])
+    positions = [Vector(position) for position in xyz.iter_unpack(rows)]
+    _, layout, rows = read_accessor(document, binary, face["indices"])
+    corners = [index for index, in layout.iter_unpack(rows)]
+    triangles = list(zip(corners[::3], corners[1::3], corners[2::3], strict=True))
+    closed = positions.copy()
+    for index, x, y, z in struct.iter_unpack("<I3f", (ASSETS / "AvatarSample_B-blink.bin").read_bytes()):
+        closed[index] = positions[index] + Vector((x, y, z))
+    skin = BVHTree.FromPolygons(positions, triangles, all_triangles=True)
+    for samples in paths:
+        for sample in samples:
+            hit, _, triangle, distance = skin.find_nearest(Vector(sample))
+            if hit is None or distance > 0.008:
+                raise ValueError(f"eyelid stroke sample is too far from the face: {sample}")
+            indices = triangles[triangle]
+            moved = barycentric_transform(hit, *(positions[i] for i in indices), *(closed[i] for i in indices))
+            yield moved - hit
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--output", type=Path, default=OUTPUT)
     args = parser.parse_args(sys.argv[sys.argv.index("--") + 1 :] if "--" in sys.argv else [])
-    payload = b"".join(
-        struct.pack("<3f", *sample) for name in CURVES for sample in curve_samples(name)
-    )
+    paths = [list(curve_samples(name)) for name in CURVES + LIDS]
+    payload = b"".join(struct.pack("<3f", *sample) for path in paths for sample in path)
+    payload += b"".join(struct.pack("<3f", *delta) for delta in lid_deltas(paths[len(CURVES):]))
     args.output.write_bytes(payload)
-    print(f"{args.output.name}: {len(CURVES)} curves, {SAMPLES_PER_CURVE} samples each")
+    print(f"{args.output.name}: {len(paths)} curves, {SAMPLES_PER_CURVE} samples each, {len(LIDS)} with blink offsets")
 
 
 if __name__ == "__main__":

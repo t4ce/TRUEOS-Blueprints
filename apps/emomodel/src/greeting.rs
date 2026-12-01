@@ -28,6 +28,7 @@ use crate::{
     mesh::{self, Mesh},
     preview::{UI4_IMPORT_BUSY, gpu_error, ui_error, window_placement, write_geometry},
 };
+use eye_highlight_curves::Stroke;
 use floor_material::CLEAR_RGBA;
 use foot_contact::FootProbe;
 use hand_contact::HandProbe;
@@ -48,7 +49,6 @@ mod dance;
 mod dress;
 mod ear_detail;
 mod eye_cast;
-mod eye_detail;
 mod eye_highlight_curves;
 mod eye_lash_triangles;
 mod eye_motion;
@@ -606,7 +606,6 @@ impl AvatarRenderer {
     ) -> Result<Self> {
         let started = clock::monotonic_nanos();
         let queue = device.create_queue(QueueClass::Render).map_err(gpu_error)?;
-        let eye = eye_detail::EyeDetail::load(glb).await?;
         let eye_curves = eye_highlight_curves::EyeHighlightCurves::new()?;
         let lash_triangles =
             eye_lash_triangles::EyeLashTriangles::new(sequence.nod.bind_positions(0))?;
@@ -733,8 +732,7 @@ impl AvatarRenderer {
                 })
             })
             .collect();
-        let eye_row = floor_material::SWATCH_ROWS;
-        let accessory_row = eye_row + eye_detail::HEIGHT;
+        let accessory_row = floor_material::SWATCH_ROWS + 1;
         let hair_row = accessory_row + eye_sprite::SIZE;
         let iris_row = accessory_row + hairband::HEIGHT;
         let texture_rows =
@@ -762,6 +760,7 @@ impl AvatarRenderer {
             procedural_hair::contour::skin_color(outline),
         );
         let small_brow_uv = palette.texel_uv(SMALL_BROW_COLUMN, STAR_METAL_ROW);
+        let pink_eye_uv = palette.swatch(floor_material::PINK_EYE_SLOT);
         for (row, ramp) in hair_crosses.palette().iter().enumerate() {
             for (column, &[r, g, b, _]) in ramp.iter().enumerate() {
                 palette.set(CROSS_COLUMN + column, accessory_row + row, [r, g, b]);
@@ -786,22 +785,12 @@ impl AvatarRenderer {
                 &sky,
             );
         }
-        for (column, row, width, pixels) in [
-            (0, eye_row, eye_detail::WIDTH, eye.rgba()),
-            (
-                HAIRBAND_COLUMN,
-                accessory_row,
-                hairband::WIDTH,
-                accessories.as_slice(),
-            ),
-        ] {
-            for (i, pixel) in pixels.chunks_exact(4).enumerate() {
-                palette.set(
-                    column + i % width,
-                    row + i / width,
-                    [pixel[0], pixel[1], pixel[2]],
-                );
-            }
+        for (i, pixel) in accessories.chunks_exact(4).enumerate() {
+            palette.set(
+                HAIRBAND_COLUMN + i % hairband::WIDTH,
+                accessory_row + i / hairband::WIDTH,
+                [pixel[0], pixel[1], pixel[2]],
+            );
         }
         for (pair, step) in pupil_steps.into_iter().enumerate() {
             let expansion = step as f32 / RETAINED_PUPIL_STEPS as f32;
@@ -818,12 +807,6 @@ impl AvatarRenderer {
         }
         let palette_extent = palette.extent().map(|size| size as usize);
         let [palette_width, palette_height] = palette_extent.map(|size| size as f32);
-        let eye_uv = |[u, v]: [f32; 2]| {
-            [
-                u * eye_detail::WIDTH as f32 / palette_width,
-                (eye_row as f32 + v * eye_detail::HEIGHT as f32) / palette_height,
-            ]
-        };
         let hairband_uv = |[u, v]: [f32; 2]| {
             [
                 (HAIRBAND_COLUMN as f32 + u * hairband::WIDTH as f32) / palette_width,
@@ -833,8 +816,7 @@ impl AvatarRenderer {
         let eye_black = palette.eye_black();
         let hair_cutout_base = u32::try_from(source_vertices.len())?;
         let eye_base = hair_cutout_base + u32::try_from(hair_cutout.len())?;
-        let detail_base = eye_base + eye_sprite::VERTEX_COUNT;
-        let lash_base = detail_base + u32::try_from(eye.len())?;
+        let lash_base = eye_base + eye_sprite::VERTEX_COUNT;
         let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT;
         let star_base = hairband_base + u32::try_from(hairband.len())?;
         let cross_base = star_base + u32::try_from(hair_stars.vertex_count())?;
@@ -842,12 +824,6 @@ impl AvatarRenderer {
         let first_strand_vertex = eye_curves_base + eye_highlight_curves::VERTEX_COUNT;
         // Keep the iris and authored details visible on both sides of
         // the retained camera arc. Depth still resolves the face and lids.
-        let eye_details = eye
-            .indices()
-            .as_chunks::<3>()
-            .0
-            .iter()
-            .map(|triangle| triangle.map(|index| detail_base + index));
         let hairband_triangles = hairband
             .indices()
             .as_chunks::<3>()
@@ -868,7 +844,6 @@ impl AvatarRenderer {
             .map(|triangle| triangle.map(|index| cross_base + index));
         let detail_indices: Vec<_> = iris
             .indices(eye_base)
-            .chain(eye_details)
             .chain(hairband_triangles)
             .chain(hair_cutout_triangles)
             .chain(cross_triangles)
@@ -1024,7 +999,8 @@ impl AvatarRenderer {
                 {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), hair_uv);
                 }
-                let eyes = iris.posed(head, eye_motion::EyePose::NEUTRAL);
+                let eye_pose = eye_motion::EyePose::NEUTRAL;
+                let eyes = iris.posed(head, eye_pose);
                 for (position, eye, [u, v]) in eyes.vertices() {
                     let [column, row] = iris_tile(pose_eye_pairs[pose], eye);
                     let uv = [
@@ -1032,9 +1008,6 @@ impl AvatarRenderer {
                         (row as f32 + v) / palette_height,
                     ];
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), uv);
-                }
-                for (position, uv) in eye.vertices(|index| sample.positions[index]) {
-                    append_vertex(position, Vec3::NEG_Z.to_array(), eye_uv(uv));
                 }
                 for position in lash_triangles.vertices(head, |index| sample.positions[index]) {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), eye_black);
@@ -1071,8 +1044,13 @@ impl AvatarRenderer {
                     );
                 }
                 let curve_normal = head.transform_vector3(Vec3::NEG_Z).normalize();
-                for (position, small_brow) in eye_curves.vertices(head) {
-                    let uv = if small_brow { small_brow_uv } else { hair_uv };
+                for (position, stroke) in eye_curves.vertices(head, eye_pose.blink) {
+                    let uv = match stroke {
+                        Stroke::Hair => hair_uv,
+                        Stroke::Outline => small_brow_uv,
+                        Stroke::Pink => pink_eye_uv,
+                        Stroke::Black => eye_black,
+                    };
                     append_vertex(position.to_array(), curve_normal.to_array(), uv);
                 }
                 // Reverse playback shares the body pose. The hair was simulated in

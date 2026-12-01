@@ -27,9 +27,9 @@ async function createEyeCastRenderer(canvas, assets) {
     return source;
   }
 
-  const [model, surfaces, atlas, details, cutout, cleanAtlas] = await Promise.all([
+  const [model, surfaces, atlas, curves, lashes, cleanAtlas] = await Promise.all([
     bytes(assets.model), bytes(assets.surfaces), image(assets.atlas),
-    image(assets.details), bytes(assets.cutout),
+    bytes(assets.curves), bytes(assets.lashes),
     assets.cleanAtlas ? image(assets.cleanAtlas) : null,
   ]);
 
@@ -83,29 +83,80 @@ async function createEyeCastRenderer(canvas, assets) {
     }));
   }
 
-  function readCutout(buffer, face) {
+  function readStrokes(buffer) {
     const data = new DataView(buffer);
-    const vertexCount = data.getUint32(0, true);
-    const indexCount = data.getUint32(4, true);
-    const indexOffset = 8 + vertexCount * 28;
-    if (indexOffset + indexCount * 4 !== data.byteLength) throw new Error("Invalid eyelash cutout.");
-    const positions = new Float32Array(vertexCount * 3);
-    const uv = new Float32Array(vertexCount * 2);
-    for (let i = 0; i < vertexCount; i += 1) {
-      const record = 8 + i * 28;
-      const a = data.getUint32(record, true) * 3;
-      const b = data.getUint32(record + 4, true) * 3;
-      const c = data.getUint32(record + 8, true) * 3;
-      const u = data.getFloat32(record + 12, true);
-      const v = data.getFloat32(record + 16, true);
-      for (let axis = 0; axis < 3; axis += 1) {
-        positions[i * 3 + axis] = face[a + axis] * u + face[b + axis] * v + face[c + axis] * (1 - u - v);
-      }
-      uv[i * 2] = data.getFloat32(record + 20, true);
-      uv[i * 2 + 1] = data.getFloat32(record + 24, true);
+    const samples = 13;
+    const coordinates = 3;
+    const pointBytes = coordinates * 4;
+    // Each entry describes one left/right pair in the native curve asset.
+    const styles = [
+      { width: 1, color: [42, 32, 61] },
+      { width: .5, color: [135, 106, 91] },
+      { width: 2.5, color: [200, 87, 116] },
+      { width: 2.5, color: [0, 0, 0] },
+    ];
+    // The four lid strokes have blink offsets after the neutral paths.
+    const blinkCurves = 4;
+    if (data.byteLength !== (styles.length * 2 + blinkCurves) * samples * pointBytes) {
+      throw new Error("Invalid authored eye stroke extent.");
     }
-    const indices = Uint32Array.from({ length: indexCount }, (_, i) => data.getUint32(indexOffset + i * 4, true));
-    return { positions, uv, indices };
+
+    return styles.map(({ width, color }, pair) => {
+      const positions = [];
+      const indices = [];
+      for (let eye = 0; eye < 2; eye += 1) {
+        const start = (pair * 2 + eye) * samples;
+        const points = Array.from({ length: samples }, (_, index) =>
+          Array.from({ length: coordinates }, (_, axis) =>
+            data.getFloat32((start + index) * pointBytes + axis * 4, true)));
+        const distance = [0];
+        for (let index = 1; index < samples; index += 1) {
+          const [x, y, z] = points[index];
+          const [a, b, c] = points[index - 1];
+          distance.push(distance[index - 1] + Math.hypot(x - a, y - b, z - c));
+        }
+        const total = distance[samples - 1];
+        const first = positions.length / coordinates;
+        for (const [index, [x, y, z]] of points.entries()) {
+          const before = points[Math.max(0, index - 1)];
+          const after = points[Math.min(samples - 1, index + 1)];
+          const sideX = before[1] - after[1];
+          const sideY = after[0] - before[0];
+          const tangent = Math.hypot(sideX, sideY);
+          if (!Number.isFinite(tangent) || tangent === 0 || !Number.isFinite(total)) {
+            throw new Error("Invalid authored eye stroke tangent.");
+          }
+          const tipDistance = Math.min(distance[index], total - distance[index]);
+          const t = Math.min(1, tipDistance / .005);
+          const span = .00055 + (.0013 - .00055) * t * t * (3 - 2 * t);
+          const scale = span * width / (2 * tangent);
+          positions.push(x - sideX * scale, y - sideY * scale, z, x + sideX * scale, y + sideY * scale, z);
+          if (index + 1 < samples) {
+            const a = first + index * 2;
+            indices.push(a, a + 1, a + 2, a + 2, a + 1, a + 3);
+          }
+        }
+      }
+      return {
+        positions: new Float32Array(positions),
+        indices: new Uint32Array(indices),
+        color,
+      };
+    });
+  }
+
+  function readLashes(buffer) {
+    const data = new DataView(buffer);
+    const vertexCount = 30;
+    const stride = 32;
+    if (data.byteLength !== vertexCount * stride) throw new Error("Invalid authored lash extent.");
+    const positions = Float32Array.from({ length: vertexCount * 3 }, (_, coordinate) =>
+      data.getFloat32(Math.floor(coordinate / 3) * stride + (coordinate % 3) * 4, true));
+    if (!positions.every(Number.isFinite)) {
+      throw new Error("Nonfinite authored lash positions.");
+    }
+    const indices = Uint32Array.from({ length: vertexCount }, (_, index) => index);
+    return { positions, indices, color: [0, 0, 0] };
   }
 
   // Register each iris to the same face landmarks as native playback.
@@ -202,6 +253,7 @@ async function createEyeCastRenderer(canvas, assets) {
     in vec2 vUv;
     in vec3 vNormal;
     uniform int uLayer;
+    uniform vec3 uStroke;
     uniform sampler2D uTexture;
     uniform vec2 uIrisCenter;
     uniform vec2 uGaze;
@@ -287,9 +339,7 @@ async function createEyeCastRenderer(canvas, assets) {
         vec3 multiplier = mix(vec3(1.0), uTint, (1.0 - transition) * uStrength);
         outputColor = vec4(srgb(surfaceHighlights(eye * multiplier)), 1.0);
       } else {
-        vec4 detail = texture(uTexture, vUv);
-        if (detail.a < 0.02) discard;
-        outputColor = vec4(srgb(detail.rgb), detail.a);
+        outputColor = vec4(uStroke, 1.0);
       }
     }`;
 
@@ -315,7 +365,7 @@ async function createEyeCastRenderer(canvas, assets) {
     throw new Error(gl.getProgramInfoLog(program));
   }
   const uniforms = Object.fromEntries([
-    "View", "EyeCenter", "Layer", "Texture", "IrisCenter", "Gaze", "IrisRadius", "IrisCell",
+    "View", "EyeCenter", "Layer", "Stroke", "Texture", "IrisCenter", "Gaze", "IrisRadius", "IrisCell",
     "WarpPupil", "PupilCenter", "PupilShift", "PupilInvSourceRadii", "PupilInvTargetRadii",
     "Direction", "Offset", "Feather", "Strength", "Tint", "HighlightCount", "HighlightMirror",
     "HighlightGaze",
@@ -343,11 +393,7 @@ async function createEyeCastRenderer(canvas, assets) {
   function texture(pixels, width, height) {
     const value = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, value);
-    if (pixels instanceof Uint8Array) {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    } else {
-      gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
-    }
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.SRGB8_ALPHA8, width, height, 0, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
     gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
@@ -357,7 +403,10 @@ async function createEyeCastRenderer(canvas, assets) {
 
   const faceData = readFace(model);
   const face = mesh(faceData);
-  const decoration = mesh(readCutout(cutout, faceData.positions));
+  const decorations = [...readStrokes(curves), readLashes(lashes)].map(({ color, ...geometry }) => ({
+    ...mesh(geometry),
+    color: color.map(component => component / 255),
+  }));
   const eyes = readSurfaces(surfaces).map((surface, eye) => {
     const mapping = eyeMapping(anchors[eye], faceData.positions, eye === 0 ? 1 : -1);
     const [x, y] = mapping.center;
@@ -373,7 +422,6 @@ async function createEyeCastRenderer(canvas, assets) {
   }
   const original = irisAtlas(atlas);
   const cleaned = cleanAtlas ? irisAtlas(cleanAtlas) : null;
-  const detailTexture = texture(details);
 
   function view(state) {
     const yaw = state.yaw * Math.PI / 180;
@@ -602,17 +650,11 @@ async function createEyeCastRenderer(canvas, assets) {
       renderMesh(eye);
     }
 
-    gl.bindTexture(gl.TEXTURE_2D, detailTexture);
     gl.uniform1i(uniforms.Layer, 2);
-    gl.enable(gl.BLEND);
-    gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
-    gl.enable(gl.POLYGON_OFFSET_FILL);
-    gl.polygonOffset(-1, -1);
-    gl.depthMask(false);
-    renderMesh(decoration);
-    gl.depthMask(true);
-    gl.disable(gl.POLYGON_OFFSET_FILL);
-    gl.disable(gl.BLEND);
+    for (const decoration of decorations) {
+      gl.uniform3fv(uniforms.Stroke, decoration.color);
+      renderMesh(decoration);
+    }
   }
 
   return { draw, screenPoint, highlightPoint, highlightRadius, gradientDirection };
