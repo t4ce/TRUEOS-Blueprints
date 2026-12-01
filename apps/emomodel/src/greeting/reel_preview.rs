@@ -850,7 +850,7 @@ impl<'a> Preview<'a> {
             material_slots[vertex] = Some(floor_material::TEETH_SLOT);
         }
         for &vertex in &mesh.mouth_tongue {
-            material_slots[vertex] = Some(floor_material::PINK_EYE_SLOT);
+            material_slots[vertex] = Some(floor_material::TONGUE_SLOT);
         }
         let geometry_index_bytes = indices.len();
         let hair_texture = short_hair_texture::load().await?;

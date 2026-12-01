@@ -8,10 +8,13 @@ pub(super) const MOUTH_SLOT: usize = 1;
 pub(super) const WHITE_NAIL_SLOT: usize = 3;
 pub(super) const TEETH_SLOT: usize = 4;
 pub(super) const PINK_EYE_SLOT: usize = 5;
-pub(super) const SWATCH_COUNT: usize = PINK_EYE_SLOT + 1;
+pub(super) const TONGUE_SLOT: usize = 6;
+pub(super) const SWATCH_COUNT: usize = TONGUE_SLOT + 1;
 pub(super) const HAIR_SRGB: [u8; 3] = [0x2a, 0x20, 0x3d];
 pub(super) const MOUTH_SRGB: [u8; 3] = [107, 52, 58];
 pub(super) const TEETH_SRGB: [u8; 3] = [190, 177, 168];
+// Dominant painted color inside the tongue triangles' UVs in the face atlas.
+const TONGUE_SRGB: [u8; 3] = [229, 158, 148];
 const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     HAIR_SRGB,
     MOUTH_SRGB,
@@ -19,6 +22,7 @@ const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     [255, 255, 255], // Fingernail
     TEETH_SRGB,
     [200, 87, 116], // Pink sampled from the original eyelid art
+    TONGUE_SRGB,
 ];
 pub(super) struct Palette {
     size: [usize; 2],
@@ -152,6 +156,18 @@ pub(super) fn shadow_colors() -> [[u8; 4]; 256] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tongue_and_eyelids_use_separate_painted_colors() {
+        let palette = Palette::new(SWATCH_COUNT * 4, SWATCH_ROWS);
+        let sample = |slot| {
+            let [u, v] = palette.swatch(slot);
+            let [width, height] = palette.extent();
+            palette.pixel((u * width as f32) as usize, (v * height as f32) as usize)
+        };
+        assert_eq!(sample(TONGUE_SLOT), [229, 158, 148, 255]);
+        assert_eq!(sample(PINK_EYE_SLOT), [200, 87, 116, 255]);
+    }
 
     #[test]
     fn static_texture_rows_change_uv_scale_without_growing_the_upload() {

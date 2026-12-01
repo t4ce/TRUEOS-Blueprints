@@ -10,6 +10,8 @@ async function createEyeCastRenderer(canvas, assets) {
   const unit = .014;
   const focusY = 1.372;
   const focusZ = -.055;
+  const withEyeRim = assets.eyeRimTint === true;
+  const rimEdges = 27;
   const anchors = [[1239, 1252, 1292, 1198, 1223], [1109, 1226, 1190, 1131, 1255]];
   const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, preserveDrawingBuffer: true });
   if (!gl) throw new Error("This preview requires WebGL 2.");
@@ -66,6 +68,64 @@ async function createEyeCastRenderer(canvas, assets) {
       positions: accessor(face.attributes.POSITION, 3),
       normals: accessor(face.attributes.NORMAL, 3),
       indices: accessor(face.indices, 1),
+    };
+  }
+
+  function readEyeRims({ positions, indices }) {
+    const vertexCount = positions.length / 3;
+    const point = index => positions.subarray(3 * index, 3 * index + 3);
+    const owner = new Int32Array(vertexCount).fill(-1);
+    const welds = new Map();
+    for (const index of indices) {
+      if (owner[index] >= 0) continue;
+      const key = Array.from(point(index), axis => {
+        const microns = Math.fround(axis * 1_000_000);
+        return Math.sign(microns) * Math.round(Math.abs(microns));
+      }).join(",");
+      if (!welds.has(key)) welds.set(key, index);
+      owner[index] = welds.get(key);
+    }
+    const edgeUses = new Map();
+    for (let i = 0; i < indices.length; i += 3) {
+      const [a, b, c] = [indices[i], indices[i + 1], indices[i + 2]].map(index => owner[index]);
+      if (a === b || b === c || c === a) continue;
+      for (const [from, to] of [[a, b], [b, c], [c, a]]) {
+        const key = Math.min(from, to) * vertexCount + Math.max(from, to);
+        edgeUses.set(key, (edgeUses.get(key) ?? 0) + 1);
+      }
+    }
+    const neighbors = Array.from({ length: vertexCount }, () => []);
+    for (const [key, count] of edgeUses) {
+      if (count !== 1) continue;
+      const start = Math.floor(key / vertexCount);
+      const end = key % vertexCount;
+      neighbors[start].push(end);
+      neighbors[end].push(start);
+    }
+    const loops = [1756, 1763].map((seed, eye) => {
+      const first = owner[seed];
+      if (first < 0) throw new Error("Missing eye rim seed.");
+      let current = first;
+      let previous = -1;
+      const loop = [];
+      for (let edge = 0; edge < rimEdges; edge += 1) {
+        const [a, b] = neighbors[current];
+        const position = point(current);
+        const next = a === previous ? b : b === previous ? a : Math.min(a, b);
+        if (neighbors[current].length !== 2 || (next === first) !== (edge + 1 === rimEdges)
+            || position[0] * (eye === 0 ? 1 : -1) <= 0 || position[2] >= -.04) {
+          throw new Error("Unexpected native eye rim boundary.");
+        }
+        loop.push(Array.from(position));
+        previous = current;
+        current = next;
+      }
+      return loop;
+    });
+    return {
+      points: new Float32Array(loops.flat(2)),
+      low: loops.flatMap(loop => [0, 1, 2].map(axis => Math.min(...loop.map(point => point[axis])))),
+      high: loops.flatMap(loop => [0, 1, 2].map(axis => Math.max(...loop.map(point => point[axis])))),
     };
   }
 
@@ -241,10 +301,12 @@ async function createEyeCastRenderer(canvas, assets) {
     out vec2 vEye;
     out vec2 vUv;
     out vec3 vNormal;
+    ${withEyeRim ? "out vec3 vBindPosition;" : ""}
     void main() {
       vEye = (uEyeCenter - aPosition.xy) / ${unit.toFixed(3)};
       vUv = aUv;
       vNormal = aNormal;
+      ${withEyeRim ? "vBindPosition = aPosition;" : ""}
       gl_Position = uView * vec4(aPosition, 1.0);
     }`;
   const fragmentSource = `#version 300 es
@@ -273,6 +335,40 @@ async function createEyeCastRenderer(canvas, assets) {
     uniform vec3 uHighlights[${maxHighlights}];
     uniform float uHighlightMirror;
     uniform vec2 uHighlightGaze;
+    ${withEyeRim ? `
+      in vec3 vBindPosition;
+      uniform vec3 uRimPoints[${rimEdges * 2}];
+      uniform vec3 uRimLow[2];
+      uniform vec3 uRimHigh[2];
+      uniform mat3 uRimMetric;
+      uniform vec3 uRimReach;
+      uniform float uRimFade;
+      uniform float uRimStrength;
+      uniform bool uRimMask;
+      uniform vec3 uRimSkin;
+
+      float rimAmount() {
+        int eye = vBindPosition.x > 0.0 ? 0 : 1;
+        if (uRimStrength == 0.0
+            || any(lessThan(vBindPosition, uRimLow[eye] - uRimReach))
+            || any(greaterThan(vBindPosition, uRimHigh[eye] + uRimReach))) return 0.0;
+        int start = eye * ${rimEdges};
+        // Native +X is on the viewer's left. Reflect the other eye's
+        // distance metric to mirror the Z rotation across the face.
+        vec3 mirror = vec3(eye == 0 ? 1.0 : -1.0, 1.0, 1.0);
+        float distanceSquared = uRimFade * uRimFade;
+        for (int i = 0; i < ${rimEdges}; ++i) {
+          vec3 a = uRimPoints[start + i];
+          vec3 b = uRimPoints[start + (i + 1) % ${rimEdges}];
+          vec3 edge = uRimMetric * ((b - a) * mirror);
+          vec3 relative = uRimMetric * ((vBindPosition - a) * mirror);
+          float t = clamp(dot(relative, edge) / dot(edge, edge), 0.0, 1.0);
+          vec3 delta = relative - t * edge;
+          distanceSquared = min(distanceSquared, dot(delta, delta));
+        }
+        return uRimStrength * (1.0 - smoothstep(0.00035, uRimFade, sqrt(distanceSquared)));
+      }
+    ` : ""}
     out vec4 outputColor;
 
     vec3 srgb(vec3 linearColor) {
@@ -327,8 +423,15 @@ async function createEyeCastRenderer(canvas, assets) {
       if (uLayer == 0) {
         vec3 normal = normalize(vNormal);
         float diffuse = max(dot(normal, normalize(vec3(0.35, 0.62, -0.75))), 0.0);
-        vec3 skin = vec3(0.76, 0.48, 0.40) * (0.63 + 0.37 * diffuse);
-        outputColor = vec4(srgb(skin), 1.0);
+        ${withEyeRim ? `
+          vec3 skin = uRimSkin * (0.63 + 0.37 * diffuse);
+          float amount = rimAmount();
+          vec3 white = srgb(clamp(skin / uRimSkin, 0.0, 1.0));
+          outputColor = vec4(uRimMask ? vec3(amount) : mix(srgb(skin), white, amount), 1.0);
+        ` : `
+          vec3 skin = vec3(0.76, 0.48, 0.40) * (0.63 + 0.37 * diffuse);
+          outputColor = vec4(srgb(skin), 1.0);
+        `}
       } else if (uLayer == 1) {
         vec2 pixel = uIrisCenter + (vUv - uGaze) * uIrisRadius;
         pixel = clamp(samplePupil(pixel), vec2(0.5), vec2(127.5));
@@ -372,6 +475,9 @@ async function createEyeCastRenderer(canvas, assets) {
   ].map(name => [name, gl.getUniformLocation(program, "u" + name)]));
   const highlightsLocation = gl.getUniformLocation(program, "uHighlights[0]");
   const highlightData = new Float32Array(maxHighlights * 3);
+  const rimUniforms = withEyeRim ? Object.fromEntries([
+    "Metric", "Reach", "Fade", "Strength", "Mask",
+  ].map(name => [name, gl.getUniformLocation(program, "uRim" + name)])) : null;
 
   function mesh({ positions, normals, uv, indices }) {
     const vao = gl.createVertexArray();
@@ -402,6 +508,14 @@ async function createEyeCastRenderer(canvas, assets) {
   }
 
   const faceData = readFace(model);
+  if (withEyeRim) {
+    const { points, low, high } = readEyeRims(faceData);
+    gl.useProgram(program);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimPoints[0]"), points);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimLow[0]"), low);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimHigh[0]"), high);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimSkin"), linearTint("#daab93"));
+  }
   const face = mesh(faceData);
   const decorations = [...readStrokes(curves), readLashes(lashes)].map(({ color, ...geometry }) => ({
     ...mesh(geometry),
@@ -612,7 +726,31 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.useProgram(program);
     gl.uniformMatrix4fv(uniforms.View, false, view(state));
     gl.uniform1i(uniforms.Layer, 0);
+    if (rimUniforms) {
+      const rim = state.rim;
+      const { xScale, yScale, zScale, rotationZ } = rim;
+      const angle = rotationZ * Math.PI / 180;
+      const cos = Math.cos(angle);
+      const sin = Math.sin(angle);
+      const fade = rim.fadeMm / 1000;
+      // Compose native-to-Blender axes (x, -z, y), inverse Z rotation,
+      // and the inverse stretches. WebGL matrices are column-major.
+      gl.uniformMatrix3fv(rimUniforms.Metric, false, [
+        cos / xScale, -sin / yScale, 0,
+        0, 0, 1 / zScale,
+        -sin / xScale, -cos / yScale, 0,
+      ]);
+      // The rotated fade ellipsoid's extents in native X, Y, Z.
+      gl.uniform3f(rimUniforms.Reach,
+        fade * Math.hypot(cos * xScale, sin * yScale),
+        fade * zScale,
+        fade * Math.hypot(sin * xScale, cos * yScale));
+      gl.uniform1f(rimUniforms.Fade, fade);
+      gl.uniform1f(rimUniforms.Strength, rim.strength);
+      gl.uniform1i(rimUniforms.Mask, state.rimMask ? 1 : 0);
+    }
     renderMesh(face);
+    if (rimUniforms && state.rimMask) return;
 
     const style = Number(state.style);
     const iris = irisLayout(state);

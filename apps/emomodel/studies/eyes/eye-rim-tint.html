@@ -1,0 +1,203 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Eye rim tint · EmoModel</title>
+<style>
+  :root {
+    color-scheme: dark;
+    background: #17141e;
+    color: #eee8f5;
+    font: 15px/1.45 system-ui, sans-serif;
+    --panel: #211c2c;
+    --line: #473b57;
+    --muted: #c8bcd2;
+    --accent: #d7baff;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 1160px; margin: auto; padding: 32px 26px; }
+  h1 { margin: 0; font-size: clamp(26px, 5vw, 39px); line-height: 1.15; }
+  header p { margin: 7px 0 20px; color: var(--muted); }
+  .comparison, .inputs { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+  figure, form { min-width: 0; margin: 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  figure { overflow: hidden; }
+  figcaption { padding: 8px 12px; font-weight: 650; }
+  canvas { display: block; width: 100%; aspect-ratio: 1.9; background: #130f17; }
+  form { margin-top: 14px; padding: 13px 15px; }
+  .inputs { gap: 9px 22px; }
+  .slider { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; align-items: baseline; }
+  .slider input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
+  .slider output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 15px; }
+  .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
+  .check input { accent-color: var(--accent); margin: 0; }
+  button, textarea { font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d; }
+  button { min-height: 34px; padding: 4px 10px; cursor: pointer; }
+  button:hover { background: #433351; }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  textarea { display: block; width: 100%; margin-top: 8px; min-height: 7em; padding: 7px; }
+  #status { color: var(--muted); margin: 7px 0 0; }
+  #status:empty, #feedback:empty, [hidden] { display: none; }
+  #feedback { color: var(--muted); }
+  @media (max-width: 600px) {
+    body { padding: 20px 13px; }
+    .comparison, .inputs { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  }
+</style>
+</head>
+<body>
+<header>
+  <h1>Eye rim tint</h1>
+  <p>Shape the skin whitening around the eye openings in Blender’s Z-up axes.</p>
+</header>
+<main>
+  <div class="comparison">
+    <figure>
+      <figcaption>Current settings</figcaption>
+      <canvas id="current" aria-label="Current whitening on the native face mesh"></canvas>
+    </figure>
+    <figure>
+      <figcaption>Adjusted</figcaption>
+      <canvas id="adjusted" aria-label="Adjusted whitening on the native face mesh"></canvas>
+    </figure>
+  </div>
+  <p id="status" role="status">Loading the face mesh…</p>
+  <form aria-label="Eye rim tint controls">
+    <div class="inputs">
+      <div class="slider"><label for="x-scale">X stretch across the face</label><output for="x-scale"></output>
+        <input id="x-scale" type="range" min=".25" max="4" step=".05" value="4">
+      </div>
+      <div class="slider"><label for="y-scale">Y stretch in depth</label><output for="y-scale"></output>
+        <input id="y-scale" type="range" min=".25" max="4" step=".05" value="3.9">
+      </div>
+      <div class="slider"><label for="z-scale">Z stretch up and down</label><output for="z-scale"></output>
+        <input id="z-scale" type="range" min=".25" max="4" step=".05" value=".8">
+      </div>
+      <div class="slider"><label for="rotation-z">Z rotation, left / right</label><output for="rotation-z"></output>
+        <input id="rotation-z" type="range" min="-180" max="180" step="1" value="-68">
+      </div>
+      <div class="slider"><label for="fade">Fade distance</label><output for="fade"></output>
+        <input id="fade" type="range" min=".5" max="4" step=".05" value="3.45">
+      </div>
+      <div class="slider"><label for="strength">Whitening strength</label><output for="strength"></output>
+        <input id="strength" type="range" min="0" max="100" step="1" value="87">
+      </div>
+      <div class="slider"><label for="yaw">Head turn</label><output for="yaw"></output>
+        <input id="yaw" type="range" min="-35" max="35" step="1" value="0">
+      </div>
+    </div>
+    <div class="actions">
+      <label class="check"><input id="mask" type="checkbox"> Show tint mask</label>
+      <button id="copy" type="button">Copy settings</button>
+      <button id="reset" type="button">Reset to current</button>
+      <output id="feedback" role="status"></output>
+    </div>
+    <textarea id="settings" aria-label="Adjusted rim settings" readonly hidden></textarea>
+  </form>
+</main>
+<script src="eye-cast-renderer.js"></script>
+<script>
+  "use strict";
+
+  const assets = {
+    model: "../../assets/AvatarSample_B.glb",
+    surfaces: "../../assets/eye-surfaces.bin",
+    atlas: "../../assets/lily-eyes.png",
+    curves: "../../assets/eye-highlight-curves.bin",
+    lashes: "../../assets/eye-lash-triangles.bin",
+    eyeRimTint: true,
+  };
+  const canvases = [document.querySelector("#current"), document.querySelector("#adjusted")];
+  const form = document.querySelector("form");
+  const get = id => document.getElementById(id);
+  const value = id => get(id).valueAsNumber;
+  const baseline = { xScale: 1, yScale: 1, zScale: 1, rotationZ: 0, fadeMm: 1.9, strength: 1 };
+  const status = get("status");
+  let renderers;
+  let pending = 0;
+
+  function adjusted() {
+    return {
+      xScale: value("x-scale"), yScale: value("y-scale"), zScale: value("z-scale"),
+      rotationZ: value("rotation-z"), fadeMm: value("fade"), strength: value("strength") / 100,
+    };
+  }
+
+  function update() {
+    const rim = adjusted();
+    const signedAngle = angle => `${angle > 0 ? "+" : ""}${angle}°`;
+    for (const [id, label] of [
+      ["x-scale", `${rim.xScale.toFixed(2)}×`], ["y-scale", `${rim.yScale.toFixed(2)}×`],
+      ["z-scale", `${rim.zScale.toFixed(2)}×`],
+      ["rotation-z", `${signedAngle(rim.rotationZ)} / ${signedAngle(-rim.rotationZ)}`],
+      ["fade", `${rim.fadeMm.toFixed(2)} mm`], ["strength", `${value("strength")}%`],
+      ["yaw", `${value("yaw")}°`],
+    ]) get(id).closest(".slider").querySelector("output").value = label;
+    if (!renderers || pending) return;
+    pending = requestAnimationFrame(() => {
+      pending = 0;
+      const state = {
+        yaw: value("yaw"), rimMask: get("mask").checked,
+        style: 0, gazeX: 0, gazeY: 0, angle: -1,
+        offset: -.21, feather: .55, strength: .76, enabled: true, tint: "#6c527c",
+      };
+      renderers[0].draw({ ...state, rim: baseline });
+      renderers[1].draw({ ...state, rim: adjusted() });
+    });
+  }
+
+  form.addEventListener("submit", event => event.preventDefault());
+  form.addEventListener("input", () => {
+    get("feedback").value = "";
+    get("settings").hidden = true;
+    update();
+  });
+  get("reset").addEventListener("click", () => {
+    get("x-scale").value = baseline.xScale;
+    get("y-scale").value = baseline.yScale;
+    get("z-scale").value = baseline.zScale;
+    get("rotation-z").value = baseline.rotationZ;
+    get("fade").value = baseline.fadeMm;
+    get("strength").value = baseline.strength * 100;
+    get("settings").hidden = true;
+    get("feedback").value = "";
+    update();
+  });
+  get("copy").addEventListener("click", async () => {
+    const { xScale, yScale, zScale, rotationZ, fadeMm, strength } = adjusted();
+    const text = JSON.stringify({
+      coordinate_space: "blender_z_up",
+      x_scale: xScale, y_scale: yScale, z_scale: zScale, z_rotation_deg: rotationZ,
+      mirror_rotation: true,
+      white_radius_m: .00035,
+      fade_radius_m: Number((fadeMm / 1000).toFixed(6)), strength,
+    }, null, 2);
+    try {
+      await navigator.clipboard.writeText(text);
+      get("feedback").value = "Settings copied.";
+    } catch {
+      const settings = get("settings");
+      settings.value = text;
+      settings.hidden = false;
+      settings.select();
+      get("feedback").value = "Settings ready to copy.";
+    }
+  });
+
+  update();
+  Promise.all(canvases.map(canvas => createEyeCastRenderer(canvas, assets))).then(result => {
+    renderers = result;
+    status.textContent = "";
+    const resize = new ResizeObserver(update);
+    canvases.forEach(canvas => resize.observe(canvas));
+    update();
+  }).catch(error => {
+    status.textContent = location.protocol === "file:" && !assets.model.startsWith("data:")
+      ? "Open the standalone preview or serve this study over local HTTP."
+      : error.message;
+    console.error(error);
+  });
+</script>
+</body>
+</html>

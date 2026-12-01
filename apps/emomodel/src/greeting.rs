@@ -948,8 +948,9 @@ impl AvatarRenderer {
             for &vertex in &mesh.mouth_teeth {
                 material_coordinates[vertex] = Some(teeth_uv);
             }
+            let tongue_uv = palette.swatch(floor_material::TONGUE_SLOT);
             for &vertex in &mesh.mouth_tongue {
-                material_coordinates[vertex] = Some(pink_eye_uv);
+                material_coordinates[vertex] = Some(tongue_uv);
             }
         }
         for start in (0..pose_count).step_by(POSES_PER_MESH) {

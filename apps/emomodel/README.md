@@ -80,10 +80,10 @@ joins to static hair. The dangling star moves with its ribbon.
 The live preview samples the original body atlas colors at full source
 resolution on `Curl1`–`Curl8` and the front locks. The simplified `csurface`
 cap samples a projection of the original crown, baked into the same atlas.
-The hair pixels share the eye detail's indexed draw and are uploaded once at
-startup. Press top-row `7` in the avatar window to switch between the original
-texture and the flat palette. Keep the same view, window size, and MSAA for
-both samples.
+The hair texture shares the eye detail's indexed draw and is uploaded once at
+startup. Press top-row `7` in the avatar window to switch short hair between
+its original texture and palette colors. Keep the same view, window size,
+and MSAA for both samples.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, the hair texture, Trim light, or
 active MSAA changes.
@@ -263,9 +263,10 @@ generated 64 × 64 lookup that refreshes with the camera and sky levels. Two
 Startup decodes them to RGBA8 and samples them at the original skin UVs in
 bind space. Playback skins the adjusted vertex normals through the existing
 diffuse pass. The live mouth uses the authored parts in the Blender `mouth`
-collection. The cavity uses burgundy with matte skin lighting, the four teeth
-meshes use ivory with a small highlight, and the tongue uses the EyeLPink
-swatch. The native draw skips the 224 triangles marked `eventual remove`.
+collection. The cavity uses burgundy with matte skin lighting, the teeth use
+ivory with a small highlight, and the tongue uses the dominant color sampled
+from its UVs in the original face atlas. The native draw skips the 224
+triangles marked `eventual remove`.
 The headband and clasp sample the packed accessory atlas. The three crossed
 pins follow the authored [Bézier paths](assets/hair-cross-curves.bin) in gold
 and silver, with a dark edge and a narrow highlight. In the live preview, the
@@ -350,6 +351,7 @@ the opposite side.
 Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
 The Face Skin around each eye opening has a narrow white cosmetic tint. It
 fades into the surrounding skin and follows the eyelids during blinks.
+Adjust the three stretches and Z rotation in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
 
 The default skin preview also samples a [32 × 32 belly normal crop](assets/AvatarSample_B-belly-normal.png)
 from the authored body atlas. It adds the original navel relief to the nearby
@@ -440,7 +442,8 @@ contribute 693 triangles with authored UVs for their alpha cutouts. The
 retained bind positions pin the curls while they flex and keep the hair
 compatible with installed motion clips.
 Body skin uses the welded `AvatarSample_B-Hair-body-weld-review.blend` as its
-source geometry. The Blender
+base geometry, with the five spine adjustments from `source/AvatarSample_B.blend`.
+The welded Blender
 body has 4,432 modeling vertices and 8,782 faces. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer
 compacts the vertices referenced by each draw. The 54 humanoid node mappings
