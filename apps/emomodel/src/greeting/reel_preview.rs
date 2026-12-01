@@ -2091,8 +2091,8 @@ impl<'a> Preview<'a> {
         } else {
             swatches[0]
         };
-        for position in self.eye_curves.vertices(pose.head_from_bind) {
-            append(position, curve_uv);
+        for (position, small_brow) in self.eye_curves.vertices(pose.head_from_bind) {
+            append(position, if small_brow { contour_uv } else { curve_uv });
         }
         // set_top remaps the body triangles to this fixed base. Emit the
         // ribbon vertices before any geometry whose length varies by frame.

@@ -15,6 +15,7 @@ mod autobs;
 mod greeting;
 #[path = "../../../src/hair_body.rs"]
 mod hair_body;
+mod hammer_curl;
 #[path = "../../../src/mesh.rs"]
 mod mesh;
 
@@ -174,10 +175,14 @@ fn pack_u16(values: impl IntoIterator<Item = u16>) -> Result<String> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let missing = "usage: emomodel-animation-preview <motion-directory> <output.html>";
+    let missing =
+        "usage: emomodel-animation-preview <motion-directory | --hammer-curl> <output.html>";
     let root = PathBuf::from(args.next().context(missing)?);
     let output = PathBuf::from(args.next().context(missing)?);
     ensure!(args.next().is_none(), "{missing}");
+    if root.as_os_str() == "--hammer-curl" {
+        return hammer_curl::write(&output);
+    }
     let mesh = IndexedMesh::load()?;
     let bind = Animation::procedural(HUMANOID_GLB, &MATERIALS)?;
     let skin = Palette::new(&bind, HUMANOID_GLB, 1)?;

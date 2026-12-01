@@ -208,7 +208,7 @@ def build(positions, source_uv, triangles, mask):
                     continue
                 indices.extend(ids)
 
-    if selected != [0, 157] or not indices:
+    if selected != [0, 146] or not indices:
         raise ValueError(f"unexpected Eye highlights topology: {selected}")
     centers = lower_dash_centers(mask)
     posed_uv = [tuple(output_uv[i] for i in ids) for ids in zip(indices[::3], indices[1::3], indices[2::3])]

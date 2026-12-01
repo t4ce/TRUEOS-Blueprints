@@ -3,6 +3,8 @@ use glam::{Mat3, Mat4, Quat, Vec3};
 use gltf::animation::{Interpolation, Property, util::ReadOutputs};
 use std::ops::Range;
 
+#[path = "animation/elbow_support.rs"]
+mod elbow_support;
 #[path = "animation/greeting_knees.rs"]
 mod greeting_knees;
 #[cfg(not(target_os = "trueos"))]
@@ -13,6 +15,7 @@ mod palette;
 #[allow(unused_imports)]
 pub(super) use palette::Palette;
 
+use elbow_support::ElbowSupport;
 use greeting_knees::GreetingKnees;
 
 const NOD_SECONDS: f32 = 1.40;
@@ -73,6 +76,7 @@ pub(super) struct Animation {
     channels: Vec<Channel>,
     sections: Vec<Section>,
     greeting_knees: Option<GreetingKnees>,
+    elbows: Option<ElbowSupport>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
 }
@@ -143,7 +147,7 @@ struct Joint {
 impl Animation {
     pub(super) fn procedural(glb: &[u8], materials: &[&str]) -> Result<Self> {
         let asset = gltf::Gltf::from_slice(glb).context("parse procedural humanoid GLB")?;
-        Self::load_rig(&asset, materials)
+        Self::load_preview_rig(&asset, glb, materials)
     }
 
     pub(super) fn apply_procedural(
@@ -176,7 +180,7 @@ impl Animation {
             "expected exactly one Greeting clip"
         );
         let avatar = gltf::Gltf::from_slice(avatar_glb).context("parse embedded humanoid GLB")?;
-        let mut animation = Self::load_rig(&avatar, materials)?;
+        let mut animation = Self::load_preview_rig(&avatar, avatar_glb, materials)?;
         let mut clip_rig = Self::load_rig(&asset, materials)?;
         animation.adapt_legacy_clip_hair(&mut clip_rig, materials);
         if avatar_glb == crate::HUMANOID_GLB {
@@ -260,7 +264,7 @@ impl Animation {
 
     pub(super) fn nod(glb: &[u8], materials: &[&str], greeting: Option<&mut Self>) -> Result<Self> {
         let asset = gltf::Gltf::from_slice(glb).context("parse Nod humanoid GLB")?;
-        let mut animation = Self::load_rig(&asset, materials)?;
+        let mut animation = Self::load_preview_rig(&asset, glb, materials)?;
         let recovery = if let Some(greeting) = greeting {
             ensure!(
                 animation.compatible_rig(greeting),
@@ -357,6 +361,23 @@ impl Animation {
             });
         }
         Ok(animation)
+    }
+
+    fn load_preview_rig(asset: &gltf::Gltf, glb: &[u8], materials: &[&str]) -> Result<Self> {
+        let rig = Self::load_rig(asset, materials)?;
+        // The host reel exporter uses a joint palette, which cannot transport normals
+        // from the deformed triangles. The hammer-curl exporter opts in on its CPU rig.
+        if cfg!(target_os = "trueos")
+            && glb == crate::HUMANOID_GLB
+            && let Some(section) = materials
+                .iter()
+                .position(|&name| name == crate::mesh::BODY_MATERIAL)
+        {
+            let mut rig = rig;
+            rig.elbows = Some(ElbowSupport::prepare(&rig, asset, section)?);
+            return Ok(rig);
+        }
+        Ok(rig)
     }
 
     fn load_rig(asset: &gltf::Gltf, materials: &[&str]) -> Result<Self> {
@@ -524,6 +545,7 @@ impl Animation {
             channels: Vec::new(),
             sections,
             greeting_knees: None,
+            elbows: None,
             positions: vec![[0.0; 3]; vertex_count],
             normals: vec![[0.0; 3]; vertex_count],
         })
@@ -674,6 +696,14 @@ impl Animation {
         body_section: usize,
     ) -> Result<()> {
         self.greeting_knees = Some(GreetingKnees::prepare(self, avatar_glb, body_section)?);
+        Ok(())
+    }
+
+    #[cfg(not(target_os = "trueos"))]
+    #[allow(dead_code)]
+    pub(super) fn enable_elbow_support(&mut self, glb: &[u8], body_section: usize) -> Result<()> {
+        let avatar = gltf::Gltf::from_slice(glb).context("parse elbow support humanoid GLB")?;
+        self.elbows = Some(ElbowSupport::prepare(self, &avatar, body_section)?);
         Ok(())
     }
 
@@ -972,6 +1002,9 @@ impl Animation {
         if let Some(knees) = &self.greeting_knees {
             knees.apply(&self.sections, &mut self.positions, &mut self.normals);
         }
+        if let Some(elbows) = &mut self.elbows {
+            elbows.apply(&self.sections, &self.positions, &mut self.normals);
+        }
         PoseSample {
             positions: &self.positions,
             normals: &self.normals,
@@ -1030,7 +1063,7 @@ fn joint_named(asset: &gltf::Gltf, name: &str) -> Result<usize> {
         .nodes()
         .find(|node| node.name() == Some(name))
         .map(|node| node.index())
-        .with_context(|| format!("missing Nod joint {name}"))
+        .with_context(|| format!("missing humanoid joint {name}"))
 }
 
 fn nod_amount(time: f32) -> f32 {
@@ -1439,6 +1472,7 @@ mod tests {
                 ],
             }],
             greeting_knees: None,
+            elbows: None,
             positions: vec![[0.0; 3]],
             normals: vec![[0.0; 3]],
         }

@@ -15,7 +15,7 @@ from mathutils.geometry import interpolate_bezier
 
 
 OUTPUT = Path(__file__).resolve().parents[1] / "assets" / "eye-highlight-curves.bin"
-CURVES = ("EyeLCurve", "EyeRCurve")
+CURVES = ("EyeLCurve", "EyeRCurve", "EyeLTriSmallBrow", "EyeRTriSmallBrow")
 SAMPLES_PER_CURVE = 13
 
 

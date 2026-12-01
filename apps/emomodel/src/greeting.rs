@@ -117,10 +117,12 @@ const CROSS_COLUMN: usize = HAIRBAND_COLUMN + hairband::WIDTH + 1;
 const BACK_HAIR_SKIN_COLUMN: usize = back_hair::PALETTE_WIDTH + 1;
 const STAR_METAL_COLUMN: usize = floor_material::SWATCH_COUNT * 4;
 const STAR_METAL_ROW: usize = 1;
+const SMALL_BROW_COLUMN: usize = STAR_METAL_COLUMN + metal_wire::RAMP_WIDTH;
 const _: () = assert!(RETAINED_EYE_PAIRS_PER_ROW * 2 * eye_sprite::SIZE <= 512);
 const _: () = assert!(CROSS_COLUMN + metal_wire::RAMP_WIDTH <= 512);
 const _: () = assert!(hair_crosses::PALETTE_ROWS <= hairband::HEIGHT);
 const _: () = assert!(BACK_HAIR_SKIN_COLUMN + back_hair::SATIN_WIDTH <= eye_sprite::SIZE);
+const _: () = assert!(SMALL_BROW_COLUMN < 512);
 const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::HEIGHT);
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
@@ -745,6 +747,13 @@ impl AvatarRenderer {
         for (column, [r, g, b, _]) in metal_wire::ramp(hair_stars::SILVER).into_iter().enumerate() {
             palette.set(STAR_METAL_COLUMN + column, STAR_METAL_ROW, [r, g, b]);
         }
+        let outline = OutlineLevels::default().level(OutlineScene::Normal);
+        palette.set(
+            SMALL_BROW_COLUMN,
+            STAR_METAL_ROW,
+            procedural_hair::contour::skin_color(outline),
+        );
+        let small_brow_uv = palette.texel_uv(SMALL_BROW_COLUMN, STAR_METAL_ROW);
         for (row, ramp) in hair_crosses.palette().iter().enumerate() {
             for (column, &[r, g, b, _]) in ramp.iter().enumerate() {
                 palette.set(CROSS_COLUMN + column, accessory_row + row, [r, g, b]);
@@ -1054,8 +1063,9 @@ impl AvatarRenderer {
                     );
                 }
                 let curve_normal = head.transform_vector3(Vec3::NEG_Z).normalize();
-                for position in eye_curves.vertices(head) {
-                    append_vertex(position.to_array(), curve_normal.to_array(), hair_uv);
+                for (position, small_brow) in eye_curves.vertices(head) {
+                    let uv = if small_brow { small_brow_uv } else { hair_uv };
+                    append_vertex(position.to_array(), curve_normal.to_array(), uv);
                 }
                 // Reverse playback shares the body pose. The hair was simulated in
                 // playback order, so the same head pose can have different strands.

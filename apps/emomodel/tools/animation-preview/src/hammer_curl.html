@@ -1,0 +1,308 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hammer curl · EmoModel</title>
+<style>
+  :root {
+    color-scheme: dark;
+    font: 16px/1.45 system-ui, sans-serif;
+    color: #f3f0e9;
+    background: #1a1b1e;
+    --panel: #242529;
+    --edge: #47484c;
+    --muted: #c4bfb4;
+    --accent: #ffce58;
+  }
+  * { box-sizing: border-box; }
+  body { max-width: 1180px; margin: 0 auto; padding: 28px 22px; }
+  h1 { margin: 0; font-size: clamp(1.7rem, 3.8vw, 2.45rem); font-weight: 650; }
+  p { color: var(--muted); margin: 4px 0 20px; }
+  .controls {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) minmax(0, .48fr) auto;
+    gap: 18px;
+    align-items: end;
+    padding: 12px 14px;
+    border: 1px solid var(--edge);
+    border-radius: 9px;
+    background: var(--panel);
+  }
+  .slider { display: grid; gap: 4px; min-width: 0; }
+  .label { display: flex; justify-content: space-between; gap: 8px; }
+  output { color: var(--muted); font-variant-numeric: tabular-nums; }
+  button {
+    min-width: 76px;
+    padding: 8px 11px;
+    border: 1px solid var(--accent);
+    border-radius: 5px;
+    color: #2a200a;
+    background: var(--accent);
+    font: inherit;
+    font-weight: 650;
+    cursor: pointer;
+  }
+  :focus-visible { outline: 2px solid #fff4d0; outline-offset: 3px; }
+  select {
+    min-height: 36px;
+    padding: 5px 8px;
+    border: 1px solid var(--edge);
+    border-radius: 5px;
+    background: #303136;
+    color: inherit;
+    font: inherit;
+  }
+  input[type="range"] { margin: 0; width: 100%; accent-color: var(--accent); }
+  .comparison { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; margin: 12px 0 0; }
+  figure { margin: 0; border: 1px solid var(--edge); border-radius: 9px; overflow: hidden; background: var(--panel); }
+  figcaption { padding: 9px 13px; font-weight: 600; }
+  canvas { display: block; width: 100%; aspect-ratio: 1.22; background: #2d2e33; }
+  #status { display: block; margin-top: 8px; }
+  #status:empty { display: none; }
+  @media (max-width: 610px) {
+    body { padding: 18px 12px; }
+    .controls { grid-template-columns: auto minmax(0, 1fr); gap: 10px 12px; }
+    .comparison { grid-template-columns: 1fr; }
+  }
+</style>
+</head>
+<body>
+<h1>Hammer curl</h1>
+<p>Compare elbow shading on the same AvatarSample_B pose.</p>
+<main>
+  <div class="controls">
+    <button id="play" type="button" disabled>Play</button>
+    <label class="slider">
+      <span class="label">Flex / twist <output id="pose" for="scrub">0° / 0°</output></span>
+      <input id="scrub" type="range" min="0" max="0" value="0" disabled>
+    </label>
+    <label class="slider">
+      <span class="label">View angle <output id="yaw-readout" for="yaw">28°</output></span>
+      <input id="yaw" type="range" min="-68" max="68" value="28" disabled>
+    </label>
+    <label class="slider">
+      Focus
+      <select id="focus" disabled>
+        <option value="">Upper body</option>
+        <option value="0">Avatar left elbow</option>
+        <option value="1">Avatar right elbow</option>
+      </select>
+    </label>
+  </div>
+  <div class="comparison">
+    <figure>
+      <figcaption>Original skinning</figcaption>
+      <canvas id="stock" aria-label="Hammer curl with original skinning"></canvas>
+    </figure>
+    <figure>
+      <figcaption>Elbow normal correction</figcaption>
+      <canvas id="corrected" aria-label="Hammer curl with corrected elbow normals"></canvas>
+    </figure>
+  </div>
+  <output id="status" role="status">Loading curl poses…</output>
+</main>
+<script id="data" type="application/json"><!-- EMOMODEL_HAMMER_CURL --></script>
+<script>
+  "use strict";
+
+  const scrub = document.querySelector("#scrub");
+  const play = document.querySelector("#play");
+  const yaw = document.querySelector("#yaw");
+  const focus = document.querySelector("#focus");
+  const pose = document.querySelector("#pose");
+  const yawReadout = document.querySelector("#yaw-readout");
+  const status = document.querySelector("#status");
+
+  const vertexSource = `#version 300 es
+    layout(location = 0) in vec3 aPosition;
+    layout(location = 1) in vec3 aNormal;
+    layout(location = 2) in vec3 aBind;
+    uniform vec2 uTurn;
+    uniform vec2 uScale;
+    uniform vec3 uCenter;
+    uniform float uPositionScale;
+    out vec3 vBind;
+    out vec3 vNormal;
+
+    vec3 rotateView(vec3 value) {
+      return vec3(-uTurn.x * value.x + uTurn.y * value.z, value.y, uTurn.x * value.z + uTurn.y * value.x);
+    }
+
+    void main() {
+      vec3 position = rotateView(aPosition / uPositionScale - uCenter);
+      gl_Position = vec4(position.xy * uScale, position.z * 1.5, 1.0);
+      vBind = aBind;
+      vNormal = rotateView(aNormal);
+    }`;
+  const fragmentSource = `#version 300 es
+    precision highp float;
+    in vec3 vBind;
+    in vec3 vNormal;
+    out vec4 outputColor;
+
+    void main() {
+      float outward = abs(vBind.x);
+      float collar = mix(1.250, 1.308, smoothstep(0.025, 0.091, outward));
+      float top = smoothstep(0.947, 0.952, vBind.y)
+                * (1.0 - smoothstep(0.538, 0.543, outward))
+                * (1.0 - smoothstep(collar, collar + 0.005, vBind.y));
+      float cuff = smoothstep(0.515, 0.518, outward);
+      float hem = 1.0 - smoothstep(0.960, 0.964, vBind.y);
+      vec3 fabric = vec3(1.00, 0.77, 0.21) * (1.0 - 0.12 * max(cuff, hem));
+      vec3 body = mix(vec3(0.24, 0.24, 0.27), vec3(0.87, 0.61, 0.54), smoothstep(0.874, 0.880, vBind.y));
+      vec3 base = mix(body, fabric, top);
+      vec3 normal = normalize(vNormal);
+      vec3 key = normalize(vec3(-0.49, 0.51, -0.70));
+      float diffuse = max(dot(normal, key), 0.0);
+      float fill = max(dot(normal, normalize(vec3(0.69, -0.2, -0.69))), 0.0);
+      float specular = pow(max(dot(normal, normalize(key + vec3(0.0, 0.0, -1.0))), 0.0), 22.0);
+      outputColor = vec4(base * (0.28 + 0.62 * diffuse + 0.17 * fill) + 0.13 * specular, 1.0);
+    }`;
+
+  async function unpack(base64, ArrayType) {
+    const bytes = Uint8Array.from(atob(base64), character => character.charCodeAt(0));
+    const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("deflate"));
+    return new ArrayType(await new Response(stream).arrayBuffer());
+  }
+
+  function renderer(canvas, indices, bind, positionScale) {
+    const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, preserveDrawingBuffer: true });
+    if (!gl) throw new Error("This study requires WebGL 2.");
+    const program = gl.createProgram();
+    for (const [type, source] of [[gl.VERTEX_SHADER, vertexSource], [gl.FRAGMENT_SHADER, fragmentSource]]) {
+      const shader = gl.createShader(type);
+      gl.shaderSource(shader, source);
+      gl.compileShader(shader);
+      if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(shader));
+      gl.attachShader(program, shader);
+      gl.deleteShader(shader);
+    }
+    gl.linkProgram(program);
+    if (!gl.getProgramParameter(program, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(program));
+    gl.useProgram(program);
+    const turn = gl.getUniformLocation(program, "uTurn");
+    const scale = gl.getUniformLocation(program, "uScale");
+    const center = gl.getUniformLocation(program, "uCenter");
+    gl.uniform1f(gl.getUniformLocation(program, "uPositionScale"), positionScale);
+
+    const mesh = gl.createVertexArray();
+    gl.bindVertexArray(mesh);
+    const bindBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, bindBuffer);
+    gl.bufferData(gl.ARRAY_BUFFER, bind, gl.STATIC_DRAW);
+    gl.enableVertexAttribArray(2);
+    gl.vertexAttribPointer(2, 3, gl.FLOAT, false, 0, 0);
+    const indexBuffer = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, indexBuffer);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, indices, gl.STATIC_DRAW);
+    const poses = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, poses);
+    gl.bufferData(gl.ARRAY_BUFFER, bind.length * 4, gl.DYNAMIC_DRAW);
+    gl.enableVertexAttribArray(0);
+    gl.enableVertexAttribArray(1);
+    gl.vertexAttribPointer(0, 3, gl.SHORT, false, 12, 0);
+    gl.vertexAttribPointer(1, 3, gl.SHORT, true, 12, 6);
+    gl.enable(gl.DEPTH_TEST);
+    gl.clearColor(.177, .181, .200, 1);
+
+    return (vertices, angle, target, halfHeight) => {
+      const ratio = window.devicePixelRatio || 1;
+      const width = Math.max(1, Math.round(canvas.clientWidth * ratio));
+      const height = Math.max(1, Math.round(canvas.clientHeight * ratio));
+      if (canvas.width !== width || canvas.height !== height) {
+        canvas.width = width;
+        canvas.height = height;
+      }
+      const fit = Math.min(width, height) / halfHeight;
+      gl.viewport(0, 0, width, height);
+      gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+      gl.uniform2f(turn, Math.cos(angle), Math.sin(angle));
+      gl.uniform2f(scale, fit / width, fit / height);
+      gl.uniform3fv(center, target);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, vertices);
+      gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+    };
+  }
+
+  async function start() {
+    const data = JSON.parse(document.querySelector("#data").textContent);
+    const [indices, bind, stock, corrected] = await Promise.all([
+      unpack(data.indices, Uint16Array), unpack(data.bind, Float32Array),
+      unpack(data.stock, Int16Array), unpack(data.corrected, Int16Array),
+    ]);
+    const results = [stock, corrected];
+    const stride = 6 * data.vertices;
+    if (bind.length !== 3 * data.vertices || results.some(result => result.length !== stride * data.frames)) {
+      throw new Error("The generated pose data are incomplete.");
+    }
+    const views = ["#stock", "#corrected"].map(id =>
+      renderer(document.querySelector(id), indices, bind, data.positionScale));
+    let frame = 0;
+    let playing = !matchMedia("(prefers-reduced-motion: reduce)").matches;
+    let startTime;
+    let next = 0;
+
+    function draw() {
+      const offset = frame * stride;
+      const angle = yaw.valueAsNumber;
+      const radians = angle * Math.PI / 180;
+      const elbow = data.elbowCenters[focus.value];
+      const center = elbow ?? [0, 1.012, -.035];
+      for (let view = 0; view < views.length; view += 1) {
+        views[view](results[view].subarray(offset, offset + stride), radians, center, elbow ? .112 : .28);
+      }
+      scrub.value = frame;
+      const flex = data.angles[frame];
+      pose.value = `${Math.round(flex)}° / ${Math.round(flex * data.twistRatio)}°`;
+      yawReadout.value = `${angle}°`;
+      status.dataset.frame = frame;
+    }
+
+    function tick(now) {
+      next = 0;
+      if (!playing) return;
+      startTime ??= now - frame / data.fps * 1000;
+      const current = Math.floor((now - startTime) * data.fps / 1000) % data.frames;
+      if (frame !== current) {
+        frame = current;
+        draw();
+      }
+      next = requestAnimationFrame(tick);
+    }
+
+    function playback(on) {
+      cancelAnimationFrame(next);
+      playing = on;
+      next = 0;
+      startTime = undefined;
+      play.textContent = on ? "Pause" : "Play";
+      if (on) next = requestAnimationFrame(tick);
+    }
+
+    scrub.max = data.frames - 1;
+    scrub.addEventListener("input", () => {
+      playback(false);
+      frame = scrub.valueAsNumber;
+      draw();
+    });
+    yaw.addEventListener("input", draw);
+    focus.addEventListener("change", draw);
+    play.addEventListener("click", () => playback(!playing));
+    const resize = new ResizeObserver(draw);
+    for (const canvas of document.querySelectorAll("canvas")) resize.observe(canvas);
+    for (const control of [play, scrub, yaw, focus]) control.disabled = false;
+    draw();
+    playback(playing);
+    status.value = "";
+    status.dataset.ready = "true";
+  }
+
+  start().catch(error => {
+    status.value = error.message;
+    status.dataset.error = error.message;
+    console.error(error);
+  });
+</script>
+</body>
+</html>

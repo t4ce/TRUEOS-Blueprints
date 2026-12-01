@@ -289,7 +289,8 @@ center, edit the three seeds, and scrub or play the expansion. Download the
 shapes, replace `assets/eye-pupil-shapes.js` with that file, then rebuild Emomodel
 to use the updated shapes.
 The eyebrow strokes follow the authored `EyeLCurve` and `EyeRCurve` paths
-and share the short-hair color.
+and share the short-hair color. `EyeLTriSmallBrow` and `EyeRTriSmallBrow`
+add half-width strokes that follow the selected Outline color.
 Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
 Select the live avatar window and move the pointer to direct its gaze.
@@ -378,7 +379,7 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,662 triangles in three meshes and seven material sections.
+The GLB contains 22,424 triangles in three meshes and seven material sections.
 The `csurface` shell contributes 230 opaque triangles, including small rim
 faces that follow the original outline at the curl joins. The 15 front curls
 contribute 693 triangles with authored UVs for their alpha cutouts. The
