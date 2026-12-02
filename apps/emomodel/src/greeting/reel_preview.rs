@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
-use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve, SunAngle, contour};
+use procedural_hair::{BackHair, BackHairLines, FOLLOWER_DRIFT_HZ, HairCurve, SunAngle};
 use trueos::{
     clock,
     vgpu::{Device, RetainedCamera, Ui4Surface},
@@ -29,6 +29,7 @@ use super::{
     hair_stars::{self, HairStars},
     hairband::{self, Hairband},
     hand_contact::HandProbe,
+    hybrid_skin::HybridSkin,
     lico_graph::{DanceClueSnapshot, Observer},
     light_sword,
     light_sword_pose::LightSwordPose,
@@ -99,7 +100,7 @@ const BODY_MARKS_COLUMN: usize = CROSS_COLUMN + metal_wire::RAMP_WIDTH + 1;
 const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
-const SATIN_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::LIVE_PALETTE_WIDTH + 1;
+const SHORT_HAIR_COLOR_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::LIVE_PALETTE_WIDTH + 1;
 const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
 // Keep the cast tiles together in the free rows below the hair palettes.
 const EYE_CAST_ROW: usize = 303;
@@ -148,7 +149,6 @@ const SWORD_FRAMING: Framing = Framing {
 
 const _: () = assert!(LIGHT_ROW + eye_rim_tint::HEIGHT <= EYE_ROW);
 const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
-const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
@@ -165,7 +165,7 @@ const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WI
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
 const _: () = assert!(HAIRBAND_ROW + hair_crosses::PALETTE_ROWS <= CONTACT_ROW);
 const _: () = assert!(HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT <= CONTACT_ROW);
-const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(SHORT_HAIR_COLOR_COLUMN + back_hair::SHORT_COLOR_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_CAST_ROW >= HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT);
 const _: () = assert!(EYE_CAST_ROW > SHORT_HAIR_COLOR_ROW);
 const _: () = assert!(EYE_CAST_ROW >= HAIRBAND_ROW + hair_crosses::PALETTE_ROWS);
@@ -549,13 +549,13 @@ pub(super) struct Preview<'a> {
     aura: Aura,
     lifted_positions: Vec<[f32; 3]>,
     draw: ReelDraw,
+    live_skin: Option<HybridSkin>,
     face_texture: Option<FaceTexture>,
     lighting_shadow: Option<Shadow>,
     lighting_experiments: LightingExperiments,
     source_vertices: Vec<usize>,
-    satin_start: usize,
+    back_hair_skin_start: usize,
     nail_outlines: Vec<[usize; NAIL_OUTLINE_VERTICES]>,
-    satin_ramp: [[u8; 4]; back_hair::SATIN_WIDTH],
     skin_uvs: Vec<[f32; 2]>,
     body_tint: BodyTint,
     eye_rim_tint: EyeRimTint,
@@ -602,13 +602,6 @@ pub(super) struct Preview<'a> {
 }
 
 impl<'a> Preview<'a> {
-    pub(super) fn into_reel(self) -> Option<Reel> {
-        match self.motion {
-            Motion::Reel(reel) => Some(reel),
-            _ => None,
-        }
-    }
-
     pub(super) async fn new(
         device: Device,
         mesh: &'a Mesh,
@@ -702,7 +695,7 @@ impl<'a> Preview<'a> {
             HairCrosses::new(blend_rig.bind_positions(2), mesh.material_vertices[2].start)?;
         let short_hair = ShortHair::new(glb, mesh.material_vertices[2].clone())?;
         let dress = Dress::load().await?;
-        let (mut source_vertices, mut compact_indices, [satin_start, nail_start]) =
+        let (mut source_vertices, mut compact_indices, [back_hair_skin_start, nail_start]) =
             mesh.compact_vertices(true);
         let nail_outlines = mesh.white_nail_outlines()?;
         let nail_triangles = mesh.white_nail_triangles();
@@ -880,6 +873,33 @@ impl<'a> Preview<'a> {
             4 * MAX_ATLAS_WIDTH * HAIR_TEXTURE_ROW,
             &hair_texture,
         )?;
+        let live_skin = if draw.supports_live_skin() {
+            let [face, body, hair, oral] = mesh.material_vertices.as_slice() else {
+                anyhow::bail!("unexpected live skin material layout");
+            };
+            match HybridSkin::new(
+                glb,
+                &blend_rig,
+                body.clone(),
+                &source_vertices,
+                body_tint.vertices().map(|(index, _)| index),
+                |index| {
+                    body.contains(&index)
+                        || (hair.contains(&index) && !short_hair.affects_position(index))
+                        || ((face.contains(&index) || oral.contains(&index))
+                            && !eyes.affects_position(index)
+                            && !expressions.affects_position(index))
+                },
+            ) {
+                Ok(skin) => Some(skin),
+                Err(error) => {
+                    report(format_args!("avatar GPU bind unavailable: {error:#}"));
+                    None
+                }
+            }
+        } else {
+            None
+        };
         if studying_skin {
             report(format_args!(
                 "skin study ready sample=vertex lookup=64x32 roughness=100%"
@@ -931,13 +951,13 @@ impl<'a> Preview<'a> {
             aura: Aura::default(),
             lifted_positions: Vec::new(),
             draw,
+            live_skin,
             face_texture,
             lighting_shadow: None,
             lighting_experiments: LightingExperiments::default(),
             source_vertices,
-            satin_start,
+            back_hair_skin_start,
             nail_outlines,
-            satin_ramp: back_hair::satin_ramp(),
             skin_uvs: vec![[0.0; 2]; mesh.vertex_count()],
             body_tint,
             eye_rim_tint,
@@ -982,6 +1002,17 @@ impl<'a> Preview<'a> {
             geometry_vertices,
             texture: Vec::new(),
         })
+    }
+
+    pub(super) fn enable_live_skin(&mut self, window: u32) {
+        if let Some(skin) = &self.live_skin
+            && let Err(code) = self
+                .draw
+                .create_live_skin(window, &skin.bind, skin.joint_count)
+        {
+            report(format_args!("avatar GPU skin registration failed: {code}"));
+            self.live_skin = None;
+        }
     }
 
     pub(super) fn set_dress(&mut self, visible: bool) {
@@ -1452,6 +1483,9 @@ impl<'a> Preview<'a> {
             extent,
             samples,
             self.lighting_experiments.face_texture,
+            self.live_skin
+                .as_ref()
+                .map(|skin| (skin.palette(), &camera.view_projection)),
         )?;
         let work = super::RenderWork {
             stage_ns,
@@ -1496,6 +1530,7 @@ impl<'a> Preview<'a> {
         };
         let frame_count = motion.frame_count();
         let opening = matches!(motion, Motion::Reel(reel) if reel.is_opening());
+        let reel_knees = matches!(motion, Motion::Reel(reel) if reel.corrects_knees(frame));
         let dance_clue = self
             .dance_clue
             .as_ref()
@@ -1593,6 +1628,7 @@ impl<'a> Preview<'a> {
                 Some(pose)
             }
         };
+        let corrected_knees = reel_knees && !dancing && sampled.is_some();
         let pose = if let Some(pose) = sampled {
             pose
         } else {
@@ -1638,6 +1674,13 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
+        if let Some(skin) = &mut self.live_skin
+            && let Err(error) =
+                skin.stage_palette(pose.joint_world, pose.world_offset, corrected_knees)
+        {
+            report(format_args!("avatar GPU pose unavailable: {error:#}"));
+            self.live_skin = None;
+        }
         let sword = sword_grip.map(|(elapsed, mut grip)| {
             grip.center += pose.world_offset;
             light_sword::sample(elapsed, floor_center, grip)
@@ -1719,7 +1762,7 @@ impl<'a> Preview<'a> {
         });
         let cloud = ride.as_ref().filter(|sample| sample.cloud_gain > 0.0);
         let back = super::camera_view_back(camera);
-        let sky = &SkyLight::new(back, levels);
+        let sky = &SkyLight::at_time(back, levels, now_ns);
         phases.pose_ns += clock::monotonic_nanos() - camera_started;
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
@@ -1802,7 +1845,7 @@ impl<'a> Preview<'a> {
             palette.set(
                 SKIN_CONTOUR_COLUMN,
                 HEART_METAL_ROW,
-                contour::skin_color(outline_level),
+                levels.skin_tone.contour_color(outline_level),
             );
             palette.texel_uv(SKIN_CONTOUR_COLUMN, HEART_METAL_ROW)
         });
@@ -1836,26 +1879,14 @@ impl<'a> Preview<'a> {
                 cloud.cloud_gain,
             );
         }
-        if self.satin_start < self.source_vertices.len() {
-            let powered_ramp;
-            let ramp = if hair_power > 0.0 {
-                powered_ramp = back_hair::satin_ramp_for(hair_colors[0]);
-                &powered_ramp
-            } else {
-                &self.satin_ramp
-            };
-            let texels = ramp.as_flattened();
-            let start = HAIR_PALETTE_ROW * stride + SATIN_COLUMN * 4;
-            self.texture[start..start + texels.len()].copy_from_slice(texels);
-        }
         if hair_power > 0.0 {
             let ramp = back_hair::saiyajin_short_ramp(hair_power);
             let texels = ramp.as_flattened();
-            let start = SHORT_HAIR_COLOR_ROW * stride + SATIN_COLUMN * 4;
+            let start = SHORT_HAIR_COLOR_ROW * stride + SHORT_HAIR_COLOR_COLUMN * 4;
             self.texture[start..start + texels.len()].copy_from_slice(texels);
         }
         self.sky_palette
-            .update(sky.key, fire.map(|light| light.colors));
+            .update_skin(levels.skin_tone, sky.key, fire.map(|light| light.colors));
         let skin_palette = &self.sky_palette;
         let [left_eye, right_eye] =
             self.iris
@@ -2045,8 +2076,8 @@ impl<'a> Preview<'a> {
             light::AMBIENT
         };
         let ambient_color = base * ambient;
-        let skin_light = |index: usize, position: Vec3, normal: Vec3| {
-            let sheen = self.lighting_experiments.face_light && face_range.contains(&index);
+        let skin_light = |index: usize, position: Vec3, normal: Vec3, face_skin: bool| {
+            let sheen = self.lighting_experiments.face_light && face_skin;
             let direct_key = if key_mix > 0.0 {
                 let energy = if let Some((materials, lighting)) = &skin {
                     skin_study::light_rgb(lighting.energy(normal, materials[index]))
@@ -2113,7 +2144,9 @@ impl<'a> Preview<'a> {
         };
         let powered_hair_uv = |normal: Vec3| {
             let light = normal.dot(diffuse_direction).clamp(0.0, 1.0);
-            let column = SATIN_COLUMN as f32 + 0.5 + (back_hair::SATIN_WIDTH - 1) as f32 * light;
+            let column = SHORT_HAIR_COLOR_COLUMN as f32
+                + 0.5
+                + (back_hair::SHORT_COLOR_WIDTH - 1) as f32 * light;
             [
                 column / width as f32,
                 (SHORT_HAIR_COLOR_ROW as f32 + 0.5) / height as f32,
@@ -2129,7 +2162,7 @@ impl<'a> Preview<'a> {
                 swatches[0]
             }
         };
-        let shade_uv = |index: usize, position: Vec3| {
+        let shade_uv = |index: usize, position: Vec3, face_skin: bool| {
             if let Some(slot) = self.material_slots[index] {
                 if slot == 0 {
                     return shade_hair(index);
@@ -2157,13 +2190,9 @@ impl<'a> Preview<'a> {
                 swatches[slot]
             } else {
                 let normal = Vec3::from_array(pose.normals[index]);
-                let surface = skin_light(index, position, normal);
+                let surface = skin_light(index, position, normal, face_skin);
                 let color = if shadow.is_some() || window.is_some() {
-                    let shadow_strength = if face_range.contains(&index) {
-                        0.40
-                    } else {
-                        0.30
-                    };
+                    let shadow_strength = if face_skin { 0.40 } else { 0.30 };
                     project_light(surface, shadow_strength)
                 } else {
                     surface.color
@@ -2176,23 +2205,16 @@ impl<'a> Preview<'a> {
             }
         };
         let dimensions = Vec2::new(width as f32, height as f32);
-        for &index in &self.source_vertices[..self.satin_start] {
+        for &index in &self.source_vertices[..self.back_hair_skin_start] {
             let position = Vec3::from_array(position_at(index));
-            let uv = shade_uv(index, position);
+            let uv = shade_uv(index, position, face_range.contains(&index));
             self.skin_uvs[index] = uv;
             let face_uv = authored_face_uv(index).filter(|_| self.material_slots[index].is_none());
             append(position, face_uv.unwrap_or(uv));
         }
-        for &index in &self.source_vertices[self.satin_start..] {
-            let normal = Vec3::from_array(pose.normals[index]);
-            let column = SATIN_COLUMN as f32 + back_hair::satin_column(&lighting, normal);
-            append(
-                Vec3::from_array(pose.positions[index]),
-                [
-                    column / width as f32,
-                    (HAIR_PALETTE_ROW as f32 + 0.5) / height as f32,
-                ],
-            );
+        for &index in &self.source_vertices[self.back_hair_skin_start..] {
+            let position = Vec3::from_array(position_at(index));
+            append(position, shade_uv(index, position, false));
         }
         self.body_tint.write_tiles(
             &mut self.texture,
@@ -2200,6 +2222,7 @@ impl<'a> Preview<'a> {
             |index| self.skin_uvs[index],
         );
         if !textured_face {
+            self.eye_rim_tint.set_skin_tone(levels.skin_tone);
             self.eye_rim_tint.write(
                 &mut self.texture,
                 [width as usize, height as usize],

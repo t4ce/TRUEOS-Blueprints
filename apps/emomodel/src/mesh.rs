@@ -77,7 +77,7 @@ fn in_triangle_mask(index: usize, start: Option<usize>, count: usize, mask: &[u8
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CompactMaterial {
     Base,
-    Satin,
+    BackHairSkin,
     WhiteNail,
 }
 
@@ -201,7 +201,7 @@ impl Mesh {
     #[cfg(any(target_os = "trueos", test))]
     pub(super) fn compact_vertices(
         &self,
-        include_satin: bool,
+        split_back_hair_skin: bool,
     ) -> (Vec<usize>, Vec<u32>, [usize; 2]) {
         let mut mapping = vec![u32::MAX; self.vertex_count()];
         let mut sources = Vec::new();
@@ -210,7 +210,7 @@ impl Mesh {
         let nail_triangles = self.white_nail_triangles();
         let groups = [
             CompactMaterial::Base,
-            CompactMaterial::Satin,
+            CompactMaterial::BackHairSkin,
             CompactMaterial::WhiteNail,
         ];
         for (group, material) in groups.into_iter().enumerate() {
@@ -220,7 +220,7 @@ impl Mesh {
                 // Give those vertices one UV for each material.
                 mapping.fill(u32::MAX);
             }
-            if material == CompactMaterial::Satin && !include_satin {
+            if material == CompactMaterial::BackHairSkin && !split_back_hair_skin {
                 continue;
             }
             for (triangle, (source, destination)) in self
@@ -233,8 +233,8 @@ impl Mesh {
             {
                 let triangle_material = if nail_triangles.contains(&triangle) {
                     CompactMaterial::WhiteNail
-                } else if include_satin && self.is_back_hair_skin_triangle(triangle) {
-                    CompactMaterial::Satin
+                } else if split_back_hair_skin && self.is_back_hair_skin_triangle(triangle) {
+                    CompactMaterial::BackHairSkin
                 } else {
                     CompactMaterial::Base
                 };
@@ -577,20 +577,20 @@ mod tests {
     }
 
     #[test]
-    fn compact_skin_materials_use_only_their_authored_faces_and_split_shared_edges() {
+    fn compact_skin_groups_split_back_hair_skin_and_keep_nails_separate() {
         let mut mesh =
             prepare_materials(crate::HUMANOID_GLB, 640, 560, &PREVIEW_MATERIALS, true, &[])
                 .unwrap();
-        let (ordinary_sources, ordinary_indices, [ordinary_satin, ordinary_nail]) =
+        let (ordinary_sources, ordinary_indices, [ordinary_back_skin, ordinary_nail]) =
             mesh.compact_vertices(false);
-        let (sources, indices, [satin_start, nail_start]) = mesh.compact_vertices(true);
+        let (sources, indices, [back_skin_start, nail_start]) = mesh.compact_vertices(true);
         assert_eq!(sources.len() - ordinary_sources.len(), 64);
-        assert_eq!(nail_start - satin_start, 618);
+        assert_eq!(nail_start - back_skin_start, 618);
         assert_eq!(
             sources.len() - nail_start,
             WHITE_NAIL_COUNT * NAIL_OUTLINE_VERTICES
         );
-        assert_eq!(ordinary_satin, ordinary_nail);
+        assert_eq!(ordinary_back_skin, ordinary_nail);
         let nails = mesh.white_nail_triangles();
         assert_eq!(nails.len(), WHITE_NAIL_TRIANGLES);
         assert_eq!(nails.end, AUTHORED_FACE_TRIANGLES + AUTHORED_BODY_TRIANGLES);
@@ -628,7 +628,7 @@ mod tests {
             );
         }
 
-        let mut satin_triangles = [0, 0];
+        let mut back_skin_triangles = [0, 0];
         for (triangle, (original, compact)) in mesh
             .indices
             .as_chunks::<3>()
@@ -637,21 +637,21 @@ mod tests {
             .zip(indices.as_chunks::<3>().0)
             .enumerate()
         {
-            let satin = mesh.is_back_hair_skin_triangle(triangle);
-            if satin {
+            let back_skin = mesh.is_back_hair_skin_triangle(triangle);
+            if back_skin {
                 assert!(triangle < nails.start);
-                satin_triangles[usize::from(triangle >= AUTHORED_FACE_TRIANGLES)] += 1;
+                back_skin_triangles[usize::from(triangle >= AUTHORED_FACE_TRIANGLES)] += 1;
             }
             assert_eq!(
                 compact.map(|index| sources[index as usize] as u32),
                 *original
             );
             assert!(compact.iter().all(|&index| {
-                (satin_start..nail_start).contains(&(index as usize)) == satin
+                (back_skin_start..nail_start).contains(&(index as usize)) == back_skin
                     && (index as usize >= nail_start) == nails.contains(&triangle)
             }));
         }
-        assert_eq!(satin_triangles, [168, 908]);
+        assert_eq!(back_skin_triangles, [168, 908]);
 
         // A shared boundary index between the two fans must fail validation.
         let first_fan_end = (nails.start + WHITE_NAIL_FAN_TRIANGLES) * 3;

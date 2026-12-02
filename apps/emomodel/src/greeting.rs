@@ -71,6 +71,7 @@ mod hair_stars;
 mod hairband;
 mod hand_contact;
 mod heart_arm;
+mod hybrid_skin;
 mod idle;
 mod lico_graph;
 mod light_sword;
@@ -88,9 +89,6 @@ mod reel;
 mod reel_draw;
 mod reel_hair;
 mod reel_preview;
-mod resident_skin;
-mod resident_skin_preview;
-pub(super) use resident_skin_preview::show as show_gpu_skinning;
 mod saiyajin_aura;
 mod saiyajin_cloud;
 mod saiyajin_pose;
@@ -130,14 +128,12 @@ const RETAINED_PUPIL_STEPS: usize = 24;
 const RETAINED_EYE_PAIRS_PER_ROW: usize = 2;
 const HAIRBAND_COLUMN: usize = eye_sprite::SIZE + 1;
 const CROSS_COLUMN: usize = HAIRBAND_COLUMN + hairband::WIDTH + 1;
-const BACK_HAIR_SKIN_COLUMN: usize = back_hair::PALETTE_WIDTH + 1;
 const STAR_METAL_COLUMN: usize = floor_material::SWATCH_COUNT * 4;
 const STAR_METAL_ROW: usize = 1;
 const SMALL_BROW_COLUMN: usize = STAR_METAL_COLUMN + metal_wire::RAMP_WIDTH;
 const _: () = assert!(RETAINED_EYE_PAIRS_PER_ROW * 2 * eye_sprite::SIZE <= 512);
 const _: () = assert!(CROSS_COLUMN + metal_wire::RAMP_WIDTH <= 512);
 const _: () = assert!(hair_crosses::PALETTE_ROWS <= hairband::HEIGHT);
-const _: () = assert!(BACK_HAIR_SKIN_COLUMN + back_hair::SATIN_WIDTH <= eye_sprite::SIZE);
 const _: () = assert!(SMALL_BROW_COLUMN < 512);
 const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::HEIGHT);
 // Surface import and render completion can forward UI4's missing-window status.
@@ -232,7 +228,7 @@ pub(super) async fn show(
     let device = Device::open(Capabilities::DEFAULT.union(Capabilities::PRESENT))
         .map_err(gpu_error)
         .inspect_err(|error| report(format_args!("open avatar device: {error:#}")))?;
-    let shown: Result<Option<(Frame, reel::Reel)>> = async {
+    let shown = async {
         let drawing_butterfly = appearance == Appearance::Butterfly;
         let studying_skin = matches!(appearance, Appearance::SkinStudy | Appearance::Butterfly);
         let motion = if drawing_butterfly {
@@ -248,7 +244,6 @@ pub(super) async fn show(
         } else {
             None
         };
-        let resident_available = matches!(&motion, Some(reel_preview::Motion::Reel(_)));
         let (mut playback, framing) = if let Some(motion) = motion {
             let preview = reel_preview::Preview::new(
                 device,
@@ -301,7 +296,7 @@ pub(super) async fn show(
             } else {
                 let view = crate::autobs::view_back(BASE_YAW);
                 let light = SkyLight::new(view, levels);
-                Skin::Lighting(NormalPalette::new(device, view, levels, &light).await?)
+                Skin::Lighting(NormalPalette::new(device, view, &light, levels.skin_tone).await?)
             };
             let framing = renderer.framing;
             (Playback::Retained(renderer, skin), framing)
@@ -311,7 +306,6 @@ pub(super) async fn show(
             && let Err(error) = terminal
                 .enable_dress()
                 .and_then(|()| terminal.enable_lighting_experiments())
-                .and_then(|()| terminal.set_gpu_playback_available(resident_available))
         {
             report(format_args!("avatar reel controls unavailable: {error}"));
             controls = None;
@@ -323,8 +317,9 @@ pub(super) async fn show(
         };
         let mut observer = Autobs::new((width, height), framing, mesh.pixels_per_unit, preset);
         let mut frame = Frame::open_streaming(x, y, width, height).map_err(ui_error)?;
-        if matches!(playback, Playback::Reel(_)) {
+        if let Playback::Reel(preview) = &mut playback {
             frame.set_primary_activation(true).map_err(ui_error)?;
+            preview.enable_live_skin(frame.window_id());
         }
         let title = match appearance {
             Appearance::SkinStudy => "EmoModel · Skin",
@@ -333,7 +328,6 @@ pub(super) async fn show(
             Appearance::Lighting => "EmoModel",
         };
         frame.set_title(title).map_err(ui_error)?;
-        let mut gpu_playback_requested = false;
         play(
             &mut frame,
             device,
@@ -342,26 +336,16 @@ pub(super) async fn show(
             msaa_samples,
             title,
             &mut controls,
-            &mut gpu_playback_requested,
         )
-        .await?;
-        if gpu_playback_requested && let Playback::Reel(preview) = playback {
-            let reel = preview.into_reel().context("missing GPU playback reel")?;
-            return Ok(Some((frame, reel)));
-        }
-        Ok(None)
+        .await
     }
     .await;
     let released = device.close().map_err(gpu_error);
     if let Err(error) = &shown {
         report(format_args!("avatar preview failed: {error:#}"));
     }
-    let transition = shown?;
-    released?;
-    if let Some((mut frame, reel)) = transition {
-        return resident_skin_preview::show_on(&mut frame, glb, reel, &mut controls).await;
-    }
-    Ok(())
+    shown?;
+    released
 }
 
 async fn apply_normal_maps(
@@ -645,8 +629,7 @@ impl AvatarRenderer {
         let timeline = Timeline::new(greeting_duration, nod_duration);
         let pose_count = timeline.forward_frame_count();
         let frame_count = timeline.frame_count();
-        let (source_vertices, compact_indices, [satin_start, nail_start]) =
-            mesh.compact_vertices(!color);
+        let (source_vertices, compact_indices, [_, nail_start]) = mesh.compact_vertices(false);
         let back = crate::autobs::view_back(BASE_YAW);
         sequence.nod.apply(sequence.nod.duration());
         let settled = sequence.nod.skin();
@@ -787,12 +770,6 @@ impl AvatarRenderer {
                 palette.set(CROSS_COLUMN + column, accessory_row + row, [r, g, b]);
             }
         }
-        let satin_lighting = skin_study::Lighting::with_key(sky.key_direction(), back);
-        if satin_start < nail_start {
-            for (column, [r, g, b, _]) in back_hair::satin_ramp().into_iter().enumerate() {
-                palette.set(BACK_HAIR_SKIN_COLUMN + column, hair_row, [r, g, b]);
-            }
-        }
         let white_nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
         let mut accessories = hairband.rgba().to_vec();
         if !color {
@@ -903,8 +880,9 @@ impl AvatarRenderer {
             [vec![face.clone(), mouth.clone()], vec![body], flat]
         } else {
             let mut sections: [Vec<Range<usize>>; DRAW_GROUPS] = Default::default();
+            let nails = mesh.white_nail_triangles();
             for triangle in 0..mesh.skin_triangle_count {
-                let ranges = &mut sections[usize::from(mesh.uses_authored_skin_material(triangle))];
+                let ranges = &mut sections[usize::from(nails.contains(&triangle))];
                 if let Some(range) = ranges.last_mut().filter(|range| range.end == triangle) {
                     range.end += 1;
                 } else {
@@ -1004,12 +982,6 @@ impl AvatarRenderer {
                     let normal_vec = Vec3::from_array(normal);
                     let material_uv = if index >= nail_start {
                         white_nail_uv
-                    } else if index >= satin_start {
-                        let column = back_hair::satin_column(&satin_lighting, normal_vec);
-                        [
-                            (BACK_HAIR_SKIN_COLUMN as f32 + column) / palette_width,
-                            (hair_row as f32 + 0.5) / palette_height,
-                        ]
                     } else {
                         material_coordinates[source]
                             .unwrap_or_else(|| NormalPalette::coordinates(normal_vec))
@@ -1494,7 +1466,6 @@ async fn play(
     msaa_samples: u8,
     title: &str,
     controls: &mut Option<SkyControls>,
-    gpu_playback_requested: &mut bool,
 ) -> Result<()> {
     let mut pending_resize = None;
     let mut resizing = false;
@@ -1581,9 +1552,6 @@ async fn play(
                 if let Some(selected) = terminal.poll()? {
                     levels = selected;
                 }
-                if terminal.take_gpu_playback_request() {
-                    *gpu_playback_requested = true;
-                }
                 if let Some(selected) = terminal.take_outline_choice() {
                     outline_levels.select(outline_scene, selected);
                 }
@@ -1637,9 +1605,6 @@ async fn play(
                 report(format_args!("avatar controls terminal closed: {error}"));
                 *controls = None;
             }
-        }
-        if *gpu_playback_requested && pending_resize.is_none() && !resizing {
-            return Ok(());
         }
         if matches!(playback, Playback::Reel(_)) {
             // Let the shared graph observer and its asynchronous file requests run.
@@ -1954,8 +1919,8 @@ async fn play(
                 let (camera_pose, camera) = sample_camera(observer);
                 if let Skin::Lighting(light) = skin {
                     let view_back = camera_view_back(camera);
-                    let sky = SkyLight::new(view_back, levels);
-                    light.update(device, view_back, levels, &sky).await?;
+                    let sky = SkyLight::at_time(view_back, levels, admitted);
+                    light.update(device, view_back, &sky, levels.skin_tone).await?;
                 }
                 let Some(surface) = import()? else {
                     return Ok(());
@@ -2132,9 +2097,11 @@ async fn play(
                             Key::Kelvin(temperature) => format!("{temperature}K"),
                         };
                         report(format_args!(
-                            "avatar light levels sky={} sheen={} key={key} firefly={} effect={} present_serial={serial} phase={}",
+                            "avatar light levels sky={} sheen={} live={} skin={:?} key={key} firefly={} effect={} present_serial={serial} phase={}",
                             levels.sky,
                             levels.sheen,
+                            if levels.live_started_ns.is_some() { "on" } else { "off" },
+                            levels.skin_tone,
                             if levels.firefly { "on" } else { "off" },
                             firefly.name(),
                             phase.name(),

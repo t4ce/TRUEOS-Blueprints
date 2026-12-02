@@ -6,11 +6,11 @@ use trueos::{
 };
 
 use super::sky_light::{
-    Key, Levels, SUNRISE_RGB, SkyLight, encode_rgb, linear_rgb, oct_decode, oct_encode,
+    Key, SUNRISE_RGB, SkyLight, encode_rgb, linear_rgb, oct_decode, oct_encode,
 };
 use crate::{
     autobs::{BASE_YAW, camera_back},
-    light::{AMBIENT, SKIN_SRGB, diffuse_energy},
+    light::{AMBIENT, SKIN_SRGB, SkinTone, diffuse_energy},
     preview::gpu_error,
 };
 
@@ -28,46 +28,54 @@ const FIREFLY_NEUTRAL_ROW: usize = HEIGHT * 2 / 3;
 const ALIGNED_FIREFLY_MIN_TINT: f32 =
     -MAX_TINT * FIREFLY_NEUTRAL_ROW as f32 / (HEIGHT - 1 - FIREFLY_NEUTRAL_ROW) as f32;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PaletteSource {
+    Skin(SkinTone),
+    Material([u8; 3]),
+}
+
 pub(super) struct Palette {
     pub(super) base: Vec3,
+    source: PaletteSource,
     key: Key,
     firefly: Option<[[u8; 3]; 2]>,
     firefly_axis: Vec3,
-    min_firefly_tint: f32,
     min_tint: f32,
+    max_tint: f32,
     luma_scale: f32,
     pub(super) rgba: Vec<u8>,
 }
 
 impl Palette {
     pub(super) fn new(key: Key) -> Self {
-        Self::with_firefly(key, linear_rgb(SKIN_SRGB), MIN_FIREFLY_TINT, None)
+        Self::with_firefly(PaletteSource::Skin(SkinTone::Default), key, None)
     }
 
     pub(super) fn for_firefly(rgb: [u8; 3]) -> Self {
         // Put neutral at a texel center so the material stays neutral as
         // Firefly fades in, even when the warm and cool axes differ.
-        Self::with_firefly(
-            Key::Neutral,
-            linear_rgb(rgb),
-            ALIGNED_FIREFLY_MIN_TINT,
-            None,
-        )
+        Self::with_firefly(PaletteSource::Material(rgb), Key::Neutral, None)
     }
 
-    fn with_firefly(
-        key: Key,
-        base: Vec3,
-        min_firefly_tint: f32,
-        firefly: Option<[[u8; 3]; 2]>,
-    ) -> Self {
+    fn with_firefly(source: PaletteSource, key: Key, firefly: Option<[[u8; 3]; 2]>) -> Self {
+        let (base, min_firefly_tint, tint_scale) = match source {
+            PaletteSource::Skin(tone) => {
+                let base = linear_rgb(tone.rgb());
+                // Match the tint resolution to the skin's brightness. A fixed
+                // tint step would dominate the darker presets in shadow.
+                let tint_scale = base.dot(LUMA) / linear_rgb(SKIN_SRGB).dot(LUMA);
+                (base, MIN_FIREFLY_TINT, tint_scale)
+            }
+            PaletteSource::Material(rgb) => (linear_rgb(rgb), ALIGNED_FIREFLY_MIN_TINT, 1.0),
+        };
         let luma_scale = base.dot(LUMA).recip();
         let min_tint = match (key, firefly) {
             (_, Some(_)) => min_firefly_tint,
             (Key::Neutral, None) => MIN_TINT,
             (Key::Sunrise, None) => MIN_SUNRISE_TINT,
             (Key::Kelvin(_), None) => MIN_KELVIN_TINT,
-        };
+        } * tint_scale;
+        let max_tint = MAX_TINT * tint_scale;
         // On the warm side, fit the sunlit skin hue at the same luminance.
         // Both axes use the same blue coordinate and meet at neutral skin.
         let chroma = |light: Vec3| {
@@ -97,7 +105,7 @@ impl Palette {
         }
         let mut rgba = Vec::with_capacity(WIDTH * HEIGHT * 4);
         for row in 0..HEIGHT {
-            let tint = min_tint + (MAX_TINT - min_tint) * row as f32 / (HEIGHT - 1) as f32;
+            let tint = min_tint + (max_tint - min_tint) * row as f32 / (HEIGHT - 1) as f32;
             let axis = if (firefly.is_some() || key != Key::Neutral) && tint < 0.0 {
                 warm_axis
             } else {
@@ -111,19 +119,28 @@ impl Palette {
         }
         Self {
             base,
+            source,
             key,
             firefly,
             firefly_axis: warm_axis,
-            min_firefly_tint,
             min_tint,
+            max_tint,
             luma_scale,
             rgba,
         }
     }
 
     pub(super) fn update(&mut self, key: Key, firefly: Option<[[u8; 3]; 2]>) {
-        if self.key != key || self.firefly != firefly {
-            *self = Self::with_firefly(key, self.base, self.min_firefly_tint, firefly);
+        self.update_source(self.source, key, firefly);
+    }
+
+    pub(super) fn update_skin(&mut self, tone: SkinTone, key: Key, firefly: Option<[[u8; 3]; 2]>) {
+        self.update_source(PaletteSource::Skin(tone), key, firefly);
+    }
+
+    fn update_source(&mut self, source: PaletteSource, key: Key, firefly: Option<[[u8; 3]; 2]>) {
+        if self.source != source || self.key != key || self.firefly != firefly {
+            *self = Self::with_firefly(source, key, firefly);
         }
     }
 
@@ -140,7 +157,7 @@ impl Palette {
             chroma.dot(TINT) / TINT.length_squared()
         };
         let u = (energy / MAX_ENERGY).clamp(0.0, 1.0);
-        let v = ((tint - self.min_tint) / (MAX_TINT - self.min_tint)).clamp(0.0, 1.0);
+        let v = ((tint - self.min_tint) / (self.max_tint - self.min_tint)).clamp(0.0, 1.0);
         [u * (WIDTH - 1) as f32 + 0.5, v * (HEIGHT - 1) as f32 + 0.5]
     }
 }
@@ -155,7 +172,7 @@ const BMP_HEADER: usize = 54;
 pub(super) struct NormalPalette {
     texture: RetainedTexture,
     view_back: Vec3,
-    levels: Levels,
+    light_settings: (Key, [f32; 2], SkinTone),
 }
 
 impl NormalPalette {
@@ -173,8 +190,8 @@ impl NormalPalette {
     pub(super) async fn new(
         device: Device,
         view_back: Vec3,
-        levels: Levels,
         sky: &SkyLight,
+        tone: SkinTone,
     ) -> Result<Self> {
         const BYTES: usize = BMP_HEADER + NORMAL_SIZE * NORMAL_SIZE * 3;
         let mut bmp = vec![0; BYTES];
@@ -192,7 +209,7 @@ impl NormalPalette {
         bmp[26..30].copy_from_slice(&[1, 0, 24, 0]);
         let back = camera_back(BASE_YAW);
         let right = Vec3::Y.cross(back);
-        let base = linear_rgb(SKIN_SRGB);
+        let base = linear_rgb(tone.rgb());
         for (i, pixel) in bmp[BMP_HEADER..].chunks_exact_mut(3).enumerate() {
             let u = (i % NORMAL_SIZE) as f32 / (NORMAL_SIZE - 1) as f32;
             let v = (NORMAL_SIZE - 1 - i / NORMAL_SIZE) as f32 / (NORMAL_SIZE - 1) as f32;
@@ -209,7 +226,7 @@ impl NormalPalette {
         Ok(Self {
             texture,
             view_back,
-            levels,
+            light_settings: (sky.key, sky.strengths(), tone),
         })
     }
 
@@ -217,14 +234,13 @@ impl NormalPalette {
         &mut self,
         device: Device,
         view_back: Vec3,
-        levels: Levels,
         sky: &SkyLight,
+        tone: SkinTone,
     ) -> Result<()> {
-        if (self.levels.sky, self.levels.sheen, self.levels.key)
-            != (levels.sky, levels.sheen, levels.key)
+        if self.light_settings != (sky.key, sky.strengths(), tone)
             || self.view_back.dot(view_back) < 0.99999
         {
-            *self = Self::new(device, view_back, levels, sky).await?;
+            *self = Self::new(device, view_back, sky, tone).await?;
         }
         Ok(())
     }

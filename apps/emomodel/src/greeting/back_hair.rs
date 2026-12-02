@@ -7,17 +7,13 @@ use procedural_hair::{
 use crate::hair_body::BodyBack;
 
 use super::{
-    SECOND_NS,
-    floor_material::HAIR_SRGB,
-    saiyajin_wind::WindGusts,
-    skin_study::Lighting,
-    sky_light::{HAIR_BAND_SRGB, SATIN_ROUGHNESS, encode_rgb, linear_rgb},
+    SECOND_NS, floor_material::HAIR_SRGB, saiyajin_wind::WindGusts, sky_light::HAIR_BAND_SRGB,
 };
 
 pub(super) const LINE_COLORS: [[u8; 3]; 2] = [ROOT_SRGB, ACCENT_HAIR_SRGB];
 pub(super) const PALETTE_WIDTH: usize = LINE_COLORS.len();
 pub(super) const PALETTE_HEIGHT: usize = 1;
-pub(super) const SATIN_WIDTH: usize = 32;
+pub(super) const SHORT_COLOR_WIDTH: usize = 32;
 // The width clamps can split one segment apiece on each of the three strands.
 const PIECES_PER_GUIDE: usize = procedural_hair::MAX_LINE_PIECES_PER_GUIDE + 6;
 pub(super) const VERTICES_PER_GUIDE: usize = 4 * PIECES_PER_GUIDE;
@@ -32,7 +28,6 @@ pub(super) const LIVE_PALETTE_HEIGHT: usize = LINE_COLORS.len();
 const ROOT_FADE: f32 = 0.05;
 const CLOSE_UP_ROOT_WIDTH_PX: f32 = 8.0;
 pub(super) const BODY_CLEARANCE: f32 = 0.009;
-const SATIN_ROOT_COLUMN: usize = 28;
 const SAIYAJIN_COLORS: [[u8; 3]; 2] = [[221, 169, 34], [255, 227, 71]];
 const SAIYAJIN_HIGHLIGHT: [u8; 3] = [255, 245, 146];
 const SAIYAJIN_REGULAR_UPDRAFT_PEAK: f32 = 62.5;
@@ -80,10 +75,10 @@ pub(super) fn saiyajin_highlight(power: f32) -> [u8; 3] {
     blend_rgb(HAIR_BAND_SRGB, SAIYAJIN_HIGHLIGHT, power)
 }
 
-pub(super) fn saiyajin_short_ramp(power: f32) -> [[u8; 4]; SATIN_WIDTH] {
+pub(super) fn saiyajin_short_ramp(power: f32) -> [[u8; 4]; SHORT_COLOR_WIDTH] {
     let [dark, bright] = SAIYAJIN_COLORS.map(|color| blend_rgb(HAIR_SRGB, color, power));
     std::array::from_fn(|column| {
-        let light = column as f32 / (SATIN_WIDTH - 1) as f32;
+        let light = column as f32 / (SHORT_COLOR_WIDTH - 1) as f32;
         let [r, g, b] = blend_rgb(dark, bright, light);
         [r, g, b, 255]
     })
@@ -95,32 +90,6 @@ fn blend_rgb(from: [u8; 3], to: [u8; 3], mix: f32) -> [u8; 3] {
     from.lerp(to, mix)
         .to_array()
         .map(|value| value.round() as u8)
-}
-
-pub(super) fn satin_ramp() -> [[u8; 4]; SATIN_WIDTH] {
-    satin_ramp_for(ROOT_SRGB)
-}
-
-pub(super) fn satin_ramp_for(root_srgb: [u8; 3]) -> [[u8; 4]; SATIN_WIDTH] {
-    let root = linear_rgb(root_srgb);
-    std::array::from_fn(|column| {
-        let [r, g, b] = if column == SATIN_ROOT_COLUMN {
-            root_srgb
-        } else {
-            let projection = column as f32 / SATIN_ROOT_COLUMN as f32;
-            let diffuse = root * (0.84 + 0.16 * projection.min(1.0));
-            let sheen = 0.05 * (projection - 1.0).max(0.0);
-            encode_rgb(diffuse + Vec3::splat(sheen))
-        };
-        [r, g, b, 255]
-    })
-}
-
-pub(super) fn satin_column(lighting: &Lighting, posed_normal: Vec3) -> f32 {
-    // Unity projection lands at the exact root color. Reserve the last few
-    // texels for the highlight above it.
-    let projection = lighting.dielectric_projection(posed_normal, SATIN_ROUGHNESS);
-    (projection * SATIN_ROOT_COLUMN as f32).clamp(0.0, (SATIN_WIDTH - 1) as f32) + 0.5
 }
 
 pub(super) fn step(hair: &mut BackHair, head: Mat4, body_yaw: Quat, wind: Vec3, body: &BodyBack) {

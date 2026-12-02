@@ -210,6 +210,14 @@ impl ShortHair {
             .unwrap_or_else(|| skinned[index])
     }
 
+    pub(super) fn affects_position(&self, index: usize) -> bool {
+        let local = index.wrapping_sub(self.range.start);
+        self.vertices
+            .binary_search_by_key(&local, |vertex| vertex.index)
+            .ok()
+            .is_some_and(|slot| self.vertices[slot].influence != 0.0)
+    }
+
     pub(super) fn normal_at(&self, index: usize, skinned: &[[f32; 3]]) -> [f32; 3] {
         self.normals
             .get(index.wrapping_sub(self.range.start))
@@ -278,6 +286,11 @@ mod tests {
                 .to_array();
         }
         hair.update(&posed, &normals, head, 22_222_222, Vec3::Z * 4.0);
+        for index in range.clone() {
+            if hair.position_at(index, &posed) != posed[index] {
+                assert!(hair.affects_position(index));
+            }
+        }
         for index in [1833, 1844, 1873].map(|index| start + index) {
             let tip = Vec3::from_array(hair.position_at(index, &posed));
             assert!(

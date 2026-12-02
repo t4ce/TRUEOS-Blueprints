@@ -195,11 +195,7 @@ impl FaceExpressions {
         blink: f32,
         mouth: (f32, Vec3),
     ) -> [f32; 3] {
-        let at = if self.oral.contains(&index) {
-            index - self.oral.start
-        } else {
-            index
-        };
+        let at = self.shape_index(index);
         let Some(&delta) = self.shapes[expression.shape].get(at) else {
             return position;
         };
@@ -216,6 +212,22 @@ impl FaceExpressions {
             position
         } else {
             (Vec3::from_array(position) + head.transform_vector3(offset)).to_array()
+        }
+    }
+
+    pub(super) fn affects_position(&self, index: usize) -> bool {
+        let at = self.shape_index(index);
+        self.mouth_vertices.get(at).copied().unwrap_or(false)
+            || self.shapes.iter().any(|shape| {
+                shape.get(at).is_some_and(|&delta| delta != Vec3::ZERO)
+            })
+    }
+
+    fn shape_index(&self, index: usize) -> usize {
+        if self.oral.contains(&index) {
+            index - self.oral.start
+        } else {
+            index
         }
     }
 }
@@ -238,6 +250,35 @@ mod tests {
             seed,
         )
         .unwrap()
+    }
+
+    #[test]
+    fn rigid_rows_stay_fixed_under_expressions_and_manual_mouth_motion() {
+        let motion = expressions(123);
+        let mut rigid = 0;
+        let mut affected = 0;
+        for index in (0..AUTHORED_FACE_VERTICES).chain(motion.oral.clone()) {
+            if motion.affects_position(index) {
+                affected += 1;
+                continue;
+            }
+            rigid += 1;
+            let position = [0.2, 1.4, -0.1];
+            for shape in 0..EMOTION_COUNT {
+                assert_eq!(
+                    motion.position(
+                        index,
+                        position,
+                        Mat4::IDENTITY,
+                        ExpressionPose { shape, weight: 1.0 },
+                        0.0,
+                        (1.0, Vec3::Y * 0.01),
+                    ),
+                    position,
+                );
+            }
+        }
+        assert!(rigid > 0 && affected > 0);
     }
 
     #[test]

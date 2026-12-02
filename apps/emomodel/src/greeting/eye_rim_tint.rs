@@ -7,7 +7,7 @@ use super::{
     eye_rim::{self, EyeRim, RimTriangle},
     sky_light::{encode_rgb, linear_rgb},
 };
-use crate::light::SKIN_SRGB;
+use crate::light::SkinTone;
 
 pub(super) const WIDTH: usize = 96;
 const TILE_HEIGHT: usize = 64;
@@ -31,6 +31,7 @@ struct Tile {
 
 pub(super) struct EyeRimTint {
     tiles: [Tile; 2],
+    skin_tone: SkinTone,
     white_channels: [[u8; 3]; 256],
 }
 
@@ -41,16 +42,27 @@ impl EyeRimTint {
         face_triangles: Range<usize>,
     ) -> Result<Self> {
         let [right, left] = eye_rim::load(glb, face_vertices, face_triangles)?;
-        let base = linear_rgb(SKIN_SRGB);
-        let white_channels = std::array::from_fn(|value| {
+        Ok(Self {
+            tiles: [Tile::new(right)?, Tile::new(left)?],
+            skin_tone: SkinTone::Default,
+            white_channels: Self::white_channels(SkinTone::Default),
+        })
+    }
+
+    fn white_channels(tone: SkinTone) -> [[u8; 3]; 256] {
+        let base = linear_rgb(tone.rgb());
+        std::array::from_fn(|value| {
             // Replace the skin pigment with white in linear light. The lookup
             // preserves the original light intensity and tint at render time.
             encode_rgb(linear_rgb([value as u8; 3]) / base)
-        });
-        Ok(Self {
-            tiles: [Tile::new(right)?, Tile::new(left)?],
-            white_channels,
         })
+    }
+
+    pub(super) fn set_skin_tone(&mut self, tone: SkinTone) {
+        if self.skin_tone != tone {
+            self.skin_tone = tone;
+            self.white_channels = Self::white_channels(tone);
+        }
     }
 
     pub(super) fn vertex_count(&self) -> usize {
@@ -258,7 +270,7 @@ mod tests {
 
         let [width, height] = [WIDTH + 2, HEIGHT + 2];
         let outside = [7, 11, 13, 17];
-        let [r, g, b] = SKIN_SRGB;
+        let [r, g, b] = SkinTone::Default.rgb();
         let skin = [r, g, b, 179];
         let white = [r, g, b].map(|channel| {
             (f32::from(channel) + (255.0 - f32::from(channel)) * 0.87).round() as u8

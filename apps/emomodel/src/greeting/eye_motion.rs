@@ -260,15 +260,23 @@ impl EyeMotion {
         if blink == 0.0 {
             return position;
         }
+        let Some(delta) = self.blink_delta(index) else {
+            return position;
+        };
+        (Vec3::from_array(position) + head_from_bind.transform_vector3(delta * blink)).to_array()
+    }
+
+    pub(super) fn affects_position(&self, index: usize) -> bool {
+        self.blink_delta(index).is_some_and(|delta| delta != Vec3::ZERO)
+    }
+
+    fn blink_delta(&self, index: usize) -> Option<Vec3> {
         let at = if self.face_mouth.contains(&index) {
             index - self.face_mouth.start
         } else {
             index
         };
-        let Some(&delta) = self.deltas.get(at) else {
-            return position;
-        };
-        (Vec3::from_array(position) + head_from_bind.transform_vector3(delta * blink)).to_array()
+        self.deltas.get(at).copied()
     }
 }
 
@@ -341,6 +349,25 @@ mod tests {
             assert_eq!(motion.blink(start + BLINK_NS), 0.0);
             previous = start;
         }
+    }
+
+    #[test]
+    fn rigid_rows_stay_fixed_at_full_blink() {
+        let motion = motion();
+        let position = [0.2, 1.4, -0.1];
+        let mut rigid = 0;
+        let mut affected = 0;
+        for index in (0..AUTHORED_FACE_VERTICES).chain(motion.face_mouth.clone()) {
+            let closed = motion.position(index, position, Mat4::IDENTITY, 1.0);
+            if motion.affects_position(index) {
+                affected += 1;
+                assert_ne!(closed, position);
+            } else {
+                rigid += 1;
+                assert_eq!(closed, position);
+            }
+        }
+        assert!(rigid > 0 && affected > 0);
     }
 
     fn face_positions() -> Vec<[f32; 3]> {

@@ -122,6 +122,7 @@ pub(super) struct ReelDraw {
     uploaded_indices: Vec<u8>,
     required_vertex_bytes: usize,
     stream_resources_flag: u32,
+    supports_live_skin: bool,
     draw: IndexedDraw,
 }
 
@@ -163,10 +164,8 @@ impl ReelDraw {
         let indices = staging(index_capacity, vgpu::BUFFER_USAGE_INDEX)
             .context("allocate reel index staging")?;
         let atlas = ReelAtlas::new(device, dynamic_texture_capacity, static_texture)?;
-        let stream_resources_flag = if device
-            .info()
-            .is_ok_and(|info| info.supports_indexed_stream_resources())
-        {
+        let info = device.info().ok();
+        let stream_resources_flag = if info.is_some_and(|info| info.supports_indexed_stream_resources()) {
             vgpu::INDEXED_DRAW_STREAM_RESOURCES
         } else {
             0
@@ -191,8 +190,28 @@ impl ReelDraw {
             uploaded_indices: Vec::new(),
             required_vertex_bytes: 0,
             stream_resources_flag,
+            supports_live_skin: info.is_some_and(|info| info.supports_emomodel_live_skin()),
             draw,
         })
+    }
+
+    pub(super) fn supports_live_skin(&self) -> bool {
+        self.supports_live_skin
+    }
+
+    pub(super) fn create_live_skin(
+        &self,
+        window: u32,
+        bind: &[u8],
+        joint_count: u32,
+    ) -> std::result::Result<(), i32> {
+        self.device.create_emomodel_live_skin(
+            window,
+            bind,
+            joint_count,
+            self.vertex_capacity / VERTEX_BYTES,
+            self.index_capacity / size_of::<u32>(),
+        )
     }
 
     pub(super) fn stage_face_atlas(
@@ -282,6 +301,7 @@ impl ReelDraw {
         [width, height]: [u32; 2],
         samples: u8,
         face_texture: bool,
+        live_skin: Option<(&[u8], &[f32; 16])>,
     ) -> std::result::Result<u64, i32> {
         self.set_indices(indices)?;
         let atlas = if face_texture {
@@ -320,14 +340,27 @@ impl ReelDraw {
             ..self.draw
         };
         let started = clock::monotonic_nanos();
-        self.device.submit_ui4_indexed(
-            self.queue,
-            surface,
-            self.pipeline,
-            self.vertices,
-            self.indices,
-            draw,
-        )?;
+        if let Some((palette, view_projection)) = live_skin {
+            self.device.submit_ui4_emomodel_live_skin(
+                self.queue,
+                surface,
+                self.pipeline,
+                self.vertices,
+                self.indices,
+                draw,
+                palette,
+                view_projection,
+            )?;
+        } else {
+            self.device.submit_ui4_indexed(
+                self.queue,
+                surface,
+                self.pipeline,
+                self.vertices,
+                self.indices,
+                draw,
+            )?;
+        }
         Ok(clock::monotonic_nanos() - started)
     }
 }

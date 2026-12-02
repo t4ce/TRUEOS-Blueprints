@@ -22,9 +22,7 @@ emomodel show
 emomodel skin
 emomodel skin --eyes nebula
 emomodel reel
-emomodel reel --gpu-skinning
 emomodel greeting
-emomodel greeting --gpu-skinning
 emomodel butterfly
 emomodel base-color
 emomodel status
@@ -50,6 +48,15 @@ through a 64 × 32 color lookup in the reel atlas. White is the default. Sunrise
 from the [offline sunlight study](studies/sky/emomodel-sunlight-study.html).
 Kelvin ranges from 9,000 K (cool) to 2,200 K (warm) and uses an equal-luminance
 blackbody color curve.
+
+Click **Live** beside Sheen or press `g` in the lighting terminal to cycle
+both Sky and Sheen. Each rises by one level over four seconds and eases back
+over four seconds, with a new sample every half-second. The selected levels
+stay fixed, and level 9 stays at the maximum.
+
+The **skin** row selects Light, Default, Dark, or Deep for the shaded skin.
+Default is the original color. **Face texture** still shows the authored face
+PNG when enabled.
 
 Use **Hair** in the Shell3 controls, or press `h` in that terminal, to toggle
 the procedural back hair. The live reel draws 225 simulated guides and two
@@ -164,7 +171,8 @@ panel and source, then the face close-up to inspect the sweep.
 colors for comparison, using the original skin texels from the bundled
 4096 × 4096 PNG. The mouth interior keeps its separate materials. Turn Face
 texture off to see the face with regular per-vertex shading and the selected
-lighting effects.
+lighting effects. The skin beneath the back hair uses body shading in either
+setting, including Hair shadow and Window light where they reach.
 
 Keep the view, drawable size, and MSAA setting fixed when comparing lighting
 combinations or the authored texture. Shell3 starts a new frame-time sample
@@ -224,14 +232,11 @@ under `motions/`, relative to `/apps/emomodel` or `--root`. Greeting uses
 `motions/02.glb` from VRMA_02.
 Animation credits to pixiv Inc.'s VRoid Project.
 
-Press `g` in the lighting terminal to replay the loaded animation with GPU
-skinning in the same window. The terminal shows the current phase and `g`
-restarts it. `greeting --gpu-skinning` plays the opening once and holds its final
-pose. `reel --gpu-skinning` loops the installed motion reel. Both use the same
-clip order, timing, transitions, and foot placement as ordinary playback.
-The GPU view uses single-sample diffuse lighting on Intel ADL-S `8086:4680`
-revision `0x0c` with the updated kernel. Setup bakes the joint palettes. The
-iGPU deforms the resident mesh and draws directly from the resulting buffer.
+Live playback uses the iGPU for skeletal positions on Intel ADL-S `8086:4680`
+revision `0x0c` with the updated kernel. The body and stable face and hair vertices
+use the live joint palette. Blinks, expressions, and mouth shapes update
+their affected vertices in the same frame, with the existing materials and
+lighting controls. Other adapters use the CPU skinning backend.
 
 `butterfly` opens a front-on preview of the gesture. Top-row `1`
 rolls one of the two `bfly` Key 5 wing shapes and traces it in the current
@@ -398,9 +403,9 @@ The 225 bending-rod guides start at the authored anchor surface, follow the
 animated head, and settle under gravity against the posed body. Crossed strips
 carry the atlas-derived purple palette and taper into one- and two-pixel tip
 strokes with staggered lengths and an extra high offshoot. The scalp and bangs
-use their original geometry with a matching root color. The authored ring on
-the front of the head shares the scalp's satin palette on the original face
-triangles. The original hair colors are still in the body atlas.
+use their original geometry with a matching root color. The masked skin
+triangles under the strands use the same material as the rest of the body.
+The original hair colors are still in the body atlas.
 
 Skin, Reel, Greeting, and Butterfly render all guides live. Base Color bakes
 the motion at 45 Hz and draws a distributed sample of 29 guides to bound retained

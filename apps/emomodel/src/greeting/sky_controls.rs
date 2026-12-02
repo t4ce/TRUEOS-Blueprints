@@ -16,6 +16,8 @@ use crossterm::{
 use futures_core::Stream;
 use trueos::vshell::{self, TerminalLease};
 
+use crate::light::SkinTone;
+
 use super::{
     FrameBudget,
     outline_level::{MAX_LEVEL, MIN_LEVEL, OFF_LEVEL},
@@ -25,9 +27,12 @@ use super::{
 const LABELS: [&str; 2] = ["sky   ", "sheen "];
 const FIRST_COLUMN: u16 = LABELS[0].len() as u16;
 const LEVEL_COUNT: u16 = 10;
+const LIVE_COLUMN: u16 = FIRST_COLUMN + 2 * LEVEL_COUNT;
 const KEY_LABEL: &str = "key  ";
 const KEY_ROW: u16 = LABELS.len() as u16;
-const KELVIN_ROW: u16 = KEY_ROW + 1;
+const SKIN_LABEL: &str = "skin ";
+const SKIN_ROW: u16 = KEY_ROW + 1;
+const KELVIN_ROW: u16 = SKIN_ROW + 1;
 const FIREFLY_LABEL: &str = "firefly ";
 const FIREFLY_CHOICES: &[(u16, &str, bool)] = &[
     (FIREFLY_LABEL.len() as u16, "off", false),
@@ -89,9 +94,6 @@ pub(super) struct SkyControls {
     outline_level: Option<u8>,
     outline_choice: Option<u8>,
     lighting_experiments: Option<LightingExperiments>,
-    gpu_playback_available: bool,
-    gpu_playback_requested: bool,
-    gpu_playback_phase: Option<&'static str>,
 }
 
 impl SkyControls {
@@ -116,9 +118,6 @@ impl SkyControls {
             outline_level: None,
             outline_choice: None,
             lighting_experiments: None,
-            gpu_playback_available: false,
-            gpu_playback_requested: false,
-            gpu_playback_phase: None,
         };
         controls.draw(true)?;
         Ok(controls)
@@ -241,23 +240,6 @@ impl SkyControls {
         self.outline_choice.take()
     }
 
-    pub(super) fn set_gpu_playback_available(&mut self, available: bool) -> io::Result<()> {
-        self.gpu_playback_available = available;
-        self.draw(false)
-    }
-
-    pub(super) fn set_gpu_playback_phase(&mut self, phase: &'static str) -> io::Result<()> {
-        if self.gpu_playback_phase != Some(phase) {
-            self.gpu_playback_phase = Some(phase);
-            self.draw(false)?;
-        }
-        Ok(())
-    }
-
-    pub(super) fn take_gpu_playback_request(&mut self) -> bool {
-        std::mem::take(&mut self.gpu_playback_requested)
-    }
-
     pub(super) fn enable_lighting_experiments(&mut self) -> io::Result<()> {
         self.lighting_experiments = Some(LightingExperiments::default());
         self.draw(false)
@@ -296,20 +278,14 @@ impl SkyControls {
                 break;
             };
             match event? {
-                Event::Mouse(mouse)
-                    if self.gpu_playback_phase.is_none()
-                        && mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
-                {
+                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
                     self.select(mouse.row, mouse.column);
                 }
                 Event::Key(key)
                     if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
                 {
                     match key.code {
-                        KeyCode::Char('g') if self.gpu_playback_available => {
-                            self.gpu_playback_requested = true;
-                        }
-                        _ if self.gpu_playback_phase.is_some() => (),
+                        KeyCode::Char('g') => self.toggle_live(),
                         KeyCode::Char('h') => self.hair = !self.hair,
                         KeyCode::Char('m') => {
                             if let Some(msaa) = &mut self.msaa {
@@ -370,6 +346,14 @@ impl SkyControls {
         Ok(changed.then_some(self.levels))
     }
 
+    fn toggle_live(&mut self) {
+        self.levels.live_started_ns = self
+            .levels
+            .live_started_ns
+            .is_none()
+            .then(trueos::clock::monotonic_nanos);
+    }
+
     fn select(&mut self, row: u16, column: u16) {
         if row < KEY_ROW && column < INLINE_DRESS_COLUMN {
             if row == 0
@@ -390,6 +374,22 @@ impl SkyControls {
         let Ok((columns, rows)) = terminal::size() else {
             return;
         };
+        if row == SKIN_ROW {
+            if let Some((_, _, tone)) = skin_choices()
+                .find(|(cells, _, _)| cells.end <= columns && cells.contains(&column))
+            {
+                self.levels.skin_tone = tone;
+            }
+            return;
+        }
+        if live_control(columns, rows).is_some_and(|control| {
+            control
+                .selection(row, column, self.levels.live_started_ns.is_some(), &[])
+                .is_some()
+        }) {
+            self.toggle_live();
+            return;
+        }
         let controls = self.lighting_controls(columns, rows);
         if let Some(experiments) = &mut self.lighting_experiments {
             let settings = [
@@ -496,16 +496,6 @@ impl SkyControls {
             Err(error) if !setup && error.kind() == io::ErrorKind::NotConnected => return Ok(()),
             Err(error) => return Err(error),
         };
-        if let Some(phase) = self.gpu_playback_phase {
-            queue!(output, Clear(ClearType::All), MoveTo(0, 0), Print("GPU playback"))?;
-            if rows > 1 {
-                queue!(output, MoveTo(0, 1), Print(phase))?;
-            }
-            if rows > 3 {
-                queue!(output, MoveTo(0, 3), Print("g  Replay"))?;
-            }
-            return self.finish_draw(&output, setup);
-        }
         let firefly = firefly_control(self.levels.key, columns, rows);
         let dress = self.dress.and_then(|enabled| {
             dress_control(self.levels.key, columns, rows, firefly).map(|control| (control, enabled))
@@ -545,6 +535,9 @@ impl SkyControls {
                 draw_choice(&mut output, char::from(b'0' + digit), digit == selected)?;
             }
         }
+        if let Some(control) = live_control(columns, rows) {
+            control.draw_inline(&mut output, self.levels.live_started_ns.is_some())?;
+        }
         if rows > KEY_ROW {
             draw_label(&mut output, KEY_ROW, columns, KEY_LABEL)?;
             for (cells, label, key) in self.key_choices() {
@@ -552,6 +545,13 @@ impl SkyControls {
                     queue!(output, MoveTo(cells.start, KEY_ROW))?;
                     draw_choice(&mut output, label, self.levels.key == key)?;
                 }
+            }
+        }
+        if rows > SKIN_ROW {
+            draw_label(&mut output, SKIN_ROW, columns, SKIN_LABEL)?;
+            for (cells, label, tone) in skin_choices().filter(|(cells, _, _)| cells.end <= columns) {
+                queue!(output, MoveTo(cells.start, SKIN_ROW))?;
+                draw_choice(&mut output, label, self.levels.skin_tone == tone)?;
             }
         }
         let outline_row = self.outline_row(columns, rows);
@@ -638,15 +638,7 @@ impl SkyControls {
         }
         self.draw_fps(&mut output, columns, rows)?;
         self.draw_frame_budget(&mut output, columns, rows)?;
-        let gpu_row = self.frame_budget_row(columns, rows).saturating_add(3);
-        if self.gpu_playback_available && gpu_row < rows && columns >= 16 {
-            queue!(output, MoveTo(0, gpu_row), Print("g  GPU playback"))?;
-        }
-        self.finish_draw(&output, setup)
-    }
-
-    fn finish_draw(&self, output: &[u8], setup: bool) -> io::Result<()> {
-        write_terminal(output)?;
+        write_terminal(&output)?;
         if setup && let Some(lease) = &self.lease {
             lease
                 .acknowledge_ready()
@@ -891,6 +883,26 @@ impl ToggleControl {
         }
         Ok(())
     }
+}
+
+fn skin_choices() -> impl Iterator<Item = (Range<u16>, &'static str, SkinTone)> {
+    let mut start = SKIN_LABEL.len() as u16;
+    [
+        ("Light", SkinTone::Light),
+        ("Default", SkinTone::Default),
+        ("Dark", SkinTone::Dark),
+        ("Deep", SkinTone::Deep),
+    ]
+    .into_iter()
+    .map(move |(label, tone)| {
+        let cells = start..start + label.len() as u16;
+        start = cells.end + 1;
+        (cells, label, tone)
+    })
+}
+
+fn live_control(columns: u16, rows: u16) -> Option<ToggleControl> {
+    inline_control(1, LIVE_COLUMN, "Live", columns, rows)
 }
 
 fn firefly_control(key: Key, columns: u16, rows: u16) -> Option<ToggleControl> {

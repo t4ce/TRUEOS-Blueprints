@@ -1,5 +1,34 @@
 pub(super) use procedural_hair::SKIN_SRGB;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum SkinTone {
+    Light,
+    #[default]
+    Default,
+    Dark,
+    Deep,
+}
+
+impl SkinTone {
+    pub(super) const fn rgb(self) -> [u8; 3] {
+        match self {
+            Self::Light => [239, 202, 183],
+            Self::Default => SKIN_SRGB,
+            Self::Dark => [163, 112, 88],
+            Self::Deep => [84, 55, 43],
+        }
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub(super) fn contour_color(self, level: u8) -> [u8; 3] {
+        let outline = procedural_hair::contour::skin_color(level);
+        let base = self.rgb();
+        std::array::from_fn(|i| {
+            (f32::from(base[i]) * f32::from(outline[i]) / f32::from(SKIN_SRGB[i])).round() as u8
+        })
+    }
+}
+
 #[cfg(target_os = "trueos")]
 use glam::Vec3;
 

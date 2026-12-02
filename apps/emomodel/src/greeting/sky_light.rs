@@ -1,6 +1,10 @@
 use glam::{Vec2, Vec3};
 
+use crate::light::SkinTone;
+
 const MAX_LEVEL: u8 = 9;
+const LIVE_SAMPLE_NS: u64 = 500_000_000;
+const LIVE_HALF_CYCLE_SAMPLES: u64 = 8;
 const KEY_ELEVATION: f32 = 28.0_f32.to_radians();
 const KEY_YAW_OFFSET: f32 = 26.0_f32.to_radians();
 const SKY_YAW_OFFSET: f32 = 13.0_f32.to_radians();
@@ -105,6 +109,8 @@ pub(super) struct Levels {
     pub sheen: u8,
     pub key: Key,
     pub firefly: bool,
+    pub skin_tone: SkinTone,
+    pub live_started_ns: Option<u64>,
 }
 
 impl Default for Levels {
@@ -114,7 +120,23 @@ impl Default for Levels {
             sheen: 5,
             key: Key::Neutral,
             firefly: true,
+            skin_tone: SkinTone::Default,
+            live_started_ns: None,
         }
+    }
+}
+
+impl Levels {
+    fn strengths_at(self, now_ns: u64) -> [f32; 2] {
+        let boost = self.live_started_ns.map_or(0.0, |started| {
+            let sample = now_ns.saturating_sub(started) / LIVE_SAMPLE_NS;
+            let half = LIVE_HALF_CYCLE_SAMPLES;
+            let step = half - half.abs_diff(sample % (2 * half));
+            let t = step as f32 / half as f32;
+            t * t * (3.0 - 2.0 * t)
+        });
+        let max = f32::from(MAX_LEVEL);
+        [self.sky, self.sheen].map(|level| (f32::from(level) + boost).min(max) / max)
     }
 }
 
@@ -133,6 +155,10 @@ pub(super) struct SkyLight {
 
 impl SkyLight {
     pub(super) fn new(view_back: Vec3, levels: Levels) -> Self {
+        Self::at_time(view_back, levels, 0)
+    }
+
+    pub(super) fn at_time(view_back: Vec3, levels: Levels, now_ns: u64) -> Self {
         let view_back = view_back.try_normalize().unwrap_or(-Vec3::Z);
         let camera_yaw = (-view_back.x).atan2(-view_back.z);
         // At the study's 22° view, the key is at 48° and the lookup rotates −35°.
@@ -140,8 +166,7 @@ impl SkyLight {
         let (key_up, key_horizontal) = KEY_ELEVATION.sin_cos();
         let key_direction = Vec3::new(-key_sin * key_horizontal, key_up, -key_cos * key_horizontal);
         let (sky_sin, sky_cos) = (-camera_yaw - SKY_YAW_OFFSET).sin_cos();
-        let sky_strength = f32::from(levels.sky.min(MAX_LEVEL)) / f32::from(MAX_LEVEL);
-        let sheen_strength = f32::from(levels.sheen.min(MAX_LEVEL)) / f32::from(MAX_LEVEL);
+        let [sky_strength, sheen_strength] = levels.strengths_at(now_ns);
         Self {
             key: levels.key,
             firefly: levels.firefly,
@@ -158,6 +183,11 @@ impl SkyLight {
 
     pub(super) fn key_direction(&self) -> Vec3 {
         self.key_direction
+    }
+
+    #[cfg(target_os = "trueos")]
+    pub(super) fn strengths(&self) -> [f32; 2] {
+        [self.sky_strength, self.sheen_strength]
     }
 
     pub(super) fn satin_line_colors(&self, colors: [[u8; 3]; 2], rear: Vec3) -> [[u8; 3]; 2] {
@@ -336,6 +366,33 @@ fn reflection_texel(x: usize, y: usize) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn live_light_eases_one_level_in_half_second_samples_and_clamps_at_nine() {
+        let start = 10_000_000_000;
+        let levels = Levels {
+            sky: 5,
+            sheen: 9,
+            live_started_ns: Some(start),
+            ..Levels::default()
+        };
+        let sample = |elapsed| levels.strengths_at(start + elapsed);
+        assert_eq!(sample(0), [5.0 / 9.0, 1.0]);
+        assert_eq!(sample(499_999_999), sample(0));
+        assert!(sample(500_000_000)[0] > sample(0)[0]);
+        assert_eq!(sample(2_000_000_000), [5.5 / 9.0, 1.0]);
+        assert_eq!(sample(4_000_000_000), [6.0 / 9.0, 1.0]);
+        assert_eq!(sample(6_000_000_000), sample(2_000_000_000));
+        assert_eq!(sample(8_000_000_000), sample(0));
+        assert_eq!(
+            Levels {
+                live_started_ns: None,
+                ..levels
+            }
+            .strengths_at(start + 4_000_000_000),
+            sample(0)
+        );
+    }
 
     #[test]
     #[cfg(target_os = "linux")]
