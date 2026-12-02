@@ -15,8 +15,10 @@ from prune_generated_short_hair import read_accessor, read_glb, replace_accessor
 BODY_MATERIAL = "N00_000_00_Body_00_SKIN (Instance)"
 BASE_VERTICES = 8_535
 LEGACY_BODY_TRIANGLES = 9_932
-BODY_TRIANGLES = 9_980
 UPPER_LEG_VERTICES = 34
+UPPER_LEG_BODY_TRIANGLES = 9_980
+UPPER_TORSO_VERTICES = 46
+UPPER_TORSO_BODY_TRIANGLES = 10_012
 TOE_COUNT = 10
 RIM_POINTS = 24
 
@@ -88,11 +90,18 @@ def append_toes(document, binary):
                 corners.extend((start, start + 1 + i, start + 1 + (i + 1) % RIM_POINTS))
 
     toe_end = BASE_VERTICES + len(positions)
+    leg_end = toe_end + UPPER_LEG_VERTICES
     position_accessor = document["accessors"][body["attributes"]["POSITION"]]
     vertex_count = position_accessor["count"]
-    if vertex_count not in (BASE_VERTICES, toe_end, toe_end + UPPER_LEG_VERTICES):
+    triangles_by_layout = {
+        BASE_VERTICES: LEGACY_BODY_TRIANGLES,
+        toe_end: LEGACY_BODY_TRIANGLES,
+        leg_end: UPPER_LEG_BODY_TRIANGLES,
+        leg_end + UPPER_TORSO_VERTICES: UPPER_TORSO_BODY_TRIANGLES,
+    }
+    base_triangles = triangles_by_layout.get(vertex_count)
+    if base_triangles is None:
         raise ValueError(f"unexpected body vertex count: {vertex_count}")
-    base_triangles = BODY_TRIANGLES if vertex_count > toe_end else LEGACY_BODY_TRIANGLES
 
     replacements = {}
     accessor, layout, data = read_accessor(document, binary, body["indices"])
@@ -119,7 +128,7 @@ def append_toes(document, binary):
             raise ValueError(f"unexpected body attribute size for {attribute}")
         prefix = bytes(data[:BASE_VERTICES * layout.size])
         toes = b"".join(layout.pack(*row) for row in rows)
-        # The revised upper-leg rows follow the original toe slots.
+        # The upper-leg and torso rows follow the original toe slots.
         suffix = bytes(data[toe_end * layout.size:])
         replace_accessor(replacements, accessor, layout, prefix + toes + suffix)
     return replacements

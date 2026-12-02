@@ -1,6 +1,7 @@
 """Transfer AvatarSample_B's authored blink to the native face vertex indices."""
 
 import argparse
+import json
 import math
 import struct
 import sys
@@ -14,6 +15,9 @@ from prune_generated_short_hair import read_accessor, read_glb
 ASSETS = Path(__file__).resolve().parents[1] / "assets"
 POSITION_TOLERANCE = 1e-6
 BLINK_VERTEX = struct.Struct("<I3f")
+FLOAT_VECTOR = struct.Struct("<3f")
+LEGACY_FACE_VERTICES = 4_171
+AUTHORED_FACE_VERTICES = LEGACY_FACE_VERTICES + 42
 
 # The refined eye corners moved these native bind vertices. Keep their
 # previous positions to recover the same authored closed lids.
@@ -93,6 +97,40 @@ def native_axes(point):
     return -x, y, -z
 
 
+def lid_transfer(target):
+    """Return the pre-edit prefix and donors for the supported authored eyelid layout."""
+    if len(target.positions) != AUTHORED_FACE_VERTICES:
+        return len(target.positions), {}, {}
+
+    metadata = json.loads(Path(__file__).with_name("face_lid_transfer.json").read_text())
+    skin = set(target.indices("Face"))
+    moved = {}
+    for row, (previous, current) in metadata["moved"].items():
+        index = int(row)
+        if index not in skin or tuple(current) != target.positions[index]:
+            raise ValueError(f"unexpected authored eyelid bind position at vertex {index}")
+        moved[index] = tuple(previous)
+
+    added = {}
+    for row, (a, b, amount, current) in metadata["added"].items():
+        index = int(row)
+        if (index not in skin or not {a, b} <= skin or max(a, b) >= LEGACY_FACE_VERTICES
+                or not 0 < amount < 1 or tuple(current) != target.positions[index]):
+            raise ValueError(f"unexpected authored eyelid edge at vertex {index}")
+        added[index] = (a, b, amount)
+    if added.keys() != set(range(LEGACY_FACE_VERTICES, AUTHORED_FACE_VERTICES)):
+        raise ValueError("incomplete authored eyelid suffix")
+    return LEGACY_FACE_VERTICES, moved, added
+
+
+def float_vector(point):
+    return FLOAT_VECTOR.unpack(FLOAT_VECTOR.pack(*point))
+
+
+def interpolate(a, b, amount):
+    return tuple(math.fsum(((1 - amount) * x, amount * y)) for x, y in zip(a, b, strict=True))
+
+
 def transfer_skin(source, points, source_material):
     source_ids = source.indices(source_material)
     records = {}
@@ -114,8 +152,7 @@ def transfer_skin(source, points, source_material):
     return records
 
 
-def transfer_lids(source, target):
-    points = target.positions_for("Face")
+def transfer_lids(source, points):
     new_vertices = LID_EDGE_MIDPOINTS.keys() & points.keys()
     if not new_vertices:
         return transfer_skin(source, points, "Face")
@@ -155,6 +192,22 @@ def shortened_closure(records):
     }
 
 
+def transfer_closed_lids(records, positions, moved, added):
+    # Interpolate endpoints of the existing native blink after its closure cap.
+    # Start from f32 offsets so regenerating keeps the legacy closed pose exact.
+    def closed(index):
+        return tuple(p + d for p, d in zip(
+            moved.get(index, positions[index]), float_vector(records[index]), strict=True,
+        ))
+
+    endpoints = {index: closed(index) for index in moved}
+    endpoints.update({index: interpolate(closed(a), closed(b), t) for index, (a, b, t) in added.items()})
+    return records | {
+        index: tuple(p - q for p, q in zip(point, positions[index], strict=True))
+        for index, point in endpoints.items()
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Pixiv's AvatarSample_B VRM 1.0")
@@ -163,16 +216,20 @@ def main():
     args = parser.parse_args()
     source = Face(args.source, authored=True)
     target = Face(args.avatar)
-    skin = transfer_lids(source, target)
+    prefix, moved, added = lid_transfer(target)
+    points = {index: point for index, point in target.positions_for("Face").items() if index < prefix}
+    skin = transfer_lids(source, points | moved)
     whites = transfer_skin(source, target.positions_for("FaceMouth"), "EyeWhite")
     records = skin | whites
     if len(records) != len(skin) + len(whites) or records.keys() & set(target.indices("EyeIris")):
         raise ValueError("blink areas overlap each other or the independent iris anchors")
     records = shortened_closure(records)
+    if added:
+        records = transfer_closed_lids(records, target.positions, moved, added)
     if not all(0 < math.hypot(*delta) < 0.04 for delta in records.values()):
         raise ValueError("invalid blink offset")
     args.output.write_bytes(b"".join(BLINK_VERTEX.pack(index, *delta) for index, delta in sorted(records.items())))
-    print(f"{args.output.name}: {len(skin)} face, {len(whites)} white vertices")
+    print(f"{args.output.name}: {len(skin) + len(added)} face, {len(whites)} white vertices")
 
 
 if __name__ == "__main__":

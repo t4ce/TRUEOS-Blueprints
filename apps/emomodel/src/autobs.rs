@@ -148,6 +148,11 @@ impl ObserverPose {
         ((self.rendered_zoom() - self.portrait_zoom) / span).clamp(0.0, 1.0)
     }
 
+    #[cfg(any(test, target_os = "trueos"))]
+    pub(super) fn eye_contour_extra_px(self) -> f32 {
+        self.preset_weights.x + 2.0 * self.close_up_weight()
+    }
+
     pub(super) fn rendered_distance(self) -> f32 {
         self.flight.map_or_else(
             || {
@@ -846,10 +851,13 @@ mod tests {
     fn close_up_amount_follows_the_rendered_zoom() {
         let mut observer = observer();
         assert_eq!(observer.pose(0).close_up_amount(), 0.0);
+        assert_eq!(observer.pose(0).eye_contour_extra_px(), 0.0);
         observer.select_preset(CameraPreset::Portrait, 0);
         assert!(observer.pose(PRESET_GLIDE_NS).close_up_amount() < 1e-6);
+        assert_eq!(observer.pose(PRESET_GLIDE_NS).eye_contour_extra_px(), 1.0);
         observer.select_preset(CameraPreset::Face, PRESET_GLIDE_NS);
         let halfway = observer.pose(3 * PRESET_GLIDE_NS / 2);
+        assert!((halfway.eye_contour_extra_px() - 1.5).abs() < 1e-6);
         assert!((halfway.close_up_amount() - 0.5).abs() < 1e-6);
 
         let settled = observer.pose(2 * PRESET_GLIDE_NS);
@@ -888,6 +896,7 @@ mod tests {
             let (view, projection, eye, forward) = observer.matrices(pose, REFERENCE);
             assert_eq!(projection, face_projection);
             assert!((pose.close_up_amount() - 1.0).abs() < 1e-6);
+            assert_eq!(pose.eye_contour_extra_px(), 2.0);
             assert!(forward.abs_diff_eq(-rear, 1e-6));
             assert!((eye.distance(expected) - face.rendered_distance()).abs() < 1e-6);
             assert!(

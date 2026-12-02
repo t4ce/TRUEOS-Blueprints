@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from build_eye_blink import ASSETS, BLINK_VERTEX, Face
+from build_eye_blink import ASSETS, BLINK_VERTEX, Face, lid_transfer
 
 
 ORAL_TRIANGLES = 1_696
@@ -66,7 +66,8 @@ def stock_deltas(source):
 
 
 def mouth_motion(source, target, blink_indices):
-    if len(source.positions) != len(target.positions):
+    prefix, _, _ = lid_transfer(target)
+    if len(source.positions) != prefix:
         raise ValueError("stock and native face vertex layout sizes differ")
     source.indices("FaceMouth")  # Check the face and oral primitives share attributes.
     target.indices("FaceMouth")

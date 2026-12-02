@@ -18,9 +18,6 @@ async function createEyeCastRenderer(canvas, assets) {
   const focusZ = -.055;
   const withEyeRim = assets.eyeRimTint === true;
   const withBlink = Boolean(assets.blink);
-  const rimEdges = 27;
-  const beveledRimEdges = 3 * rimEdges;
-  const rimBevelLength = .00024;
   const rimLineWidth = .00042;
   const rimLineFeather = .00018;
   const rimLineDistanceLimit = .001;
@@ -132,113 +129,30 @@ async function createEyeCastRenderer(canvas, assets) {
       neighbors[start].push(end);
       neighbors[end].push(start);
     }
-    const loops = [1756, 1763].map((seed, eye) => {
+    const points = [1756, 1763].map((seed, eye) => {
       const first = owner[seed];
       if (first < 0) throw new Error("Missing eye rim seed.");
       let current = first;
       let previous = -1;
       const loop = [];
-      for (let edge = 0; edge < rimEdges; edge += 1) {
+      do {
         const [a, b] = neighbors[current];
         const position = point(current);
         const next = a === previous ? b : b === previous ? a : Math.min(a, b);
-        if (neighbors[current].length !== 2 || (next === first) !== (edge + 1 === rimEdges)
+        if (neighbors[current].length !== 2 || loop.length >= vertexCount
             || position[0] * (eye === 0 ? 1 : -1) <= 0 || position[2] >= -.04) {
           throw new Error("Unexpected native eye rim boundary.");
         }
         loop.push(current);
         previous = current;
         current = next;
-      }
-      return loop;
+      } while (current !== first);
+      if (loop.length < 3) throw new Error("Incomplete native eye rim boundary.");
+      return loop.map(point);
     });
-    return { loops, owner };
-  }
-
-  function bevelEyeRims(data, { loops, owner }) {
-    const positions = Array.from(data.positions);
-    const normals = Array.from(data.normals);
-    const blinkDelta = data.blinkDelta && Array.from(data.blinkDelta);
     const axes = [0, 1, 2];
-    const point = index => data.positions.subarray(3 * index, 3 * index + 3);
-    const midpoints = new Map();
-    const edgeSplits = new Map();
-    const edgeKey = (from, to) => from * owner.length + to;
-
-    function nearCorner(from, to) {
-      const start = point(from);
-      const end = point(to);
-      const length = Math.hypot(...axes.map(axis => end[axis] - start[axis]));
-      const t = Math.min(.20, rimBevelLength / length);
-      const interpolate = values => axes.map(axis => {
-        const a = values[3 * from + axis];
-        return a + t * (values[3 * to + axis] - a);
-      });
-      const index = positions.length / 3;
-      positions.push(...interpolate(data.positions));
-      normals.push(...interpolate(data.normals));
-      if (blinkDelta) blinkDelta.push(...interpolate(data.blinkDelta));
-      return index;
-    }
-
-    const refinedLoops = loops.map(loop => {
-      const corners = loop.map((vertex, i) => {
-        const incoming = nearCorner(vertex, loop[(i + loop.length - 1) % loop.length]);
-        const outgoing = nearCorner(vertex, loop[(i + 1) % loop.length]);
-        const midpoint = axes.map(axis =>
-          (positions[3 * incoming + axis] + 2 * data.positions[3 * vertex + axis]
-            + positions[3 * outgoing + axis]) * .25);
-        midpoints.set(vertex, midpoint);
-        return { vertex, incoming, outgoing };
-      });
-      for (const [i, corner] of corners.entries()) {
-        const next = corners[(i + 1) % corners.length];
-        edgeSplits.set(edgeKey(corner.vertex, next.vertex), [corner.outgoing, next.incoming]);
-        edgeSplits.set(edgeKey(next.vertex, corner.vertex), [next.incoming, corner.outgoing]);
-      }
-      return corners.flatMap(({ vertex, incoming, outgoing }) => [incoming, vertex, outgoing]);
-    });
-
-    for (const [index, vertex] of owner.entries()) {
-      const midpoint = midpoints.get(vertex);
-      if (!midpoint) continue;
-      for (const axis of axes) {
-        const slot = 3 * index + axis;
-        // Keep the authored contact pose when the lids meet at full closure.
-        if (blinkDelta) blinkDelta[slot] += positions[slot] - midpoint[axis];
-        positions[slot] = midpoint[axis];
-      }
-    }
-
-    const indices = [];
-    let replaced = 0;
-    for (let i = 0; i < data.indices.length; i += 3) {
-      const triangle = data.indices.subarray(i, i + 3);
-      let split = false;
-      for (let side = 0; side < 3; side += 1) {
-        const a = triangle[side];
-        const b = triangle[(side + 1) % 3];
-        const cuts = edgeSplits.get(edgeKey(owner[a], owner[b]));
-        if (!cuts) continue;
-        if (split) throw new Error("An eye-rim triangle has two aperture edges.");
-        const [p, q] = cuts;
-        const c = triangle[(side + 2) % 3];
-        indices.push(a, p, c, p, q, c, q, b, c);
-        split = true;
-        replaced += 1;
-      }
-      if (!split) indices.push(...triangle);
-    }
-    if (replaced !== 2 * rimEdges) throw new Error("Incomplete eye-rim subdivision.");
-    const refinedPositions = new Float32Array(positions);
-    const points = refinedLoops.map(loop => loop.map(index => refinedPositions.subarray(3 * index, 3 * index + 3)));
     return {
-      face: {
-        positions: refinedPositions,
-        normals: new Float32Array(normals),
-        indices: new Uint32Array(indices),
-        blinkDelta: blinkDelta && new Float32Array(blinkDelta),
-      },
+      count: points.map(loop => loop.length),
       points: new Float32Array(points.flatMap(loop => loop.flatMap(point => Array.from(point)))),
       low: points.flatMap(loop => axes.map(axis => Math.min(...loop.map(point => point[axis])))),
       high: points.flatMap(loop => axes.map(axis => Math.max(...loop.map(point => point[axis])))),
@@ -443,6 +357,10 @@ async function createEyeCastRenderer(canvas, assets) {
     return { pixels: output, styles };
   }
 
+  const faceData = readFace(model);
+  if (withBlink) faceData.blinkDelta = readBlink(blink, faceData.positions.length / 3);
+  const eyeRims = withEyeRim ? readEyeRims(faceData) : null;
+
   const vertexSource = `#version 300 es
     layout(location = 0) in vec3 aPosition;
     layout(location = 1) in vec3 aNormal;
@@ -495,7 +413,7 @@ async function createEyeCastRenderer(canvas, assets) {
     uniform vec2 uHighlightGaze;
     ${withEyeRim ? `
       in vec3 vBindPosition;
-      uniform vec3 uRimPoints[${beveledRimEdges * 2}];
+      uniform vec3 uRimPoints[${eyeRims.points.length / 3}];
       uniform vec3 uRimLow[2];
       uniform vec3 uRimHigh[2];
       uniform mat3 uRimMetric;
@@ -512,14 +430,15 @@ async function createEyeCastRenderer(canvas, assets) {
         if ((uRimStrength == 0.0 && uRimAccent.a == 0.0)
             || any(lessThan(vBindPosition, uRimLow[eye] - uRimReach))
             || any(greaterThan(vBindPosition, uRimHigh[eye] + uRimReach))) return farDistance;
-        int start = eye * ${beveledRimEdges};
+        int start = eye == 0 ? 0 : ${eyeRims.count[0]};
+        int count = eye == 0 ? ${eyeRims.count[0]} : ${eyeRims.count[1]};
         // Native +X is on the viewer's left. Reflect the other eye's
         // distance metric to mirror the Z rotation across the face.
         vec3 mirror = vec3(eye == 0 ? 1.0 : -1.0, 1.0, 1.0);
         vec2 squared = farDistance * farDistance;
-        for (int i = 0; i < ${beveledRimEdges}; ++i) {
+        for (int i = 0; i < count; ++i) {
           vec3 a = uRimPoints[start + i];
-          vec3 b = uRimPoints[start + (i + 1) % ${beveledRimEdges}];
+          vec3 b = uRimPoints[start + (i + 1) % count];
           vec3 edge = b - a;
           vec3 relative = vBindPosition - a;
           if (uRimAccent.a > 0.0) {
@@ -687,19 +606,14 @@ async function createEyeCastRenderer(canvas, assets) {
     return value;
   }
 
-  const faceData = readFace(model);
-  if (withBlink) faceData.blinkDelta = readBlink(blink, faceData.positions.length / 3);
-  let faceMesh = faceData;
-  if (withEyeRim) {
-    const { face, points, low, high } = bevelEyeRims(faceData, readEyeRims(faceData));
-    faceMesh = face;
+  if (eyeRims) {
     gl.useProgram(program);
-    gl.uniform3fv(gl.getUniformLocation(program, "uRimPoints[0]"), points);
-    gl.uniform3fv(gl.getUniformLocation(program, "uRimLow[0]"), low);
-    gl.uniform3fv(gl.getUniformLocation(program, "uRimHigh[0]"), high);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimPoints[0]"), eyeRims.points);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimLow[0]"), eyeRims.low);
+    gl.uniform3fv(gl.getUniformLocation(program, "uRimHigh[0]"), eyeRims.high);
     gl.uniform3fv(gl.getUniformLocation(program, "uRimSkin"), linearTint("#daab93"));
   }
-  const face = mesh(faceMesh);
+  const face = mesh(faceData);
   const strokes = readStrokes(curves);
   const lashMarks = readLashes(lashes, faceData.blinkDelta);
   const decorations = (withBlink ? [lashMarks, ...strokes] : [...strokes, lashMarks])

@@ -5,7 +5,6 @@ use glam::{Mat3, Vec2, Vec3};
 
 use crate::mesh::FACE_MATERIAL;
 
-const RIM_EDGES: usize = 27;
 // One authored boundary vertex per eye, in EyeR then EyeL order.
 const SEEDS: [usize; 2] = [1756, 1763];
 const BLENDER_STRETCH: Vec3 = Vec3::new(4.0, 3.9, 0.8);
@@ -13,9 +12,10 @@ const VIEW_LEFT_ROTATION_DEG: f32 = -68.0;
 const WHITE_RADIUS: f32 = 0.00035;
 const FADE_RADIUS: f32 = 0.0022;
 const STRENGTH: f32 = 0.87;
+pub(super) const CONTOUR_REACH: f32 = 0.003;
 
 pub(super) struct EyeRim {
-    segments: [[Vec3; 2]; RIM_EDGES],
+    segments: Vec<[Vec3; 2]>,
     metric: Mat3,
     pub(super) triangles: Vec<RimTriangle>,
 }
@@ -29,19 +29,26 @@ pub(super) struct RimTriangle {
 
 impl EyeRim {
     pub(super) fn white_amount(&self, bind_position: Vec3) -> f32 {
-        let distance_squared = self
-            .segments
+        let distance = self.distance(bind_position, self.metric);
+        let fade = ((distance - WHITE_RADIUS) / (FADE_RADIUS - WHITE_RADIUS)).clamp(0.0, 1.0);
+        STRENGTH * (1.0 - fade * fade * (3.0 - 2.0 * fade))
+    }
+
+    pub(super) fn contour_distance(&self, bind_position: Vec3) -> f32 {
+        self.distance(bind_position, Mat3::IDENTITY)
+    }
+
+    fn distance(&self, bind_position: Vec3, metric: Mat3) -> f32 {
+        self.segments
             .iter()
             .map(|&[start, end]| {
-                let edge = self.metric * (end - start);
-                let relative = self.metric * (bind_position - start);
+                let edge = metric * (end - start);
+                let relative = metric * (bind_position - start);
                 let progress = (relative.dot(edge) / edge.length_squared()).clamp(0.0, 1.0);
                 (relative - progress * edge).length_squared()
             })
-            .fold(f32::INFINITY, f32::min);
-        let fade = ((distance_squared.sqrt() - WHITE_RADIUS) / (FADE_RADIUS - WHITE_RADIUS))
-            .clamp(0.0, 1.0);
-        STRENGTH * (1.0 - fade * fade * (3.0 - 2.0 * fade))
+            .fold(f32::INFINITY, f32::min)
+            .sqrt()
     }
 }
 
@@ -129,10 +136,10 @@ pub(super) fn load(
             .copied()
             .flatten()
             .context("missing eye rim seed")?;
-        let mut segments = [[Vec3::ZERO; 2]; RIM_EDGES];
+        let mut segments = Vec::new();
         let mut current = first;
         let mut previous = None;
-        for (index, segment) in segments.iter_mut().enumerate() {
+        loop {
             let &[a, b] = neighbors[current].as_slice() else {
                 anyhow::bail!("eye rim is not a single closed boundary");
             };
@@ -144,15 +151,19 @@ pub(super) fn load(
                 a.min(b)
             };
             ensure!(
-                (next == first) == (index + 1 == RIM_EDGES)
+                segments.len() < positions.len()
                     && positions[current].x * side > 0.0
                     && positions[current].z < -0.04,
                 "unexpected eye rim boundary"
             );
-            *segment = [positions[current], positions[next]];
+            segments.push([positions[current], positions[next]]);
+            if next == first {
+                break;
+            }
             previous = Some(current);
             current = next;
         }
+        ensure!(segments.len() >= 3, "incomplete eye rim boundary");
 
         // Native +X faces the viewer's left. Convert to Blender Z-up and
         // measure distances in each eye's rotated, unstretched space.
@@ -163,8 +174,12 @@ pub(super) fn load(
             * native_to_blender;
         let (sin, cos) = rotation.sin_cos();
         let Vec3 { x, y, z } = BLENDER_STRETCH;
-        let pad = FADE_RADIUS * Vec3::new((cos * x).hypot(sin * y), z, (sin * x).hypot(cos * y));
-        let bounds = segments.map(|[a, b]| [a.min(b) - pad, a.max(b) + pad]);
+        let pad = (FADE_RADIUS * Vec3::new((cos * x).hypot(sin * y), z, (sin * x).hypot(cos * y)))
+            .max(Vec3::splat(CONTOUR_REACH));
+        let bounds: Vec<_> = segments
+            .iter()
+            .map(|&[a, b]| [a.min(b) - pad, a.max(b) + pad])
+            .collect();
         let nearby = triangles
             .iter()
             .enumerate()
@@ -197,12 +212,17 @@ pub(super) fn load(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::{AUTHORED_FACE_TRIANGLES, AUTHORED_FACE_VERTICES};
 
     #[test]
     fn embedded_eye_rims_follow_two_closed_skin_apertures() {
-        let rims = load(crate::HUMANOID_GLB, 10..4181, 20..3466).unwrap();
+        let vertices = 10..10 + AUTHORED_FACE_VERTICES;
+        let triangles = 20..20 + AUTHORED_FACE_TRIANGLES;
+        let rims = load(crate::HUMANOID_GLB, vertices.clone(), triangles.clone()).unwrap();
         for (index, rim) in rims.iter().enumerate() {
-            for [first, next] in (0..RIM_EDGES).map(|i| [i, (i + 1) % RIM_EDGES]) {
+            let count = rim.segments.len();
+            assert_eq!(count, 48);
+            for [first, next] in (0..count).map(|i| [i, (i + 1) % count]) {
                 let [a, b] = rim.segments[first];
                 assert_eq!(b, rim.segments[next][0]);
                 assert_eq!(a.x.is_sign_negative(), index == 1);
@@ -210,11 +230,11 @@ mod tests {
                 assert_eq!(rim.white_amount(a + Vec3::Y * 0.1), 0.0);
             }
             assert!(rim.triangles.iter().all(|triangle| {
-                (20..3466).contains(&triangle.index)
+                triangles.contains(&triangle.index)
                     && triangle
                         .sources
                         .iter()
-                        .all(|source| (10..4181).contains(source))
+                        .all(|source| vertices.contains(source))
                     && triangle.uv.iter().all(|uv| uv.is_finite())
                     && triangle
                         .positions

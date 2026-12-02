@@ -180,6 +180,7 @@ impl Animation {
         let mut clip_rig = Self::load_rig(&asset, materials)?;
         animation.adapt_legacy_clip_hair(&mut clip_rig, materials);
         if avatar_glb == crate::HUMANOID_GLB {
+            animation.adapt_legacy_clip_face(&mut clip_rig, materials);
             animation.adapt_legacy_clip_body(&mut clip_rig, materials);
         }
         // Retargeted files can carry older positions and normals for the same skin.
@@ -564,10 +565,29 @@ impl Animation {
         }
     }
 
+    fn adapt_legacy_clip_face(&self, clip: &mut Self, materials: &[&str]) {
+        use crate::mesh::{
+            AUTHORED_FACE_VERTICES, FACE_MATERIAL, LEGACY_FACE_VERTICES, MOUTH_MATERIAL,
+        };
+
+        for (section, &material) in materials.iter().enumerate() {
+            if !matches!(material, FACE_MATERIAL | MOUTH_MATERIAL) {
+                continue;
+            }
+            let canonical = &self.sections[section].vertices;
+            let legacy = &mut clip.sections[section].vertices;
+            if canonical.len() == AUTHORED_FACE_VERTICES && legacy.len() == LEGACY_FACE_VERTICES {
+                // Face Skin and Face Mouth share the accessor. Preserve the old
+                // skin records in both sections for the compatibility check.
+                legacy.extend_from_slice(&canonical[LEGACY_FACE_VERTICES..]);
+            }
+        }
+    }
+
     fn adapt_legacy_clip_body(&self, clip: &mut Self, materials: &[&str]) {
         use crate::mesh::{
-            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_WITH_TOENAILS,
-            LEGACY_BODY_VERTICES,
+            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_BEFORE_TORSO,
+            BODY_VERTICES_WITH_TOENAILS, LEGACY_BODY_VERTICES,
         };
 
         let Some(body) = materials.iter().position(|&name| name == BODY_MATERIAL) else {
@@ -588,10 +608,10 @@ impl Animation {
         }
         if matches!(
             legacy.len(),
-            LEGACY_BODY_VERTICES | BODY_VERTICES_WITH_TOENAILS
+            LEGACY_BODY_VERTICES | BODY_VERTICES_WITH_TOENAILS | BODY_VERTICES_BEFORE_TORSO
         ) && canonical.len() == AUTHORED_BODY_VERTICES
         {
-            // Installed clips can predate the added toes, leg vertices, or both.
+            // Installed clips can predate the added toes, leg, or torso vertices.
             // Their existing skin records are still checked against the embedded rig.
             legacy.extend_from_slice(&canonical[legacy.len()..]);
         }
@@ -1190,17 +1210,58 @@ mod tests {
     }
 
     #[test]
+    fn legacy_motion_fills_both_face_sections_and_still_checks_their_old_skin() {
+        use crate::mesh::{
+            AUTHORED_FACE_VERTICES, BODY_MATERIAL, FACE_MATERIAL, LEGACY_FACE_VERTICES,
+            MOUTH_MATERIAL,
+        };
+
+        let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
+        let materials = [MOUTH_MATERIAL, BODY_MATERIAL, FACE_MATERIAL];
+        let canonical = Animation::load_rig(&asset, &materials).unwrap();
+        let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
+        for section in [0, 2] {
+            assert_eq!(
+                legacy.sections[section].vertices.len(),
+                AUTHORED_FACE_VERTICES
+            );
+            legacy.sections[section]
+                .vertices
+                .truncate(LEGACY_FACE_VERTICES);
+        }
+        assert!(!canonical.compatible_rig(&legacy));
+        canonical.adapt_legacy_clip_face(&mut legacy, &materials);
+        assert!(canonical.compatible_rig(&legacy));
+
+        legacy.sections[0].vertices.truncate(LEGACY_FACE_VERTICES);
+        let weight = legacy.sections[0].vertices[LEGACY_FACE_VERTICES - 1]
+            .weights
+            .iter_mut()
+            .find(|weight| **weight > 0.0)
+            .unwrap();
+        *weight *= 0.5;
+        canonical.adapt_legacy_clip_face(&mut legacy, &materials);
+        assert!(!canonical.matches_rig(&legacy, |a, b| {
+            a.joints == b.joints && a.weights == b.weights
+        }));
+    }
+
+    #[test]
     fn legacy_motion_fills_known_body_suffixes_and_still_checks_the_existing_skin() {
         use crate::mesh::{
-            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_WITH_TOENAILS,
-            LEGACY_BODY_VERTICES,
+            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_BEFORE_TORSO,
+            BODY_VERTICES_WITH_TOENAILS, LEGACY_BODY_VERTICES,
         };
 
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let materials = [BODY_MATERIAL];
         let canonical = Animation::load_rig(&asset, &materials).unwrap();
         assert_eq!(canonical.sections[0].vertices.len(), AUTHORED_BODY_VERTICES);
-        for prefix in [LEGACY_BODY_VERTICES, BODY_VERTICES_WITH_TOENAILS] {
+        for prefix in [
+            LEGACY_BODY_VERTICES,
+            BODY_VERTICES_WITH_TOENAILS,
+            BODY_VERTICES_BEFORE_TORSO,
+        ] {
             let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
             legacy.sections[0].vertices.truncate(prefix);
             assert!(!canonical.compatible_rig(&legacy));
@@ -1226,11 +1287,12 @@ mod tests {
 
     #[test]
     fn authored_leg_uv_seams_share_skin_weights() {
-        use crate::mesh::{BODY_MATERIAL, BODY_VERTICES_WITH_TOENAILS};
+        use crate::mesh::{BODY_MATERIAL, BODY_VERTICES_BEFORE_TORSO, BODY_VERTICES_WITH_TOENAILS};
 
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
         let rig = Animation::load_rig(&asset, &[BODY_MATERIAL]).unwrap();
-        let leg = &rig.sections[0].vertices[BODY_VERTICES_WITH_TOENAILS..];
+        let leg =
+            &rig.sections[0].vertices[BODY_VERTICES_WITH_TOENAILS..BODY_VERTICES_BEFORE_TORSO];
         let mut seam_pairs = 0;
         for (index, vertex) in leg.iter().enumerate() {
             for other in leg[..index]
@@ -1359,7 +1421,7 @@ mod tests {
             assert!(hand.y < arm.y - 0.4);
         }
 
-        let body_start = 4_171;
+        let body_start = crate::mesh::AUTHORED_FACE_VERTICES;
         let hair_start = body_start + crate::mesh::AUTHORED_BODY_VERTICES;
         assert_eq!(neutral.len(), hair_start + HAIR_VERTICES);
         let dip = animation.sample_with_normals(0.64);

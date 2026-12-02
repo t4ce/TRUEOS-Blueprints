@@ -85,9 +85,14 @@ impl MouthMotion {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::mesh::AUTHORED_FACE_VERTICES;
 
     fn motion() -> MouthMotion {
-        MouthMotion::new(0..4_171, 15_079..19_250).unwrap()
+        MouthMotion::new(
+            0..AUTHORED_FACE_VERTICES,
+            16_000..16_000 + AUTHORED_FACE_VERTICES,
+        )
+        .unwrap()
     }
 
     #[test]

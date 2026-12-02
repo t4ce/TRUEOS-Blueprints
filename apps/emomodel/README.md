@@ -357,10 +357,14 @@ the opposite side.
 Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
 The Face Skin around each eye opening has a narrow white cosmetic tint. It
 fades into the surrounding skin and follows the eyelids during blinks.
+The soft-pink inner contour is blended into the same eye-rim texture. Its
+width follows the Tab camera glide, gaining 1 px in Portrait and 2 px in
+Face and Rear Hair, with 5% less tint strength per added pixel.
 Adjust the three stretches and Z rotation or compare pink and white contours
 at the eyelid opening in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
-The eye previews use three segments per aperture edge with a small bevel at
-each join.
+The native renderer and eye studies follow the hand-shaped Face Skin eye
+openings, with 48 edges per eye. Blink and expression offsets cover the
+added eyelid vertices.
 Step through the [blink study](studies/eyes/eye-blink.html) and toggle the lid
 strokes and lash triangles individually. Its Upper brow follow slider scales
 the motion sampled from the face skin under the two upper brow curves.
@@ -449,16 +453,16 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,326 triangles in three meshes and six material sections.
+The GLB contains 22,400 triangles in three meshes and six material sections.
 The `csurface` shell contributes 230 opaque triangles, including small rim
 faces that follow the original outline at the curl joins. The 15 front curls
 contribute 693 triangles with authored UVs for their alpha cutouts. The
 retained bind positions pin the curls while they flex and keep the hair
 compatible with installed motion clips.
 Body skin uses the welded `AvatarSample_B-Hair-body-weld-review.blend` as its
-base geometry, with the spine adjustments and revised upper-leg topology from
-`source/AvatarSample_B.blend`. The updated patch takes its skin weights from
-the corresponding surface in the native rig. The GLB preserves separate
+base geometry, with the spine, upper-leg, and upper-torso edits from
+`source/AvatarSample_B.blend`. New control vertices take their skin weights
+from the corresponding surface in the native rig. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer
 compacts the vertices referenced by each draw. The 54 humanoid node mappings
 are in `extras.humanoidBones`. The GLB stores the rig hierarchy, joint weights,
@@ -466,7 +470,7 @@ and inverse bind matrices. TRUEOS reads that rig and applies joint poses at
 runtime. The authoring `.blend` contains the modeling meshes and curves. The
 GLB uses plain materials and carries no textures, morph targets, or animation
 clips. Blink and mouth morphs ship as separate vertex-offset assets. The body
-and face sections total 13,666 triangles and can be selected
+and face sections total 13,740 triangles and can be selected
 for a body-only preview. The twenty authored `SurfCircle` outlines fill in
 opaque white. The fingernails follow their fingertip joints, and the toenails
 follow their foot's ToeBase joint. The toe outlines are `F1/12` through

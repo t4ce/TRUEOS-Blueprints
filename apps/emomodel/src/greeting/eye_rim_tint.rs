@@ -13,12 +13,46 @@ pub(super) const WIDTH: usize = 96;
 const TILE_HEIGHT: usize = 64;
 pub(super) const HEIGHT: usize = 2 * TILE_HEIGHT;
 const PADDING: usize = 2;
+const CONTOUR_WIDTH: f32 = 0.00042;
+const CONTOUR_COLOR: [u8; 3] = [245, 169, 189];
+const CONTOUR_STRENGTH: f32 = 0.60;
+const MAX_TEXEL_FEATHER: f32 = 0.00065;
+
+#[derive(Clone, Copy)]
+pub(super) struct InnerContour {
+    width: f32,
+    camera_feather: f32,
+    strength: f32,
+}
+
+impl InnerContour {
+    pub(super) fn new(pixels_per_meter: f32, extra_px: f32) -> Self {
+        let meters_per_pixel = pixels_per_meter.max(1.0).recip();
+        Self {
+            width: (CONTOUR_WIDTH + extra_px * meters_per_pixel)
+                .min(eye_rim::CONTOUR_REACH - MAX_TEXEL_FEATHER),
+            camera_feather: (0.5 * meters_per_pixel).clamp(0.000055, 0.00018),
+            strength: CONTOUR_STRENGTH * (1.0 - 0.05 * extra_px),
+        }
+    }
+
+    fn amount(self, distance: f32, texel_feather: f32) -> f32 {
+        let feather = self.camera_feather.max(texel_feather);
+        if distance >= self.width + feather {
+            return 0.0;
+        }
+        let t = ((distance - self.width + feather) / (2.0 * feather)).max(0.0);
+        self.strength * (1.0 - t * t * (3.0 - 2.0 * t))
+    }
+}
 
 #[derive(Clone, Copy)]
 struct Sample {
     triangle: usize,
     weights: Vec3,
     white: f32,
+    contour_distance: f32,
+    contour_feather: f32,
 }
 
 struct Tile {
@@ -32,6 +66,7 @@ struct Tile {
 pub(super) struct EyeRimTint {
     tiles: [Tile; 2],
     white_channels: [[u8; 3]; 256],
+    contour_channels: [[u8; 3]; 256],
 }
 
 impl EyeRimTint {
@@ -42,6 +77,7 @@ impl EyeRimTint {
     ) -> Result<Self> {
         let [right, left] = eye_rim::load(glb, face_vertices, face_triangles)?;
         let base = linear_rgb(SKIN_SRGB);
+        let contour_scale = linear_rgb(CONTOUR_COLOR) / base;
         let white_channels = std::array::from_fn(|value| {
             // Replace the skin pigment with white in linear light. The lookup
             // preserves the original light intensity and tint at render time.
@@ -50,6 +86,9 @@ impl EyeRimTint {
         Ok(Self {
             tiles: [Tile::new(right)?, Tile::new(left)?],
             white_channels,
+            contour_channels: std::array::from_fn(|value| {
+                encode_rgb(linear_rgb([value as u8; 3]) * contour_scale)
+            }),
         })
     }
 
@@ -87,6 +126,7 @@ impl EyeRimTint {
         atlas: &mut [u8],
         [width, height]: [usize; 2],
         [left, top]: [usize; 2],
+        contour: InnerContour,
         shade_uv: impl Fn(usize) -> [f32; 2],
     ) {
         let dimensions = Vec2::new(width as f32, height as f32);
@@ -107,11 +147,15 @@ impl EyeRimTint {
                     (uv.y as usize).min(height - 1) * width + (uv.x as usize).min(width - 1);
                 let target = (top + index / WIDTH) * width + left + index % WIDTH;
                 let mut color = pixels[source];
-                if sample.white > 0.0 {
+                let accent = contour.amount(sample.contour_distance, sample.contour_feather);
+                if sample.white > 0.0 || accent > 0.0 {
                     for (channel, byte) in color[..3].iter_mut().enumerate() {
+                        let source = usize::from(*byte);
                         let lit = f32::from(*byte);
-                        let white = f32::from(self.white_channels[usize::from(*byte)][channel]);
-                        *byte = (lit + (white - lit) * sample.white).round() as u8;
+                        let white = f32::from(self.white_channels[source][channel]);
+                        let skin = lit + (white - lit) * sample.white;
+                        let ink = f32::from(self.contour_channels[source][channel]);
+                        *byte = (skin + (ink - skin) * accent).round() as u8;
                     }
                 }
                 pixels[target] = color;
@@ -142,6 +186,11 @@ impl Tile {
             if area.abs() < f32::EPSILON {
                 continue;
             }
+            let [p, q, r] = triangle.positions;
+            let dx = ((q - p) * ac.y - (r - p) * ab.y) / area;
+            let dy = ((r - p) * ab.x - (q - p) * ac.x) / area;
+            // Pre-filter the narrow stripe for the nearest-sampled atlas.
+            let contour_feather = (0.5 * (dx.length() + dy.length())).min(MAX_TEXEL_FEATHER);
             let low = a.min(b).min(c) - Vec2::splat(0.5);
             let high = a.max(b).max(c) - Vec2::splat(0.5);
             for y in low.y.ceil() as usize..(high.y.floor() as usize + 1).min(TILE_HEIGHT) {
@@ -152,11 +201,13 @@ impl Tile {
                     let u = 1.0 - v - w;
                     let destination = &mut raster[y * WIDTH + x];
                     if destination.is_none() && u.min(v).min(w) >= -1e-5 {
-                        let [a, b, c] = triangle.positions;
+                        let position = p * u + q * v + r * w;
                         *destination = Some(Sample {
                             triangle: slot,
                             weights: Vec3::new(u, v, w),
-                            white: rim.white_amount(a * u + b * v + c * w),
+                            white: rim.white_amount(position),
+                            contour_distance: rim.contour_distance(position),
+                            contour_feather,
                         });
                     }
                 }
@@ -204,12 +255,15 @@ fn nearest_sample(raster: &[Option<Sample>], index: usize) -> Option<Sample> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{HUMANOID_GLB, mesh::FACE_MATERIAL};
+    use crate::{
+        HUMANOID_GLB,
+        mesh::{AUTHORED_FACE_TRIANGLES, AUTHORED_FACE_VERTICES, FACE_MATERIAL},
+    };
 
     #[test]
     fn both_eye_rim_tiles_fade_and_keep_the_authored_triangle_order() {
-        let face_vertices = 10..4181;
-        let face_triangles = 20..3466;
+        let face_vertices = 10..10 + AUTHORED_FACE_VERTICES;
+        let face_triangles = 20..20 + AUTHORED_FACE_TRIANGLES;
         let mut tint =
             EyeRimTint::new(HUMANOID_GLB, face_vertices.clone(), face_triangles.clone()).unwrap();
         let asset = gltf::Gltf::from_slice(HUMANOID_GLB).unwrap();
@@ -263,9 +317,24 @@ mod tests {
         let white = [white[0], white[1], white[2], skin[3]];
         let mut atlas = vec![outside; width * height];
         atlas[0] = skin;
-        tint.write(atlas.as_flattened_mut(), [width, height], [1, 1], |_| {
-            [0.0, 0.0]
-        });
+        let contour = InnerContour::new(1_000.0, 2.0);
+        let write = |tint: &mut EyeRimTint, atlas: &mut [[u8; 4]], contour| {
+            tint.write(
+                atlas.as_flattened_mut(),
+                [width, height],
+                [1, 1],
+                contour,
+                |_| [0.0, 0.0],
+            );
+        };
+        write(
+            &mut tint,
+            &mut atlas,
+            InnerContour {
+                strength: 0.0,
+                ..contour
+            },
+        );
 
         for top in [1, TILE_HEIGHT + 1] {
             let tile: Vec<_> = (top..top + TILE_HEIGHT)
@@ -284,5 +353,23 @@ mod tests {
                 }
             }
         }
+        let previous = atlas.clone();
+        write(&mut tint, &mut atlas, contour);
+        assert!(
+            atlas
+                .iter()
+                .zip(&previous)
+                .any(|(new, old)| new[1] < old[1])
+        );
+        assert!(
+            atlas
+                .iter()
+                .zip(&previous)
+                .all(|(new, old)| new[3] == old[3])
+        );
+        let far = InnerContour::new(2_000.0, 0.0);
+        let near = InnerContour::new(2_000.0, 2.0);
+        assert!(((near.width - far.width) * 2_000.0 - 2.0).abs() < 1e-6);
+        assert!((near.strength / far.strength - 0.9).abs() < 1e-6);
     }
 }

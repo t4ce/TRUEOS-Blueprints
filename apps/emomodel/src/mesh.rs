@@ -7,7 +7,6 @@ use crate::autobs::{ARC_LIMIT, BASE_YAW, CAMERA_PITCH, camera_back, view_back};
 pub(super) const HAIR_MATERIAL: &str = "N00_000_Hair_00_HAIR_01 (Instance)";
 pub(super) const BODY_MATERIAL: &str = "N00_000_00_Body_00_SKIN (Instance)";
 pub(super) const FACE_MATERIAL: &str = "N00_000_00_Face_00_SKIN (Instance)";
-#[cfg(any(target_os = "trueos", test))]
 pub(super) const MOUTH_MATERIAL: &str = "N00_000_00_FaceMouth_00_FACE (Instance)";
 #[cfg(any(target_os = "trueos", test))]
 const MOUTH_TRIANGLES: usize = 1_696;
@@ -31,8 +30,10 @@ const BACK_HAIR_SKIN: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair
 #[cfg(any(target_os = "trueos", test))]
 const BACK_HAIR_FACE: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair-face.bin");
 #[cfg(any(target_os = "trueos", test))]
-const AUTHORED_FACE_TRIANGLES: usize = 3_446;
-const BODY_TRIANGLES_BEFORE_TOENAILS: usize = 9_980;
+pub(super) const AUTHORED_FACE_TRIANGLES: usize = 3_488;
+pub(super) const LEGACY_FACE_VERTICES: usize = 4_171;
+pub(super) const AUTHORED_FACE_VERTICES: usize = LEGACY_FACE_VERTICES + 42;
+const BODY_TRIANGLES_BEFORE_TOENAILS: usize = 10_012;
 #[cfg(any(target_os = "trueos", test))]
 const AUTHORED_BODY_TRIANGLES: usize =
     BODY_TRIANGLES_BEFORE_TOENAILS + TOENAIL_COUNT * WHITE_NAIL_FAN_TRIANGLES;
@@ -48,7 +49,8 @@ pub(super) const NAIL_OUTLINE_VERTICES: usize = WHITE_NAIL_FAN_TRIANGLES + 1;
 pub(super) const LEGACY_BODY_VERTICES: usize = 8_535;
 pub(super) const BODY_VERTICES_WITH_TOENAILS: usize =
     LEGACY_BODY_VERTICES + TOENAIL_COUNT * NAIL_OUTLINE_VERTICES;
-pub(super) const AUTHORED_BODY_VERTICES: usize = BODY_VERTICES_WITH_TOENAILS + 34;
+pub(super) const BODY_VERTICES_BEFORE_TORSO: usize = BODY_VERTICES_WITH_TOENAILS + 34;
+pub(super) const AUTHORED_BODY_VERTICES: usize = BODY_VERTICES_BEFORE_TORSO + 46;
 #[cfg(any(target_os = "trueos", test))]
 const _: () = assert!(BACK_HAIR_SKIN.len() == BODY_TRIANGLES_BEFORE_TOENAILS.div_ceil(8));
 #[cfg(any(target_os = "trueos", test))]
@@ -690,12 +692,12 @@ mod tests {
         let asset = gltf::Gltf::from_slice(glb).unwrap();
         let mut source_indices = Vec::new();
         let mut positions = Vec::new();
-        let hair_vertex_start = 4_171 + AUTHORED_BODY_VERTICES;
-        for (material, first_vertex) in
-            PREVIEW_MATERIALS
-                .into_iter()
-                .zip([0, 4_171, hair_vertex_start as u32])
-        {
+        let hair_vertex_start = AUTHORED_FACE_VERTICES + AUTHORED_BODY_VERTICES;
+        for (material, first_vertex) in PREVIEW_MATERIALS.into_iter().zip([
+            0,
+            AUTHORED_FACE_VERTICES as u32,
+            hair_vertex_start as u32,
+        ]) {
             let primitive = asset
                 .meshes()
                 .flat_map(|mesh| mesh.primitives())

@@ -8,7 +8,15 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from build_eye_blink import ASSETS, LID_EDGE_MIDPOINTS, PREVIOUS_LID_POSITIONS, Face
+from build_eye_blink import (
+    ASSETS,
+    LID_EDGE_MIDPOINTS,
+    PREVIOUS_LID_POSITIONS,
+    Face,
+    float_vector,
+    interpolate,
+    lid_transfer,
+)
 from build_mouth_motion import (
     MOUTH_CORNER_ROWS,
     MOUTH_CORNER_TOLERANCE,
@@ -35,8 +43,8 @@ def mean_point(first, second):
     return tuple((a + b) * 0.5 for a, b in zip(first, second, strict=True))
 
 
-def face_regions(source, target):
-    if len(source.positions) != len(target.positions):
+def face_regions(source, target, prefix):
+    if len(source.positions) != prefix:
         raise ValueError("stock and native face vertex layout sizes differ")
     source.indices("FaceMouth")  # Check the face and oral primitives share attributes.
     target.indices("FaceMouth")
@@ -50,7 +58,7 @@ def face_regions(source, target):
     if any(source.positions[index] != target.positions[index] for index in oral):
         raise ValueError("stock and native oral bind positions differ")
 
-    skin = set(target.indices("Face"))
+    skin = {index for index in target.indices("Face") if index < prefix}
     if skin - set(source.indices("Face")) or skin & oral:
         raise ValueError("native face indices lack a corresponding stock layout")
     eyes = (set(source.indices("EyeIris")) | set(target.indices("EyeIris"))
@@ -61,10 +69,10 @@ def face_regions(source, target):
     return skin, oral
 
 
-def verify_face_bind(source, target, skin):
+def verify_face_bind(source, positions, skin):
     for index in skin - LID_EDGE_MIDPOINTS.keys():
         stock = source.positions[index]
-        native = target.positions[index]
+        native = positions[index]
         tolerance = 0.0
         if index in MOUTH_CORNER_ROWS:
             tolerance = MOUTH_CORNER_TOLERANCE
@@ -77,8 +85,8 @@ def verify_face_bind(source, target, skin):
     for index, (first, second) in LID_EDGE_MIDPOINTS.items():
         if not {index, first, second} <= skin:
             raise ValueError(f"missing refined eyelid edge at vertex {index}")
-        midpoint = mean_point(target.positions[first], target.positions[second])
-        if not math.dist(target.positions[index], midpoint) <= LID_MIDPOINT_TOLERANCE:
+        midpoint = mean_point(positions[first], positions[second])
+        if not math.dist(positions[index], midpoint) <= LID_MIDPOINT_TOLERANCE:
             raise ValueError(f"refined eyelid vertex {index} no longer matches its edge")
 
 
@@ -105,8 +113,10 @@ def stock_presets(source):
 
 
 def face_expressions(source, target):
-    skin, oral = face_regions(source, target)
-    verify_face_bind(source, target, skin)
+    prefix, moved, added = lid_transfer(target)
+    skin, oral = face_regions(source, target, prefix)
+    positions = [moved.get(index, point) for index, point in enumerate(target.positions[:prefix])]
+    verify_face_bind(source, positions, skin)
     indices = sorted(skin | oral)
 
     groups = []
@@ -116,12 +126,16 @@ def face_expressions(source, target):
             # displacement and retain the current sculpted bind position.
             deltas[index] = mean_point(deltas[first], deltas[second])
         records = {index: deltas[index] for index in indices if any(deltas[index])}
+        for index, (first, second, amount) in added.items():
+            delta = interpolate(float_vector(deltas[first]), float_vector(deltas[second]), amount)
+            if any(delta):
+                records[index] = delta
         if not records or not all(0 < math.hypot(*delta) < 0.04 for delta in records.values()):
             raise ValueError(f"missing or invalid {label} offsets")
         groups.append(records)
 
     affected = set().union(*groups)
-    require_head_skin(source, affected - LID_EDGE_MIDPOINTS.keys())
+    require_head_skin(source, affected - LID_EDGE_MIDPOINTS.keys() - added.keys())
     require_head_skin(target, affected)
     return groups
 
@@ -136,7 +150,7 @@ def main():
     data = bytearray()
     for (label, _, _), records in zip(PRESETS, groups, strict=True):
         data.extend(COUNT.pack(len(records)))
-        data.extend(b"".join(VERTEX.pack(index, *delta) for index, delta in records.items()))
+        data.extend(b"".join(VERTEX.pack(index, *delta) for index, delta in sorted(records.items())))
         print(f"{label}: {len(records)} vertices")
     args.output.write_bytes(data)
 

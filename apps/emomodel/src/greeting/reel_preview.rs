@@ -17,7 +17,7 @@ use super::{
     eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
     eye_lash_triangles::{self, EyeLashTriangles},
     eye_motion::EyeMotion,
-    eye_rim_tint::{self, EyeRimTint},
+    eye_rim_tint::{self, EyeRimTint, InnerContour},
     eye_sprite::{self, EyeSprite},
     face_expressions::FaceExpressions,
     face_lighting::{self, FaceLighting},
@@ -2280,6 +2280,10 @@ impl<'a> Preview<'a> {
             &mut self.texture,
             [width as usize, height as usize],
             [EYE_RIM_COLUMN, LIGHT_ROW],
+            InnerContour::new(
+                view_projection.row(1).truncate().length() * viewport.1.max(1) as f32 * 0.5,
+                camera_pose.eye_contour_extra_px(),
+            ),
             |index| self.skin_uvs[index],
         );
         phases.skin_ns = clock::monotonic_nanos() - skin_started;
