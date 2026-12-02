@@ -215,6 +215,7 @@ pub(super) fn clip_strokes(
     indices: impl FnMut([u32; 6]),
 ) -> u32 {
     let half_viewport = 0.5 * Vec2::new(viewport.0.max(1) as f32, viewport.1.max(1) as f32);
+    let units_per_pixel = (view.row(1).truncate().length() * half_viewport.y).recip();
     // Scale only the width above the one-pixel tip floor.
     let width_boost = (CLOSE_UP_ROOT_WIDTH_PX - ROOT_LINE_WIDTH_PX) / (ROOT_LINE_WIDTH_PX - 1.0);
     expand_strokes::<true>(
@@ -227,6 +228,7 @@ pub(super) fn clip_strokes(
             .extend(0.0)
         },
         (0.5 / half_viewport).extend(0.0),
+        units_per_pixel,
         width_boost * close_up,
         first_vertex,
         vertex,
@@ -247,6 +249,7 @@ pub(super) fn world_strokes(
         |point| point,
         |delta| delta.cross(view_back).normalize_or_zero(),
         Vec3::splat(units_per_pixel * 0.5),
+        units_per_pixel,
         0.0,
         first_vertex,
         |position, color, _| vertex(position, color),
@@ -259,17 +262,20 @@ fn expand_strokes<const LIVE: bool>(
     project: impl Fn(Vec3) -> Vec3,
     side: impl Fn(Vec3) -> Vec3,
     half_pixel: Vec3,
+    units_per_pixel: f32,
     width_boost: f32,
     mut next_vertex: u32,
     mut vertex: impl FnMut(Vec3, [u8; 3], f32),
     mut indices: impl FnMut([u32; 6]),
 ) -> u32 {
+    let ribbon_width = |width: f32| {
+        let width = width.clamp(1.0, ROOT_LINE_WIDTH_PX);
+        width + (width - 1.0) * width_boost
+    };
     let mut pair = |point: Vec3, width: f32, normal: Vec3, stroke: &HairLine, progress: f32| {
         // The native opaque depth pass uses fractional stroke coverage for
         // the five-link fade. Live MSAA resolves the subpixel edges.
-        let width = width.clamp(1.0, ROOT_LINE_WIDTH_PX);
-        let width = width + (width - 1.0) * width_boost;
-        let offset = normal * half_pixel * width * stroke.opacity;
+        let offset = normal * half_pixel * ribbon_width(width) * stroke.opacity;
         let shade = if LIVE {
             color_coordinate(progress, stroke.root_fade_start)
         } else {
@@ -283,13 +289,20 @@ fn expand_strokes<const LIVE: bool>(
     };
     let mut previous: Option<(&HairLine, Vec3, u32)> = None;
     for (index, stroke) in strokes.iter().enumerate() {
-        let start = project(stroke.start);
+        let joined = previous.filter(|(line, _, _)| line.end == stroke.start);
+        let mut start = stroke.start;
+        if joined.is_none() {
+            // Tuck the drawn root toward world (0, 0) in XY before projection.
+            let radius =
+                0.5 * units_per_pixel * ribbon_width(stroke.start_width_px) * stroke.opacity;
+            start -= start.truncate().clamp_length_max(radius).extend(0.0);
+        }
+        let start = project(start);
         let end = project(stroke.end);
         let midpoint = stroke.midpoint.map(&project);
         let [start_offset, midpoint_offset, end_offset] = stroke.highlight_offset;
         let start_side = side(midpoint.unwrap_or(end) - start);
         let end_side = midpoint.map_or(start_side, |point| side(end - point));
-        let joined = previous.filter(|(line, _, _)| line.end == stroke.start);
         let start_join = joined.map_or(start_side, |(_, before, _)| join(before, start_side));
         let end_join = strokes
             .get(index + 1)

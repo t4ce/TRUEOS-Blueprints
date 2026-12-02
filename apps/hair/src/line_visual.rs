@@ -2,8 +2,9 @@ use glam::{Mat4, Vec3};
 
 use crate::{
     HairCurve, ROOT_SRGB,
-    guide_followers::{FOLLOWERS_PER_GUIDE, for_each_follower_line},
+    guide_followers::{FOLLOWERS_PER_GUIDE, follower_mix, for_each_follower_line},
     guide_neighbors::{GuideNeighbors, is_accent_guide},
+    hair_roots::AnchorSurface,
     hair_rope::{MAX_SEGMENTS, rod_rest_units},
     obstacle::{BODY_OBSTACLES, Ellipsoid, HAIR_CLEARANCE, HEAD, preview_body_contact},
     tip_rounding::{
@@ -13,7 +14,9 @@ use crate::{
 
 pub const ROOT_LINE_WIDTH_PX: f32 = 3.0;
 pub const FOLLOWER_DRIFT_HZ: f32 = 0.55;
-pub const MAX_LINE_PIECES_PER_GUIDE: usize = (MAX_SEGMENTS + 1 + 6) * (1 + FOLLOWERS_PER_GUIDE);
+// Anchored followers can add two chords from the scalp to their staggered starts.
+pub const MAX_LINE_PIECES_PER_GUIDE: usize =
+    (MAX_SEGMENTS + 1 + 6) * (1 + FOLLOWERS_PER_GUIDE) + 2 * FOLLOWERS_PER_GUIDE;
 // Representative lit midtone sampled from the authored side locks.
 pub const ACCENT_HAIR_SRGB: [u8; 3] = [92, 78, 111];
 pub const HIGHLIGHT_BAND_HALF_WIDTH: f32 = 0.04;
@@ -72,9 +75,26 @@ pub struct BackHairLines {
     pub strokes: Vec<HairLine>,
     roots: Vec<Vec3>,
     neighbors: Option<GuideNeighbors>,
+    anchor_surface: Option<AnchorSurface>,
+    follower_roots: Vec<[Option<FollowerRoot>; FOLLOWERS_PER_GUIDE]>,
+}
+
+#[derive(Clone, Copy)]
+struct FollowerRoot {
+    position: Vec3,
+    mix: f32,
 }
 
 impl BackHairLines {
+    /// Begin follower lines on the authored scalp surface and extend them to
+    /// their staggered positions along the solved guides.
+    pub fn with_scalp_followers() -> anyhow::Result<Self> {
+        Ok(Self {
+            anchor_surface: Some(AnchorSurface::load()?),
+            ..Self::default()
+        })
+    }
+
     /// Build the display strokes in world space from a complete guide pose.
     /// A retained animation may sample one family per stride to fit its mesh budget.
     pub fn rebuild(&mut self, curves: &[HairCurve], phase: f32, stride: usize) {
@@ -188,7 +208,27 @@ impl BackHairLines {
         {
             self.roots.clear();
             self.roots.extend((0..guide_count).map(|i| points_at(i)[0]));
-            self.neighbors = Some(GuideNeighbors::new(&self.roots));
+            let neighbors = GuideNeighbors::new(&self.roots);
+            if let Some(surface) = &self.anchor_surface {
+                // Cache bind-space roots so their placement follows the head pose.
+                self.follower_roots = self
+                    .roots
+                    .iter()
+                    .enumerate()
+                    .map(|(index, root)| {
+                        let nearest = neighbors.for_guide(index);
+                        std::array::from_fn(|rank| {
+                            nearest[rank].map(|neighbor| {
+                                let mix = follower_mix(index, rank);
+                                let position =
+                                    surface.closest_point(root.lerp(self.roots[neighbor], mix));
+                                FollowerRoot { position, mix }
+                            })
+                        })
+                    })
+                    .collect();
+            }
+            self.neighbors = Some(neighbors);
         }
         let neighbors = self.neighbors.as_ref().unwrap();
         let half_width = self
@@ -233,38 +273,56 @@ impl BackHairLines {
                 ROOT_LINE_WIDTH_PX
                     - (ROOT_LINE_WIDTH_PX - 1.0) * (progress - TAPER_START) * taper_scale
             };
-            let mut draw_strand = |points: &mut [StrandPoint], root| {
-                smooth_root_knots(points, root);
-                let first = self.strokes.len();
-                let pieces = for_each_rounded_span(points, root, |from, to, mid, tip_link| {
-                    let midpoint_progress =
-                        mid.map_or((from.progress + to.progress) * 0.5, |p| p.progress);
-                    self.strokes.push(HairLine {
-                        start: project(index, from),
-                        end: project(index, to),
-                        midpoint: mid.map(|point| project(index, point)),
-                        start_width_px: width(from.progress),
-                        end_width_px: width(to.progress),
-                        midpoint_width_px: width(midpoint_progress),
-                        color,
-                        opacity: tip_opacity(tip_link),
-                        highlight_offset: highlight_center.map_or([1.0; 3], |center| {
-                            [
-                                from.progress - center,
-                                midpoint_progress - center,
-                                to.progress - center,
-                            ]
-                        }),
-                        root_fade_start,
-                    });
-                });
-                pieces
-                    + if sun_angle.is_some() {
-                        round_shoulder_contact(&mut self.strokes, first, &shoulder_contact)
+            let mut draw_strand =
+                |points: &mut [StrandPoint], root, extension: Option<[Vec3; 2]>| {
+                    smooth_root_knots(points, root);
+                    let first = self.strokes.len() + usize::from(extension.is_some());
+                    let mut emit =
+                        |from: StrandPoint, to: StrandPoint, mid: Option<StrandPoint>, tip_link| {
+                            let midpoint_progress =
+                                mid.map_or((from.progress + to.progress) * 0.5, |p| p.progress);
+                            self.strokes.push(HairLine {
+                                start: project(index, from),
+                                end: project(index, to),
+                                midpoint: mid.map(|point| project(index, point)),
+                                start_width_px: width(from.progress),
+                                end_width_px: width(to.progress),
+                                midpoint_width_px: width(midpoint_progress),
+                                color,
+                                opacity: tip_opacity(tip_link),
+                                highlight_offset: highlight_center.map_or([1.0; 3], |center| {
+                                    [
+                                        from.progress - center,
+                                        midpoint_progress - center,
+                                        to.progress - center,
+                                    ]
+                                }),
+                                root_fade_start,
+                            });
+                        };
+                    let extension_pieces = if let Some([scalp, launch]) = extension {
+                        let at_root = |position| StrandPoint {
+                            position,
+                            progress: 0.0,
+                        };
+                        emit(
+                            at_root(scalp),
+                            points[0],
+                            Some(at_root(launch)),
+                            TIP_ALPHA_LINKS,
+                        );
+                        2
                     } else {
                         0
-                    }
-            };
+                    };
+                    let pieces = extension_pieces + for_each_rounded_span(points, root, emit);
+                    pieces
+                        + if sun_angle.is_some() {
+                            round_shoulder_contact(&mut self.strokes, first, &shoulder_contact)
+                        } else {
+                            0
+                        }
+                };
 
             for (knot, (&position, vertex)) in points.iter().zip(&mut strand).enumerate() {
                 *vertex = StrandPoint {
@@ -277,15 +335,17 @@ impl BackHairLines {
                 RootRounding::Launch {
                     fade_links: TIP_ALPHA_LINKS,
                 },
+                None,
             );
             for (rank, neighbor) in neighbors.for_guide(index).into_iter().enumerate() {
                 if let Some(neighbor) = neighbor {
+                    let neighbor = points_at(neighbor);
                     let mut count = 0;
                     for_each_follower_line(
                         index,
                         rank,
                         points,
-                        points_at(neighbor),
+                        neighbor,
                         phase,
                         follower_sway,
                         |start, end, from, to| {
@@ -303,7 +363,15 @@ impl BackHairLines {
                             count += 1;
                         },
                     );
-                    counts[1] += draw_strand(&mut strand[..count], RootRounding::Follower);
+                    if count > 0 {
+                        let extension = self
+                            .follower_roots
+                            .get(index)
+                            .and_then(|roots| roots[rank])
+                            .map(|root| [root.position, points[1].lerp(neighbor[1], root.mix)]);
+                        counts[1] +=
+                            draw_strand(&mut strand[..count], RootRounding::Follower, extension);
+                    }
                 }
             }
         }
@@ -575,6 +643,51 @@ mod tests {
                 .iter()
                 .any(|line| line.color == ACCENT_HAIR_SRGB)
         );
+    }
+
+    #[test]
+    fn scalp_followers_extend_the_existing_strands_from_the_posed_surface() {
+        let head = Mat4::from_rotation_translation(
+            glam::Quat::from_rotation_z(0.35),
+            Vec3::new(0.08, 0.04, -0.02),
+        );
+        let hair = BackHair::new(head).unwrap();
+        let mut pose = Vec::new();
+        hair.append_pose(&mut pose);
+        let mut baseline = BackHairLines::default();
+        let mut anchored = BackHairLines::with_scalp_followers().unwrap();
+        for lines in [&mut baseline, &mut anchored] {
+            lines.rebuild_live(&pose, 0.0, SunAngle::Preset(0), 1.0, |_| false);
+        }
+
+        let surface = AnchorSurface::load().unwrap();
+        let to_bind = head.inverse();
+        let mut attached = 0;
+        let at_tip = |line: &HairLine| line.opacity == FINAL_TIP_ALPHA;
+        for (index, (original, extended)) in baseline
+            .strokes
+            .split_inclusive(at_tip)
+            .zip(anchored.strokes.split_inclusive(at_tip))
+            .enumerate()
+        {
+            let added = usize::from(index % (1 + FOLLOWERS_PER_GUIDE) != 0);
+            assert_eq!(extended.len(), original.len() + added);
+            if added == 1 {
+                let extension = extended[0];
+                let root = to_bind.transform_point3(extension.start);
+                assert!(root.abs_diff_eq(surface.closest_point(root), 1e-6));
+                assert_eq!(extension.end, original[0].start);
+                assert!(extension.midpoint.is_some());
+                attached += 1;
+            }
+            for (before, after) in original.iter().zip(&extended[added..]) {
+                assert_eq!(
+                    (before.start, before.midpoint, before.end),
+                    (after.start, after.midpoint, after.end)
+                );
+            }
+        }
+        assert_eq!(attached, hair.guide_count() * FOLLOWERS_PER_GUIDE);
     }
 
     #[test]

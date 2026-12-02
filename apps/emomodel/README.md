@@ -86,13 +86,12 @@ The eight side curls, four hairband ribbons, and front locks `shc1–shc7` and
 `hc1–hc8` flex with that airflow and lag slightly behind the animated head.
 The front locks bend independently, with 33% more left–right flex and pinned
 joins to static hair. The dangling star moves with its ribbon.
-The live preview samples the original body atlas colors at full source
-resolution on `Curl1`–`Curl8` and the front locks. The simplified `csurface`
-cap samples a projection of the original crown, baked into the same atlas.
-The hair texture shares the eye detail's indexed draw and is uploaded once at
-startup. Press top-row `7` in the avatar window to switch short hair between
-its original texture and palette colors. Keep the same view, window size,
-and MSAA for both samples.
+Short hair, including the cap, curls, and front locks, starts with the purple
+hair-root color under the scene lights. The hairband starts with its dark
+fabric color under those same lights. Press top-row `7` in the avatar window
+to switch both to their authored textures and back. The textured hairband
+shows its painted pattern and clasp. The hair texture includes the projected
+crown and the original source texels for the curls and front locks.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, the hair texture, or active MSAA
 changes.
@@ -171,8 +170,9 @@ panel and source, then the face close-up to inspect the sweep.
 colors for comparison, using the original skin texels from the bundled
 4096 × 4096 PNG. The mouth interior keeps its separate materials. Turn Face
 texture off to see the face with regular per-vertex shading and the selected
-lighting effects. The skin beneath the back hair uses body shading in either
-setting, including Hair shadow and Window light where they reach.
+lighting effects. The scalp beneath the back hair keeps the hair-root color
+and receives the same lights as the body, including Hair shadow and Window
+light where they reach.
 
 Keep the view, drawable size, and MSAA setting fixed when comparing lighting
 combinations or the authored texture. Shell3 starts a new frame-time sample
@@ -403,8 +403,8 @@ The 225 bending-rod guides start at the authored anchor surface, follow the
 animated head, and settle under gravity against the posed body. Crossed strips
 carry the atlas-derived purple palette and taper into one- and two-pixel tip
 strokes with staggered lengths and an extra high offshoot. The scalp and bangs
-use their original geometry with a matching root color. The masked skin
-triangles under the strands use the same material as the rest of the body.
+use their original geometry with a matching root color. The masked scalp
+triangles under the strands use the hair-root base color with scene lighting.
 The original hair colors are still in the body atlas.
 
 Skin, Reel, Greeting, and Butterfly render all guides live. Base Color bakes

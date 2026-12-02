@@ -17,6 +17,12 @@ const TIP_SWAY: f32 = 0.001;
 const TWO_TONE_MIX_BOOST: f32 = 1.25;
 const MAX_FOLLOWER_MIX: f32 = 0.475;
 
+pub(crate) fn follower_mix(index: usize, neighbor_rank: usize) -> f32 {
+    // Keep reciprocal followers on opposite sides of the midpoint.
+    let mix = 0.27 + 0.16 * unit_hash(follower_seed(index, neighbor_rank) ^ 0x4e09_a6d1);
+    (mix * TWO_TONE_MIX_BOOST).min(MAX_FOLLOWER_MIX)
+}
+
 pub(crate) fn for_each_follower_line(
     index: usize,
     neighbor_rank: usize,
@@ -35,13 +41,8 @@ pub(crate) fn for_each_follower_line(
     let neighbor = &neighbor[1..];
     let segments = source.len() - 1;
     let rest_length = rod_rest_units(segments, segments);
-    let seed = (index as u32)
-        .wrapping_mul(FOLLOWERS_PER_GUIDE as u32)
-        .wrapping_add(neighbor_rank as u32);
-    // Keep the blend on the source side of the midpoint so reciprocal links
-    // occupy different positions between the same two guides.
-    let mix = 0.27 + 0.16 * unit_hash(seed ^ 0x4e09_a6d1);
-    let mix = (mix * TWO_TONE_MIX_BOOST).min(MAX_FOLLOWER_MIX);
+    let seed = follower_seed(index, neighbor_rank);
+    let mix = follower_mix(index, neighbor_rank);
     let blend_at = |progress| {
         sample_split_rod(source, progress).lerp(sample_split_rod(neighbor, progress), mix)
     };
@@ -85,6 +86,12 @@ pub(crate) fn for_each_follower_line(
     }
     emit(previous, tip + sway, previous_progress, end_progress);
     segments - first_knot + 1
+}
+
+fn follower_seed(index: usize, neighbor_rank: usize) -> u32 {
+    (index as u32)
+        .wrapping_mul(FOLLOWERS_PER_GUIDE as u32)
+        .wrapping_add(neighbor_rank as u32)
 }
 
 fn unit_hash(mut seed: u32) -> f32 {

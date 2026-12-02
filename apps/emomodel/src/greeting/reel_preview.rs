@@ -80,6 +80,8 @@ const SKY_COLUMN: usize = 0;
 const SPARK_COLUMN: usize = SKY_COLUMN + sky_palette::WIDTH;
 const SPARK_SIZE: usize = 8;
 const DRESS_FIREFLY_COLUMN: usize = SPARK_COLUMN + SPARK_SIZE;
+const SCALP_COLUMN: usize = DRESS_FIREFLY_COLUMN + sky_palette::WIDTH;
+const BAND_COLOR_COLUMN: usize = SCALP_COLUMN + sky_palette::WIDTH;
 const SPARK_SCREEN_SCALE: f32 = 4.0;
 const SPARK_EDGE: [Vec2; 8] = [
     Vec2::X,
@@ -148,7 +150,7 @@ const SWORD_FRAMING: Framing = Framing {
 };
 
 const _: () = assert!(LIGHT_ROW + eye_rim_tint::HEIGHT <= EYE_ROW);
-const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(BAND_COLOR_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
@@ -585,6 +587,8 @@ pub(super) struct Preview<'a> {
     skin_materials: Option<Vec<Material>>,
     skin_contours: [SkinContour; 2],
     sky_palette: sky_palette::Palette,
+    scalp_palette: sky_palette::Palette,
+    band_palette: sky_palette::Palette,
     dress: Dress,
     dress_ramp: Vec<u8>,
     dress_firefly_palette: sky_palette::Palette,
@@ -967,7 +971,7 @@ impl<'a> Preview<'a> {
             hair_stars,
             short_hair,
             hair_cutout,
-            hair_texture_enabled: true,
+            hair_texture_enabled: false,
             eye_curves,
             lash_triangles,
             iris,
@@ -979,14 +983,16 @@ impl<'a> Preview<'a> {
             upper_body_bind,
             hair,
             drape: Vec::with_capacity(strand_count),
-            hair_lines: BackHairLines::default(),
+            hair_lines: BackHairLines::with_scalp_followers()?,
             previous_pose: None,
             feet,
             hands,
             contacts: floor::Atlas::new(1),
             skin_materials,
             skin_contours,
-            sky_palette: sky_palette::Palette::new(Key::Neutral),
+            sky_palette: sky_palette::Palette::for_surface(Levels::default().skin_tone.rgb()),
+            scalp_palette: sky_palette::Palette::for_surface(back_hair::LINE_COLORS[0]),
+            band_palette: sky_palette::Palette::for_surface(hairband::FABRIC_SRGB),
             dress,
             dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
             dress_firefly_palette: sky_palette::Palette::for_firefly(dress::PINK),
@@ -1818,7 +1824,8 @@ impl<'a> Preview<'a> {
             [left_heel, left_toe, right_heel, right_toe],
             self.hands.sample(pose.positions),
         );
-        let textured_hair = self.hair_texture_enabled && hair_power == 0.0;
+        let textured_band = self.hair_texture_enabled;
+        let textured_hair = textured_band && hair_power == 0.0;
         let textured_face = self.lighting_experiments.face_texture;
         let atlas_widths: &[usize] = if textured_face {
             &[face_texture::ATLAS_WIDTH]
@@ -1885,9 +1892,17 @@ impl<'a> Preview<'a> {
             let start = SHORT_HAIR_COLOR_ROW * stride + SHORT_HAIR_COLOR_COLUMN * 4;
             self.texture[start..start + texels.len()].copy_from_slice(texels);
         }
+        let firefly_colors = fire.map(|light| light.colors);
         self.sky_palette
-            .update_skin(levels.skin_tone, sky.key, fire.map(|light| light.colors));
+            .update_surface(levels.skin_tone.rgb(), sky.key, firefly_colors);
+        self.scalp_palette
+            .update_surface(hair_colors[0], sky.key, firefly_colors);
+        if !textured_band {
+            self.band_palette.update(sky.key, firefly_colors);
+        }
         let skin_palette = &self.sky_palette;
+        let scalp_palette = &self.scalp_palette;
+        let band_palette = &self.band_palette;
         let [left_eye, right_eye] =
             self.iris
                 .live_tiles(pose.head_from_bind, eyes, sky, pupil::expansion(pupil_area));
@@ -1905,7 +1920,22 @@ impl<'a> Preview<'a> {
                 right_eye,
             ),
             (SKY_COLUMN, EYE_ROW, sky_palette::WIDTH, &skin_palette.rgba),
-            (0, HAIRBAND_ROW, hairband::WIDTH, self.hairband.rgba()),
+            (
+                SCALP_COLUMN,
+                EYE_ROW,
+                sky_palette::WIDTH,
+                &scalp_palette.rgba,
+            ),
+            if textured_band {
+                (0, HAIRBAND_ROW, hairband::WIDTH, self.hairband.rgba())
+            } else {
+                (
+                    BAND_COLOR_COLUMN,
+                    EYE_ROW,
+                    sky_palette::WIDTH,
+                    &band_palette.rgba,
+                )
+            },
         ] {
             for (row, colors) in pixels.chunks_exact(source_width * 4).enumerate() {
                 let start = (start_row + row) * stride + column * 4;
@@ -1918,14 +1948,16 @@ impl<'a> Preview<'a> {
             self.texture[start..start + pixels.len()].copy_from_slice(pixels);
         }
         let accessory_started = clock::monotonic_nanos();
-        self.hairband.shade(
-            &mut self.texture,
-            stride,
-            [0, HAIRBAND_ROW],
-            |index| self.short_hair.normal_at(index, pose.normals),
-            back,
-            sky,
-        );
+        if textured_band {
+            self.hairband.shade(
+                &mut self.texture,
+                stride,
+                [0, HAIRBAND_ROW],
+                |index| self.short_hair.normal_at(index, pose.normals),
+                back,
+                sky,
+            );
+        }
         phases.accessory_ns = clock::monotonic_nanos() - accessory_started;
         if window.is_some() {
             set_swatch(
@@ -2014,10 +2046,7 @@ impl<'a> Preview<'a> {
             std::array::from_fn(|slot| palette.swatch(slot));
         let diffuse_direction = sky.key_direction();
         let lighting = Lighting::with_key(diffuse_direction, back);
-        let skin = self
-            .skin_materials
-            .as_deref()
-            .map(|materials| (materials, &lighting));
+        let skin = self.skin_materials.as_deref();
         let skin_started = clock::monotonic_nanos();
         let mouth_opening = self.mouth.amount(now_ns);
         let position_at = |index| {
@@ -2069,18 +2098,23 @@ impl<'a> Preview<'a> {
             });
         let face_range = &self.mesh.material_vertices[0];
         let half = (diffuse_direction + back).normalize_or_zero();
-        let base = skin_palette.base;
         let ambient = if skin.is_some() {
             skin_study::AMBIENT
         } else {
             light::AMBIENT
         };
-        let ambient_color = base * ambient;
-        let skin_light = |index: usize, position: Vec3, normal: Vec3, face_skin: bool| {
+        let lit_surface_uv = |position: Vec3,
+                              normal: Vec3,
+                              material: Option<Material>,
+                              face_skin: bool,
+                              palette: &sky_palette::Palette,
+                              column: usize| {
+            let base = palette.base;
+            let ambient_color = base * ambient;
             let sheen = self.lighting_experiments.face_light && face_skin;
             let direct_key = if key_mix > 0.0 {
-                let energy = if let Some((materials, lighting)) = &skin {
-                    skin_study::light_rgb(lighting.energy(normal, materials[index]))
+                let energy = if let Some(material) = material {
+                    skin_study::light_rgb(lighting.energy(normal, material))
                 } else {
                     Vec3::splat(light::diffuse_energy(normal, diffuse_direction))
                 };
@@ -2106,23 +2140,34 @@ impl<'a> Preview<'a> {
                 }
                 direct * (fire.gain * fire.mix)
             });
-            face_lighting::Surface {
-                position,
-                normal,
-                color: sky.environment(normal, base, ambient_color + direct_key + fire_direct),
-                direct_key,
-            }
-        };
-        let project_light = |surface: face_lighting::Surface, shadow_strength: f32| {
-            let mut color = surface.color;
+            let mut color = sky.environment(normal, base, ambient_color + direct_key + fire_direct);
             if let Some(shadow) = shadow {
-                let occlusion = 1.0 - shadow.visibility(surface.position, surface.normal);
-                color -= surface.direct_key * (shadow_strength * occlusion);
+                let occlusion = 1.0 - shadow.visibility(position, normal);
+                let shadow_strength = if face_skin { 0.40 } else { 0.30 };
+                color -= direct_key * (shadow_strength * occlusion);
             }
             if let Some(window) = &window {
-                color += base * window.irradiance(surface.position, surface.normal);
+                color += base * window.irradiance(position, normal);
             }
-            color
+            let [u, v] = palette.coordinates(color);
+            [
+                (column as f32 + u) / width as f32,
+                (EYE_ROW as f32 + v) / height as f32,
+            ]
+        };
+        let lit_skin_uv = |index: usize,
+                           position: Vec3,
+                           face_skin: bool,
+                           palette: &sky_palette::Palette,
+                           column: usize| {
+            lit_surface_uv(
+                position,
+                Vec3::from_array(pose.normals[index]),
+                skin.map(|materials| materials[index]),
+                face_skin,
+                palette,
+                column,
+            )
         };
         self.vertices.clear();
         let output = &mut self.vertices;
@@ -2152,20 +2197,31 @@ impl<'a> Preview<'a> {
                 (SHORT_HAIR_COLOR_ROW as f32 + 0.5) / height as f32,
             ]
         };
-        let shade_hair = |index| {
+        let hair_normal = |index| Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
+        let lit_hair_uv = |position, normal| {
             if hair_power > 0.0 {
-                let normal = Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
                 powered_hair_uv(normal)
-            } else if textured_hair && let Some(texel) = self.short_hair.texture_texel_at(index) {
-                hair_uv(texel)
             } else {
-                swatches[0]
+                lit_surface_uv(
+                    position,
+                    normal,
+                    skin.map(|_| Material::HAIR),
+                    false,
+                    scalp_palette,
+                    SCALP_COLUMN,
+                )
             }
         };
         let shade_uv = |index: usize, position: Vec3, face_skin: bool| {
             if let Some(slot) = self.material_slots[index] {
                 if slot == 0 {
-                    return shade_hair(index);
+                    return if textured_hair {
+                        self.short_hair
+                            .texture_texel_at(index)
+                            .map_or(swatches[0], hair_uv)
+                    } else {
+                        lit_hair_uv(position, hair_normal(index))
+                    };
                 }
                 if matches!(
                     slot,
@@ -2189,19 +2245,7 @@ impl<'a> Preview<'a> {
                 }
                 swatches[slot]
             } else {
-                let normal = Vec3::from_array(pose.normals[index]);
-                let surface = skin_light(index, position, normal, face_skin);
-                let color = if shadow.is_some() || window.is_some() {
-                    let shadow_strength = if face_skin { 0.40 } else { 0.30 };
-                    project_light(surface, shadow_strength)
-                } else {
-                    surface.color
-                };
-                let [u, v] = skin_palette.coordinates(color);
-                [
-                    (SKY_COLUMN as f32 + u) / width as f32,
-                    (EYE_ROW as f32 + v) / height as f32,
-                ]
+                lit_skin_uv(index, position, face_skin, skin_palette, SKY_COLUMN)
             }
         };
         let dimensions = Vec2::new(width as f32, height as f32);
@@ -2214,7 +2258,10 @@ impl<'a> Preview<'a> {
         }
         for &index in &self.source_vertices[self.back_hair_skin_start..] {
             let position = Vec3::from_array(position_at(index));
-            append(position, shade_uv(index, position, false));
+            append(
+                position,
+                lit_skin_uv(index, position, false, scalp_palette, SCALP_COLUMN),
+            );
         }
         self.body_tint.write_tiles(
             &mut self.texture,
@@ -2246,24 +2293,20 @@ impl<'a> Preview<'a> {
             };
             append(Vec3::from_array(position_at(index)), uv);
         }
-        if hair_power > 0.0 {
+        if textured_hair {
+            for (position, uv) in self.hair_cutout.vertices_at(hair_position) {
+                let uv = short_hair_texture::texel(uv).map_or(swatches[0], hair_uv);
+                append(Vec3::from_array(position), uv);
+            }
+        } else {
             let hair_positions = self
                 .hair_cutout
                 .interpolate(|index| Vec3::from_array(hair_position(index)));
-            let hair_uvs = self
+            let hair_normals = self
                 .hair_cutout
-                .interpolate(|index| Vec2::from_array(shade_hair(hair_start + index)));
-            for (position, uv) in hair_positions.zip(hair_uvs) {
-                append(position, uv.to_array());
-            }
-        } else {
-            for (position, uv) in self.hair_cutout.vertices_at(hair_position) {
-                let uv = if textured_hair {
-                    short_hair_texture::texel(uv).map_or(swatches[0], hair_uv)
-                } else {
-                    swatches[0]
-                };
-                append(Vec3::from_array(position), uv);
+                .interpolate(|index| hair_normal(hair_start + index));
+            for (position, normal) in hair_positions.zip(hair_normals) {
+                append(position, lit_hair_uv(position, normal.normalize_or_zero()));
             }
         }
         let posed_eyes = self.iris.posed(
@@ -2289,15 +2332,33 @@ impl<'a> Preview<'a> {
         {
             append(position, eye_black);
         }
-        for (position, [u, v]) in self
+        let band_vertices = self
             .hairband
-            .vertices_at(|index| self.short_hair.position_at(index, pose.positions))
-        {
-            let uv = [
-                u * hairband::WIDTH as f32 / width as f32,
-                (HAIRBAND_ROW as f32 + v * hairband::HEIGHT as f32) / height as f32,
-            ];
-            append(Vec3::from_array(position), uv);
+            .vertices_at(|index| self.short_hair.position_at(index, pose.positions));
+        if textured_band {
+            for (position, [u, v]) in band_vertices {
+                let uv = [
+                    u * hairband::WIDTH as f32 / width as f32,
+                    (HAIRBAND_ROW as f32 + v * hairband::HEIGHT as f32) / height as f32,
+                ];
+                append(Vec3::from_array(position), uv);
+            }
+        } else {
+            let band_normals = self
+                .hairband
+                .normals_at(|index| self.short_hair.normal_at(index, pose.normals));
+            for ((position, _), normal) in band_vertices.zip(band_normals) {
+                let position = Vec3::from_array(position);
+                let uv = lit_surface_uv(
+                    position,
+                    normal,
+                    skin.map(|_| Material::FABRIC),
+                    false,
+                    band_palette,
+                    BAND_COLOR_COLUMN,
+                );
+                append(position, uv);
+            }
         }
         let metal_half = (diffuse_direction + back).normalize_or_zero();
         for (position, normal) in self.hair_stars.vertices(|index| {

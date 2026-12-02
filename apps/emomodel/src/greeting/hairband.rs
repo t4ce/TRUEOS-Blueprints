@@ -17,6 +17,8 @@ use super::sky_light::{SkyLight, encode_rgb, linear_rgb};
 
 pub(super) const WIDTH: usize = 215;
 pub(super) const HEIGHT: usize = 268;
+// Dominant opaque fabric color in the authored band image.
+pub(super) const FABRIC_SRGB: [u8; 3] = [21, 17, 18];
 const PNG: &[u8] = include_bytes!("../../assets/AvatarSample_B-hairband.png");
 const CUTOUT: &[u8] = include_bytes!("../../assets/AvatarSample_B-hairband-cutout.bin");
 const BAND_TRIANGLES: Range<usize> = 34..HAIR_ACCESSORY_TRIANGLES;
@@ -122,6 +124,15 @@ impl Hairband {
 
     pub(super) fn rgba(&self) -> &[u8] {
         &self.rgba
+    }
+
+    pub(super) fn normals_at(
+        &self,
+        normal_at: impl Fn(usize) -> [f32; 3],
+    ) -> impl Iterator<Item = Vec3> {
+        self.cutout
+            .interpolate(move |index| Vec3::from_array(normal_at(index)))
+            .map(Vec3::normalize_or_zero)
     }
 
     pub(super) fn shade(

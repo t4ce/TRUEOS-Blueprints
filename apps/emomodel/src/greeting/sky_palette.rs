@@ -30,7 +30,7 @@ const ALIGNED_FIREFLY_MIN_TINT: f32 =
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PaletteSource {
-    Skin(SkinTone),
+    Surface([u8; 3]),
     Material([u8; 3]),
 }
 
@@ -47,8 +47,8 @@ pub(super) struct Palette {
 }
 
 impl Palette {
-    pub(super) fn new(key: Key) -> Self {
-        Self::with_firefly(PaletteSource::Skin(SkinTone::Default), key, None)
+    pub(super) fn for_surface(rgb: [u8; 3]) -> Self {
+        Self::with_firefly(PaletteSource::Surface(rgb), Key::Neutral, None)
     }
 
     pub(super) fn for_firefly(rgb: [u8; 3]) -> Self {
@@ -59,10 +59,10 @@ impl Palette {
 
     fn with_firefly(source: PaletteSource, key: Key, firefly: Option<[[u8; 3]; 2]>) -> Self {
         let (base, min_firefly_tint, tint_scale) = match source {
-            PaletteSource::Skin(tone) => {
-                let base = linear_rgb(tone.rgb());
-                // Match the tint resolution to the skin's brightness. A fixed
-                // tint step would dominate the darker presets in shadow.
+            PaletteSource::Surface(rgb) => {
+                let base = linear_rgb(rgb);
+                // Match tint resolution to the base color's brightness. A fixed
+                // tint step would dominate dark materials in shadow.
                 let tint_scale = base.dot(LUMA) / linear_rgb(SKIN_SRGB).dot(LUMA);
                 (base, MIN_FIREFLY_TINT, tint_scale)
             }
@@ -134,8 +134,8 @@ impl Palette {
         self.update_source(self.source, key, firefly);
     }
 
-    pub(super) fn update_skin(&mut self, tone: SkinTone, key: Key, firefly: Option<[[u8; 3]; 2]>) {
-        self.update_source(PaletteSource::Skin(tone), key, firefly);
+    pub(super) fn update_surface(&mut self, rgb: [u8; 3], key: Key, firefly: Option<[[u8; 3]; 2]>) {
+        self.update_source(PaletteSource::Surface(rgb), key, firefly);
     }
 
     fn update_source(&mut self, source: PaletteSource, key: Key, firefly: Option<[[u8; 3]; 2]>) {

@@ -854,7 +854,7 @@ impl AvatarRenderer {
             .collect();
         let [hair_vertex_count, hair_index_count] = RetainedHair::capacity(strand_count);
         let mut retained_hair = RetainedHair {
-            lines: BackHairLines::default(),
+            lines: BackHairLines::with_scalp_followers()?,
             view_back: back,
             units_per_pixel: mesh.pixels_per_unit.recip(),
             palette_extent,
@@ -1650,7 +1650,7 @@ async fn play(
                                     receipts.clear();
                                     fps = PresentedFps::default();
                                     clear_fps = true;
-                                    report(format_args!("avatar hair texture enabled={enabled}"));
+                                    report(format_args!("avatar short hair and hairband textures enabled={enabled}"));
                                 }
                             }
                             TAB => {
