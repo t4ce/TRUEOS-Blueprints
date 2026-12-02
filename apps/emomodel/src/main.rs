@@ -48,6 +48,7 @@ mod greeting {
     mod heart_arm;
     mod light_sword;
     mod light_sword_pose;
+    mod lighting_shadow;
     mod live_butterfly;
     mod metal_wire;
     mod mouth_motion;
@@ -65,6 +66,8 @@ mod greeting {
     mod skin_contour;
     mod skirt_heart;
     pub(super) mod sky_light;
+    mod socks;
+    mod window_light;
 }
 #[cfg(any(target_os = "trueos", test))]
 mod greeting_motion;
@@ -87,8 +90,6 @@ mod short_hair_texture;
 #[cfg(all(test, not(target_os = "trueos")))]
 #[path = "greeting/skin_study.rs"]
 mod skin_study;
-#[cfg(any(target_os = "trueos", test))]
-mod top;
 
 const HUMANOID_FILE: &str = "AvatarSample_B.glb";
 const HUMANOID_GLB: &[u8] = include_bytes!("../assets/AvatarSample_B.glb");
@@ -356,7 +357,7 @@ async fn run() -> Result<()> {
             }
             "--help" | "-h" => {
                 println!(
-                    "emomodel [--root PATH] [--msaa 1|2|4] [--eyes amethyst|nebula|doll] [show | skin | reel | greeting | butterfly | base-color | status | setup [auto|8m|32m|4m] | mesh]\n\nBare launch on TRUEOS opens skin.\nskin uses 100% roughness and loops the locally installed motion reel.\nreel plays the same loop with a smooth diffuse key. greeting plays only the opening.\nInstall motions/01.glb through motions/07.glb under the asset root for the full reel.\nInstall motions/02.glb for the opening alone.\nRight-click in the animated preview to choose clothing or restore the original appearance.\nPress Space to step black bottoms from a minimal slip to a high waist and knee-length legs.\nskin and reel default to 4x MSAA on supported GPUs. Use --msaa 1 for single-sample rendering.\nAnimated previews select one random Lily eye style per launch. Use --eyes to select a style.\nIn the avatar window, press Tab to cycle through full pose, portrait, face, and rear hair views.\nMove the pointer vertically in the rear hair view to scan from roots to tips.\nSkin, reel, and greeting start in the face close-up.\nPress top-row 1 to draw a Butterfly or 2 to toggle Saiyajin. Lico Run starts graph-driven dance.\nClick the live avatar to play a facial reaction. Reactions also play at random intervals.\nPress J in the live avatar window to open or close the mouth.\nPress top-row 7 to switch short hair between its original texture and palette colors.\nPress top-row 8 in skin, reel, or greeting to start or exit the light-sword scene.\nThe butterfly command opens the drawing preview directly.\nshow opens the static humanoid mesh in UI4.\nbase-color uses the original 4096-pixel face and body PNGs supplied in --root.\nHost launch defaults to status.\nmesh installs the embedded AvatarSample_B.glb offline.\nsetup also installs the mesh, then prepares the requested model bundle.\nsetup auto tries 8m, then 32m, then 4m.\n32m is the larger alternative; 4m is the smaller fallback, not claimed equally accurate.\nDownloads pinned weights, tokenizer, and config to /apps/emomodel.\nactive.json identifies the selected complete bundle; no inference service is started."
+                    "emomodel [--root PATH] [--msaa 1|2|4] [--eyes amethyst|nebula|doll] [show | skin | reel | greeting | butterfly | base-color | status | setup [auto|8m|32m|4m] | mesh]\n\nBare launch on TRUEOS opens skin.\nskin uses 100% roughness and loops the locally installed motion reel.\nreel plays the same loop with a smooth diffuse key. greeting plays only the opening.\nInstall motions/01.glb through motions/07.glb under the asset root for the full reel.\nInstall motions/02.glb for the opening alone.\nPress Space in the avatar window to roll and immediately apply a new length for the plain white socks.\nskin and reel default to 4x MSAA on supported GPUs. Use --msaa 1 for single-sample rendering.\nAnimated previews select one random Lily eye style per launch. Use --eyes to select a style.\nIn the avatar window, press Tab to cycle through full pose, portrait, face, and rear hair views.\nMove the pointer vertically in the rear hair view to scan from roots to tips.\nSkin, reel, and greeting start in the face close-up.\nPress top-row 1 to draw a Butterfly or 2 to toggle Saiyajin. Lico Run starts graph-driven dance.\nClick the live avatar to play a facial reaction. Reactions also play at random intervals.\nPress J in the live avatar window to open or close the mouth.\nPress top-row 7 to switch short hair between its original texture and palette colors.\nPress top-row 8 in skin, reel, or greeting to start or exit the light-sword scene.\nThe butterfly command opens the drawing preview directly.\nshow opens the static humanoid mesh in UI4.\nbase-color uses the original 4096-pixel face and body PNGs supplied in --root.\nHost launch defaults to status.\nmesh installs the embedded AvatarSample_B.glb offline.\nsetup also installs the mesh, then prepares the requested model bundle.\nsetup auto tries 8m, then 32m, then 4m.\n32m is the larger alternative; 4m is the smaller fallback, not claimed equally accurate.\nDownloads pinned weights, tokenizer, and config to /apps/emomodel.\nactive.json identifies the selected complete bundle; no inference service is started."
                 );
                 return Ok(());
             }

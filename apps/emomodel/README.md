@@ -85,8 +85,8 @@ startup. Press top-row `7` in the avatar window to switch short hair between
 its original texture and palette colors. Keep the same view, window size,
 and MSAA for both samples.
 The top-right FPS readout counts frames presented by UI4 over roughly one
-second and starts a fresh sample when Hair, the hair texture, Trim light, or
-active MSAA changes.
+second and starts a fresh sample when Hair, the hair texture, or active MSAA
+changes.
 On wider terminals it also shows the MSAA mode used by the presented frames.
 The frame budget rows average CPU preparation, buffer upload, and the native
 draw call over the same sample window. The CPU row breaks out pose sampling,
@@ -105,25 +105,21 @@ on the floor, and it arcs into her hand. After she closes her grip, a yellow bla
 extends from one end. Press `8` again to resume playback and restore the previous
 camera view. The prop adds up to 26 triangles to the existing avatar draw.
 
-Press `Space` in `skin`, `greeting`, or `reel` to roll a matching pastel shirt
-and socks with black pants. One in four rolls uses a darker shade of the same
-pastel for the pants. The roll picks one sleeve length, one pant leg length,
-and a separate waist height. The first roll fades in the smallest outfit using
-skin-tone fabric and the rolled ribbon colors, then grows and colors the
-fabric over the rest of the 1.75-second transition. Later rolls shrink the
-current outfit before growing into the next fit and palette.
+Press `Space` in the avatar window to roll a new length for the plain white
+socks. Each press applies one of eleven cuff heights immediately, spanning
+11.5 to 78 cm above the bind-pose floor.
 
 When **Saiyajin** mode is enabled, number-row `2` starts it in the avatar
 window. The observer sweeps around the avatar for seven seconds, rising behind
 her before settling front-on. At 4.5 seconds, as the camera sweeps around her
-side, the outfit rolls to orange with navy trim and a small lightning badge
-over 2.2 seconds.
-The opaque display backdrop starts fading from its current color to sky blue
-at the same cue. The blue stays after the flight until the display color is
-changed again. After the orbit and outfit change finish, an updraft lifts the
-hair as it turns two shades of yellow and the headband fixation eases to
-zero. The avatar rises into a V stance, curls both fists, then lowers her arms
-while hovering.
+side, the opaque display backdrop starts fading to sky blue and her socks
+turn navy. She keeps the rolled length or wears a temporary mid-length pair
+if she has no socks yet. On exit, rolled socks turn white and keep any
+length chosen with `Space` during the scene. The temporary pair disappears.
+The blue backdrop stays after the flight until the display color changes
+again. After the orbit, an updraft lifts the hair as it turns two shades of
+yellow and the headband fixation eases to zero. The avatar rises into a V
+stance, curls both fists, then lowers her arms while hovering.
 In the idle hover, both arms sway between 5° and 10° farther out, easing
 through both turnarounds. Every 2–4 seconds, they pause for 0.5–1 second or
 sway at half speed for two seconds. The opening updraft gives four pulses at
@@ -142,48 +138,30 @@ After 7.5 seconds in the final hover, a gold cloud curls in and parks beneath
 her feet. Over 2.6 seconds she eases into the opening Greeting crouch as the
 aura fades. The wind and transformed hair carry through the ride. She turns
 as the cloud flies out of view, curves back near center, then jumps back into
-her hover. The sequence restores the previous playback and outfit after the
-landing. Press `2` again at any point to exit early.
+her hover. The sequence restores the previous playback after the landing.
+Press `2` again at any point to exit early.
 
 In the normal `skin`, `greeting`, or `reel` scene, press top-row `6` in the
 avatar window to loop the bundled Plask motion capture in a full-body view.
 Press `6` again to resume the previous playback and camera preset. The loop
 skips the export's calibration pose and blends the end back to the start.
 
-The sock roll adds a 20% margin on each side of the partial-overlap range.
-The cuffs slide together as they meet. The waistband fades as the pants
-extend under the shirt hem. Separated pant cuffs and the waistband use
-half-width off-white ribbons with dark edges and staggered gray stitches.
-Use `[` and `]` for the left leg, `{` and `}` for the right leg, and `-` and
-`=` to lower or raise the waist.
+The lighting experiments start off in Shell3. Use `Tab` in the avatar window
+to select the face close-up. **Face light** (`l`) adds a skin sheen using the
+posed vertex normals and the existing palette. **Hair shadow** (`b`) builds a
+CPU depth map from the posed fringe and face, then shades a 96 × 160 face tile
+and nearby skin under the chin. **Shadow drift** (`v`) slowly shifts the shadow
+direction while Hair shadow is on.
 
-Press `B` to add low ballet flats and cycle their pastel color. The same
-toe cap, heel wrap, and open instep follow the foot mesh in every color.
-The flats keep their color as Space rolls the other garments.
+**Window light** (`w`) places a panel with a rectangular cutout beside the
+avatar. A warm point light moves behind the panel and adds light where its
+rays reach the skin through the opening. Use the wide view to see the panel
+and source, then the face close-up to inspect the sweep.
 
-Right-click to choose a pastel top, roll a random top and matching socks, or
-restore the original appearance. In `reel`, the clothing controls use the
-installed motion files. For a standalone top, the same keys adjust the sleeves
-and hem, and `T` cycles colors. Each sleeve reaches its wrist at maximum
-length, and the longest hem ends near the base of the seat. The neckline,
-sleeve openings, hem, and sock cuffs follow rounded contours with
-dark edges and two staggered rows of gray stitch dashes. The neckline trim is
-half as wide as the sleeve and hem trim. A shallow procedural bump makes the
-ribbons catch the light as the avatar moves.
-
-Use **Trim light** in Shell3, or press `r` in that terminal, to switch between
-lit relief and flat ribbon colors. It defaults to On. Off keeps the stitching
-and outlines in flat colors while the skin and fabric in the same texture
-patches continue to follow the current light. Switch between Off and On after
-the outfit settles to compare CPU frame time and presented FPS.
-
-The **Face light** (`l`) and **Hair shadow** (`b`) experiments start off in
-Shell3. Use `Tab` in the avatar window to select the face close-up. Face light
-shades an animated face texture using the authored normal map and the current
-key or Firefly. Hair shadow draws posed hair and face geometry from the key's
-view through the native GPU, then filters the resulting depth values for the
-face and nearby skin under the chin. Compare either switch on its own or use
-both together. The terminal starts a new frame-time sample after each switch.
+Keep the view, drawable size, and MSAA setting fixed when comparing both
+switches off, Face light alone, Hair shadow alone, and both on. Shell3 starts
+a new frame-time sample after each switch. The **Light ms** row shows the
+shadow-map time under **Map** and the receiver-tile time under **Face**.
 
 The host preview uses OpenCL and Pillow to compare the bundled avatar's face
 normals under a fixed light and a moved light in the rest pose.
@@ -329,6 +307,9 @@ Each eye's five lower lash marks use the authored black triangles from
 In live scenes the eyes rest at their authored center. After a 3–6 second
 pause they glance briefly to one side with a small vertical variation and
 ease back to center.
+Scenes can supply a head-relative target in Follow mode. Target changes use
+an ease-in-out transition, normally 180 ms. A zero duration applies the
+target immediately, so animation code can drive a moving target directly.
 The lids blink every 5–10 seconds. The blink closes in 51 ms and uses a
 shortened version of AvatarSample_B's closed-eye shape, with four outer
 upper-lid vertices per eye reaching slightly farther down.
@@ -338,8 +319,10 @@ the nearest face skin. Export their offsets with
 using Blender.
 Click the live avatar to play a facial reaction. Happy, Angry, Sad, Relaxed,
 and Surprised each ease in and out two or three times. The next automatic
-reaction starts after a random 5–10 second pause. Brow and lid curves follow
-the expression, and a blink blends the lids toward the closed shape.
+reaction starts after a random 5–10 second pause. An expression blends
+toward its own gaze target in either gaze mode and takes over at its peak.
+Brow and lid curves follow the expression, and a blink blends the lids
+toward the closed shape.
 Press `J` in the live avatar window to open or close the mouth over 220 ms.
 The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
 `Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Holding the mouth open takes priority
@@ -386,7 +369,7 @@ study uses the full body normal atlas and the same two folds.
 The [64 × 64 body marks atlas](assets/AvatarSample_B-body-marks.png)
 places the same beauty spot at three sizes and repeats the brown, pink, and
 pale marks at two sizes each. The marks follow the body UVs and show on
-exposed skin as the outfit changes.
+exposed skin.
 
 `base-color` previews the original 4096 × 4096 RGBA face and body atlases
 on the animated avatar. It reads `AvatarSample_B-face-base-color-4096.png` and
@@ -482,9 +465,8 @@ follow their foot's ToeBase joint. The toe outlines are `F1/12` through
 The Blender script `tools/build_toe_nails.py` exports these outlines into the
 embedded GLB.
 The live reel selects 6, 12, or 24 fan triangles independently for each nail
-based on its projected span. When Space rolls an outfit, the nail color blends
-to the shirt and sock pastel as the outfit grows. Static and baked previews
-use 24 triangles per nail.
+based on its projected span. Static and baked previews use 24 triangles per
+nail.
 
 The source is [AvatarSample_B by VRoid Project](https://hub.vroid.com/en/characters/7939147878897061040/models/2292219474373673889).
 The extracted asset is distributed under the [VRoid sample terms](https://vroid.pixiv.help/hc/en-us/articles/4402394424089-VRoidPreset-A-Z).

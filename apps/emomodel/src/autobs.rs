@@ -26,7 +26,7 @@ const DEPARTURE_ROOM: f32 = 0.25;
 const DEPARTURE_PULLBACK_NS: u64 = 900_000_000;
 const DEPARTURE_RETURN_NS: u64 = 1_650_000_000;
 pub(super) const SAIYAJIN_ORBIT_NS: u64 = 7_000_000_000;
-pub(super) const SAIYAJIN_OUTFIT_CUE_NS: u64 = 4_500_000_000;
+pub(super) const SAIYAJIN_BACKDROP_CUE_NS: u64 = 4_500_000_000;
 const SAIYAJIN_CAMERA_RETURN_NS: u64 = 900_000_000;
 const SAIYAJIN_HOVER_TARGET_Y: f32 = 1.10;
 pub(super) const SAIYAJIN_HOVER_HALF_SPAN: [f32; 2] = [0.78, 1.17];
@@ -973,11 +973,11 @@ mod tests {
         let (_, _, _, behind) = observer.matrices(middle, REFERENCE);
         assert!(behind.z < -0.8 && behind.y < -0.3);
 
-        let outfit_cue = observer
-            .pose(start + SAIYAJIN_OUTFIT_CUE_NS)
+        let backdrop_cue = observer
+            .pose(start + SAIYAJIN_BACKDROP_CUE_NS)
             .flight
             .unwrap();
-        assert!((240.0..300.0).contains(&outfit_cue.yaw.to_degrees()));
+        assert!((240.0..300.0).contains(&backdrop_cue.yaw.to_degrees()));
 
         let end = start + SAIYAJIN_ORBIT_NS;
         let (_, _, _, front) = observer.matrices(observer.pose(end), REFERENCE);

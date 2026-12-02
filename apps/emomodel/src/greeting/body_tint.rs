@@ -3,10 +3,7 @@ use glam::{Mat2, Vec2, Vec3};
 use trueos::vmedia::{self, ImageFormat};
 
 use super::gpu_error;
-use crate::{
-    mesh::{BODY_MATERIAL, Mesh},
-    top::Surface,
-};
+use crate::mesh::{BODY_MATERIAL, Mesh};
 
 mod marks;
 
@@ -142,11 +139,9 @@ struct Texel {
 
 pub(super) struct BodyTint {
     tiles: Vec<TintTile>,
-    rgba: [Vec<u8>; 2],
 }
 
 struct TintTile {
-    mask: Mask,
     atlas_origin: [usize; 2],
     extent: [usize; 2],
     triangles: Vec<Triangle>,
@@ -223,22 +218,7 @@ impl BodyTint {
                 triangle.index
             );
         }
-        Ok(Self { tiles, rgba })
-    }
-
-    pub(super) fn triangle_tint(&self, triangle_index: usize) -> impl Fn(Vec3) -> Vec3 + '_ {
-        let matched = self.tiles.iter().find_map(|tile| {
-            let slot = tile
-                .triangles
-                .binary_search_by_key(&triangle_index, |triangle| triangle.index)
-                .ok()?;
-            Some((&tile.mask, &tile.triangles[slot]))
-        });
-        move |weights| {
-            matched.map_or(Vec3::ONE, |(mask, triangle)| {
-                mask.tint(&self.rgba[mask.atlas], triangle.point(weights))
-            })
-        }
+        Ok(Self { tiles })
     }
 
     pub(super) fn vertex_count(&self) -> usize {
@@ -264,11 +244,10 @@ impl BodyTint {
         &mut self,
         atlas: &mut [u8],
         extent: [usize; 2],
-        top_row: Option<usize>,
         shade_uv: impl Fn(usize) -> [f32; 2],
     ) {
         for tile in &mut self.tiles {
-            tile.write(atlas, extent, top_row, &shade_uv);
+            tile.write(atlas, extent, &shade_uv);
         }
     }
 }
@@ -345,7 +324,6 @@ impl TintTile {
         }
         let shade_uvs = Vec::with_capacity(triangles.len());
         Ok(Self {
-            mask,
             atlas_origin,
             extent,
             triangles,
@@ -380,7 +358,6 @@ impl TintTile {
         &mut self,
         atlas: &mut [u8],
         extent: [usize; 2],
-        top_row: Option<usize>,
         shade_uv: &impl Fn(usize) -> [f32; 2],
     ) {
         let [width, height] = extent;
@@ -401,14 +378,7 @@ impl TintTile {
             let row = (uv.y as usize).min(height - 1);
             let source = (row * width + column) * 4;
             let target = ((top + index / tile_width) * width + left + index % tile_width) * 4;
-            let tint = if top_row
-                .is_none_or(|start| Surface::at_row(row.saturating_sub(start)) == Surface::Skin)
-            {
-                texel.tint
-            } else {
-                Vec3::ONE
-            };
-            for (channel, factor) in tint.to_array().into_iter().enumerate() {
+            for (channel, factor) in texel.tint.to_array().into_iter().enumerate() {
                 atlas[target + channel] =
                     (f32::from(atlas[source + channel]) * factor).round() as u8;
             }

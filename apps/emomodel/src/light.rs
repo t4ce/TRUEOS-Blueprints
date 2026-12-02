@@ -17,11 +17,6 @@ pub(super) fn diffuse_energy(normal: Vec3, key: Vec3) -> f32 {
 pub(super) const DIFFUSE_WIDTH: usize = 257;
 
 #[cfg(target_os = "trueos")]
-pub(super) fn diffuse_lookup_rgba(rgb: [u8; 3]) -> Vec<u8> {
-    diffuse_lookup_with_peak(rgb, 1.0)
-}
-
-#[cfg(target_os = "trueos")]
 pub(super) fn diffuse_column(projection: f32, peak: f32) -> f32 {
     let normalized = (projection + 1.0) / (peak + 1.0);
     normalized.clamp(0.0, 1.0) * (DIFFUSE_WIDTH - 1) as f32 + 0.5

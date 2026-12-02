@@ -1,68 +1,33 @@
 use std::ops::Range;
 
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use glam::{Vec2, Vec3};
-use trueos::vgpu::{self, Buffer, Device, IndexedDraw, Queue, QueueClass, RenderPipeline};
 
-use crate::{cutout::Cutout, mesh::Mesh, preview::gpu_error};
+use crate::cutout::Cutout;
+#[cfg(target_os = "trueos")]
+use crate::mesh::Mesh;
 
 const SIZE: usize = 192;
 // A tight light volume covers the hair, face and upper neck of AvatarSample_B.
 const HALF_EXTENT: f32 = 0.235;
 const DEPTH_SPAN: f32 = 0.52;
-const DEPTH_LEVELS: usize = 256;
-const VERTEX_BYTES: usize = 5 * size_of::<f32>();
+const CENTER: f32 = SIZE as f32 * 0.5;
 
 pub(super) struct Shadow {
-    gpu: Resources,
-    face: Range<usize>,
+    face_sources: Vec<usize>,
     hair_vertices: usize,
-    vertices: Buffer,
-    indices: Buffer,
-    output: Buffer,
-    draw: IndexedDraw,
-    staging: Vec<u8>,
-    pixels: Vec<u8>,
+    triangles: Vec<[usize; 3]>,
+    projected: Vec<Vec3>,
+    depth: DepthMap,
     light: Option<LightView>,
-    reported: bool,
-}
-
-struct Resources {
-    device: Device,
-    queue: Queue,
-    pipeline: Option<RenderPipeline>,
-    buffers: Vec<Buffer>,
-}
-
-impl Resources {
-    fn buffer(&mut self, bytes: usize, usage: u32) -> Result<Buffer> {
-        let buffer = self
-            .device
-            .create_buffer(bytes, usage | vgpu::BUFFER_USAGE_MAP_WRITE)
-            .map_err(gpu_error)?;
-        self.buffers.push(buffer);
-        Ok(buffer)
-    }
-}
-
-impl Drop for Resources {
-    fn drop(&mut self) {
-        for &buffer in &self.buffers {
-            let _ = self.device.destroy_buffer(buffer);
-        }
-        if let Some(pipeline) = self.pipeline {
-            let _ = self.device.destroy_render_pipeline(pipeline);
-        }
-        let _ = self.device.destroy_queue(self.queue);
-    }
 }
 
 #[derive(Clone, Copy)]
 struct LightView {
     center: Vec3,
     direction: Vec3,
-    right: Vec3,
-    up: Vec3,
+    horizontal: Vec3,
+    vertical: Vec3,
 }
 
 impl LightView {
@@ -75,52 +40,105 @@ impl LightView {
         };
         let right = direction.cross(reference_up).try_normalize()?;
         let up = right.cross(direction);
+        let scale = CENTER / HALF_EXTENT;
         Some(Self {
             center,
             direction,
-            right,
-            up,
+            horizontal: right * scale,
+            vertical: -up * scale,
         })
     }
 
     fn project(self, point: Vec3) -> Vec3 {
         let relative = point - self.center;
         Vec3::new(
-            relative.dot(self.right) / HALF_EXTENT,
-            relative.dot(self.up) / HALF_EXTENT,
+            CENTER + relative.dot(self.horizontal),
+            CENTER + relative.dot(self.vertical),
             0.5 - relative.dot(self.direction) / DEPTH_SPAN,
         )
     }
+}
 
-    fn append(self, bytes: &mut Vec<u8>, point: Vec3) {
-        let p = self.project(point);
-        // Sampling at texel centers maps normalized Z to normalized red.
-        // Leave the UV unclamped so the rasterizer clips it with position.
-        let u = (p.z * (DEPTH_LEVELS - 1) as f32 + 0.5) / DEPTH_LEVELS as f32;
-        for value in [p.x, p.y, p.z, u, 0.5] {
-            bytes.extend_from_slice(&value.to_le_bytes());
+struct DepthMap {
+    texels: Vec<f32>,
+}
+
+impl DepthMap {
+    fn new() -> Self {
+        Self {
+            texels: vec![1.0; SIZE * SIZE],
         }
     }
 
-    fn visible(self, pixels: &[u8], position: Vec3, normal: Vec3) -> f32 {
-        let projected = self.project(position);
-        if projected.x.abs() >= 1.0
-            || projected.y.abs() >= 1.0
+    fn draw(&mut self, [a, b, c]: [Vec3; 3]) {
+        let origin = a.truncate();
+        let end = b.truncate();
+        let tip = c.truncate();
+        let ab = end - origin;
+        let ac = tip - origin;
+        let area = ab.perp_dot(ac);
+        if !area.is_finite() || area.abs() < 1e-5 {
+            return;
+        }
+        let half_pixel = Vec2::splat(0.5);
+        let min = (origin.min(end).min(tip) - half_pixel)
+            .ceil()
+            .max(Vec2::ZERO);
+        let max = (origin.max(end).max(tip) - half_pixel)
+            .floor()
+            .min(Vec2::splat((SIZE - 1) as f32));
+        if min.x > max.x || min.y > max.y {
+            return;
+        }
+
+        let inverse_area = area.recip();
+        let weight_b = Vec2::new(ac.y, -ac.x) * inverse_area;
+        let weight_c = Vec2::new(-ab.y, ab.x) * inverse_area;
+        let depth_b = b.z - a.z;
+        let depth_c = c.z - a.z;
+        let first = min + half_pixel - origin;
+        for (row, y) in (min.y as usize..=max.y as usize).enumerate() {
+            let start = y * SIZE + min.x as usize;
+            let end = y * SIZE + max.x as usize + 1;
+            let offset = first + Vec2::new(0.0, row as f32);
+            let mut u = offset.dot(weight_b);
+            let mut v = offset.dot(weight_c);
+            for depth in &mut self.texels[start..end] {
+                // A tiny overlap at shared edges avoids cracks between coplanar triangles.
+                if u >= -1e-5 && v >= -1e-5 && u + v <= 1.0 + 1e-5 {
+                    let candidate = a.z + u * depth_b + v * depth_c;
+                    if candidate >= 0.0 && candidate < *depth {
+                        *depth = candidate;
+                    }
+                }
+                u += weight_b.x;
+                v += weight_c.x;
+            }
+        }
+    }
+
+    fn visibility(&self, light: LightView, position: Vec3, normal: Vec3) -> f32 {
+        let projected = light.project(position);
+        let x = projected.x;
+        let y = projected.y;
+        if !(0.0..SIZE as f32).contains(&x)
+            || !(0.0..SIZE as f32).contains(&y)
             || !(0.0..1.0).contains(&projected.z)
         {
             return 1.0;
         }
-        let facing = normal.dot(self.direction).clamp(0.0, 1.0);
+        let facing = normal.dot(light.direction).clamp(0.0, 1.0);
         let bias = 0.006 + 0.013 * (1.0 - facing);
         let reference = projected.z - bias;
-        let center = Vec2::new(projected.x, -projected.y) * (SIZE as f32 * 0.5)
-            + Vec2::splat((SIZE - 1) as f32 * 0.5);
+        let center = Vec2::new(x, y) - Vec2::splat(0.5);
         let compare = |x: i32, y: i32| {
-            if !(0..SIZE as i32).contains(&x) || !(0..SIZE as i32).contains(&y) {
-                return 1.0;
+            let x = x as usize;
+            let y = y as usize;
+            if x >= SIZE || y >= SIZE || reference <= self.texels[y * SIZE + x] {
+                1.0
+            } else {
+                0.0
             }
-            let depth = pixels[(y as usize * SIZE + x as usize) * 4] as f32 / 255.0;
-            if reference <= depth { 1.0 } else { 0.0 }
         };
         let mut visibility = 0.0;
         for offset in [
@@ -143,79 +161,70 @@ impl LightView {
 }
 
 impl Shadow {
-    pub(super) fn new(device: Device, mesh: &Mesh, hair_cutout: &Cutout) -> Result<Self> {
-        let face = mesh.material_vertices[0].clone();
-        let hair = &mesh.material_vertices[2];
-        let hair_vertices = hair.len();
-        let cutout_base = face.len() + hair_vertices;
-        let vertex_count = cutout_base + hair_cutout.len();
-        let mut caster_indices = Vec::new();
-        for (section, range, base) in [(0, &face, 0), (2, hair, face.len())] {
-            let triangles = &mesh.material_triangles[section];
-            for &index in &mesh.indices[triangles.start * 3..triangles.end * 3] {
-                ensure!(
-                    range.contains(&(index as usize)),
-                    "shadow caster outside its section"
-                );
-                caster_indices.push(u32::try_from(index as usize - range.start + base)?);
-            }
-        }
-        for &index in hair_cutout.indices() {
-            caster_indices.push(u32::try_from(cutout_base + index as usize)?);
-        }
-        let index_count = u32::try_from(caster_indices.len())?;
-        let index_bytes: Vec<_> = caster_indices
-            .into_iter()
-            .flat_map(u32::to_le_bytes)
-            .collect();
-        let mut gpu = Resources {
-            device,
-            queue: device.create_queue(QueueClass::Render).map_err(gpu_error)?,
-            pipeline: None,
-            buffers: Vec::new(),
-        };
-        let shader = device
-            .create_shader_module(vgpu::SHADER_PACKAGE_CLIP_POSITION3_UV_TEXTURE_FNV1A64)
-            .map_err(gpu_error)
-            .context("select the shadow-map shader")?;
-        let pipeline = device.create_render_pipeline(shader, VERTEX_BYTES as u32, 0);
-        let released = device.destroy_shader_module(shader);
-        gpu.pipeline = Some(pipeline.map_err(gpu_error)?);
-        released.map_err(gpu_error)?;
+    #[cfg(target_os = "trueos")]
+    pub(super) fn new(mesh: &Mesh, hair_cutout: &Cutout) -> Result<Self> {
+        let indices = mesh.indices.as_chunks::<3>().0;
+        let sections = &mesh.material_triangles;
+        Self::from_sections(
+            mesh.material_vertices[0].clone(),
+            mesh.material_vertices[2].clone(),
+            &indices[sections[0].clone()],
+            &indices[sections[2].clone()],
+            hair_cutout,
+        )
+    }
 
-        let vertices = gpu.buffer(vertex_count * VERTEX_BYTES, vgpu::BUFFER_USAGE_VERTEX)?;
-        let indices = gpu.buffer(index_bytes.len(), vgpu::BUFFER_USAGE_INDEX)?;
-        let ramp = gpu.buffer(DEPTH_LEVELS * 4, 0)?;
-        let bytes = SIZE * SIZE * 4;
-        let output = gpu.buffer(bytes, vgpu::BUFFER_USAGE_MAP_READ)?;
-        let ramp_bytes: Vec<_> = (u8::MIN..=u8::MAX)
-            .flat_map(|depth| [depth, depth, depth, 255])
-            .collect();
-        write(device, indices, &index_bytes).map_err(gpu_error)?;
-        write(device, ramp, &ramp_bytes).map_err(gpu_error)?;
-        let draw = IndexedDraw {
-            index_count,
-            clear_rgba8_srgb: u32::MAX,
-            topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-            sampled_texture: ramp.raw(),
-            sampler_flags: vgpu::SAMPLER_ADDRESS_U_REPEAT | vgpu::SAMPLER_ADDRESS_V_REPEAT,
-            texture_width: DEPTH_LEVELS as u32,
-            texture_height: 1,
-            texture_pitch: (DEPTH_LEVELS * 4) as u32,
-            ..Default::default()
-        };
+    fn from_sections(
+        face: Range<usize>,
+        hair: Range<usize>,
+        face_triangles: &[[u32; 3]],
+        hair_triangles: &[[u32; 3]],
+        hair_cutout: &Cutout,
+    ) -> Result<Self> {
+        let (cutout_triangles, tail) = hair_cutout.indices().as_chunks::<3>();
+        ensure!(tail.is_empty(), "invalid shadow cutout triangles");
+        let mut triangles = Vec::with_capacity(
+            face_triangles.len() + hair_triangles.len() + cutout_triangles.len(),
+        );
+        let mut face_sources = Vec::new();
+        let mut face_remap = vec![None; face.len()];
+        for triangle in face_triangles {
+            let mut remapped = [0; 3];
+            for (output, &index) in remapped.iter_mut().zip(triangle) {
+                let index = index as usize;
+                ensure!(
+                    face.contains(&index),
+                    "shadow caster outside the face section"
+                );
+                *output = *face_remap[index - face.start].get_or_insert_with(|| {
+                    let compact = face_sources.len();
+                    face_sources.push(index);
+                    compact
+                });
+            }
+            triangles.push(remapped);
+        }
+        for triangle in hair_triangles {
+            let triangle = triangle.map(|index| index as usize);
+            ensure!(
+                triangle.iter().all(|index| hair.contains(index)),
+                "shadow caster outside the hair section"
+            );
+            triangles.push(triangle.map(|index| face_sources.len() + index - hair.start));
+        }
+        let cutout_base = face_sources.len() + hair.len();
+        triangles.extend(
+            cutout_triangles
+                .iter()
+                .map(|triangle| triangle.map(|index| cutout_base + index as usize)),
+        );
         Ok(Self {
-            gpu,
-            face,
-            hair_vertices,
-            vertices,
-            indices,
-            output,
-            draw,
-            staging: Vec::with_capacity(vertex_count * VERTEX_BYTES),
-            pixels: vec![255; bytes],
+            face_sources,
+            hair_vertices: hair.len(),
+            triangles,
+            projected: vec![Vec3::ZERO; cutout_base + hair_cutout.len()],
+            depth: DepthMap::new(),
             light: None,
-            reported: false,
         })
     }
 
@@ -226,68 +235,108 @@ impl Shadow {
         position_at: impl Fn(usize) -> [f32; 3],
         hair_position_at: impl Fn(usize) -> [f32; 3],
         hair_cutout: &Cutout,
-    ) -> std::result::Result<(), i32> {
-        let light = LightView::new(head_anchor, light_direction).ok_or(vgpu::ERR_UNSUPPORTED)?;
-        self.staging.clear();
-        let face = self
-            .face
-            .clone()
-            .map(|index| Vec3::from_array(position_at(index)));
-        let hair = (0..self.hair_vertices).map(|index| Vec3::from_array(hair_position_at(index)));
-        let cutouts = hair_cutout.interpolate(|index| Vec3::from_array(hair_position_at(index)));
-        for position in face.chain(hair).chain(cutouts) {
-            light.append(&mut self.staging, position);
+    ) {
+        self.light = LightView::new(head_anchor, light_direction);
+        let Some(light) = self.light else { return };
+        let (face, rest) = self.projected.split_at_mut(self.face_sources.len());
+        let (hair, cutouts) = rest.split_at_mut(self.hair_vertices);
+        for (vertex, &index) in face.iter_mut().zip(&self.face_sources) {
+            *vertex = light.project(Vec3::from_array(position_at(index)));
         }
-        let device = self.gpu.device;
-        write(device, self.vertices, &self.staging)?;
-        device.submit_offscreen_indexed_draw_v1(
-            self.gpu.queue,
-            self.output,
-            [SIZE as u32; 2],
-            self.gpu.pipeline.ok_or(vgpu::ERR_BAD_HANDLE)?,
-            self.vertices,
-            self.indices,
-            self.draw,
-        )?;
-        self.light = None;
-        if device.read_buffer(self.output, 0, &mut self.pixels)? != self.pixels.len() {
-            return Err(vgpu::ERR_IO);
+        for (index, vertex) in hair.iter_mut().enumerate() {
+            *vertex = light.project(Vec3::from_array(hair_position_at(index)));
         }
-        if !self.reported {
-            let mut covered = 0;
-            let mut nearest = u8::MAX;
-            let mut farthest = u8::MIN;
-            // Depth is duplicated across RGB, so either channel order works.
-            for [depth, ..] in self.pixels.as_chunks::<4>().0 {
-                if *depth < u8::MAX {
-                    covered += 1;
-                    nearest = nearest.min(*depth);
-                    farthest = farthest.max(*depth);
-                }
-            }
-            super::report(format_args!(
-                "avatar hair shadow map={}x{} covered={} depth_bytes={}..{}",
-                SIZE,
-                SIZE,
-                covered,
-                if covered == 0 { 0 } else { nearest },
-                farthest
-            ));
-            self.reported = true;
+        // The orthographic projection is affine, so the cutout can interpolate projected vertices.
+        for (vertex, point) in cutouts
+            .iter_mut()
+            .zip(hair_cutout.interpolate(|index| hair[index]))
+        {
+            *vertex = point;
         }
-        self.light = Some(light);
-        Ok(())
+        self.depth.texels.fill(1.0);
+        for &triangle in &self.triangles {
+            self.depth.draw(triangle.map(|index| self.projected[index]));
+        }
     }
 
     pub(super) fn visibility(&self, position: Vec3, normal: Vec3) -> f32 {
         self.light
-            .map_or(1.0, |light| light.visible(&self.pixels, position, normal))
+            .map_or(1.0, |light| self.depth.visibility(light, position, normal))
     }
 }
 
-fn write(device: Device, buffer: Buffer, bytes: &[u8]) -> std::result::Result<(), i32> {
-    if device.write_buffer(buffer, 0, bytes)? != bytes.len() {
-        return Err(vgpu::ERR_IO);
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nearest_depth_wins_across_winding_and_cropped_triangles() {
+        let mut depth = DepthMap::new();
+        let triangle = [
+            Vec3::new(-10.0, -10.0, 0.6),
+            Vec3::new(10.0, -10.0, 0.6),
+            Vec3::new(10.0, 10.0, 0.6),
+        ];
+        depth.draw(triangle);
+        let [a, b, c] = triangle.map(|v| Vec3::new(v.x, v.y, 0.2));
+        depth.draw([c, b, a]);
+        depth.draw(triangle);
+        assert_eq!(depth.texels[3], 0.2);
+        assert_eq!(depth.texels[3 * SIZE], 1.0);
     }
-    Ok(())
+
+    #[test]
+    fn visibility_filters_edges_and_keeps_self_shadow_bias() {
+        let mut depth = DepthMap::new();
+        for row in depth.texels.chunks_exact_mut(SIZE) {
+            row[..SIZE / 2].fill(0.25);
+        }
+        let light = LightView::new(Vec3::ZERO, Vec3::Z).unwrap();
+        assert_eq!(depth.visibility(light, Vec3::X * 0.1, Vec3::Z), 0.0);
+        assert_eq!(depth.visibility(light, -Vec3::X * 0.1, Vec3::Z), 1.0);
+        assert_eq!(depth.visibility(light, Vec3::ZERO, Vec3::Z), 0.5);
+        let caster = Vec3::new(0.1, 0.0, DEPTH_SPAN * 0.25);
+        assert_eq!(depth.visibility(light, caster, Vec3::Z), 1.0);
+        assert_eq!(depth.visibility(light, Vec3::X, Vec3::Z), 1.0);
+    }
+
+    #[test]
+    fn posed_cutout_shadow_tracks_a_moving_light() {
+        let mut bytes = vec![3, 0, 0, 0, 3, 0, 0, 0];
+        for [u, v] in [[1.0f32, 0.0], [0.0, 1.0], [0.1, 0.1]] {
+            for corner in [0u32, 1, 2] {
+                bytes.extend(corner.to_le_bytes());
+            }
+            for value in [u, v, 0.0, 0.0] {
+                bytes.extend(value.to_le_bytes());
+            }
+        }
+        for corner in [0u32, 1, 2] {
+            bytes.extend(corner.to_le_bytes());
+        }
+        let cutout = Cutout::read(&bytes, [[0, 1, 2]].into_iter(), 0).unwrap();
+        let mut shadow = Shadow::from_sections(0..3, 3..6, &[[0, 1, 2]], &[], &cutout).unwrap();
+        let face = [[-0.18, -0.18, 0.0], [0.18, -0.18, 0.0], [0.0, 0.18, 0.0]];
+        let hair = [
+            [-0.03, -0.05, 0.12],
+            [0.03, -0.05, 0.12],
+            [0.0, 0.045, 0.12],
+        ];
+        let center = Vec3::ZERO;
+        let moved = Vec3::new(-0.072, 0.0, 0.0);
+
+        shadow.prepare(center, Vec3::Z, |i| face[i], |i| hair[i], &cutout);
+        assert!(shadow.visibility(center, Vec3::Z) < 0.1);
+        assert!(shadow.visibility(moved, Vec3::Z) > 0.9);
+
+        shadow.prepare(
+            center,
+            Vec3::new(0.6, 0.0, 1.0),
+            |i| face[i],
+            |i| hair[i],
+            &cutout,
+        );
+        assert!(shadow.visibility(center, Vec3::Z) > 0.9);
+        assert!(shadow.visibility(moved, Vec3::Z) < 0.1);
+    }
 }

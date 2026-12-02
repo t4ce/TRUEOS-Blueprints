@@ -1,6 +1,3 @@
-#[cfg(any(test, target_os = "trueos"))]
-use std::ops::Range;
-
 pub(super) const CLEAR_RGBA: u32 = 0;
 pub(super) const SWATCH_ROWS: usize = 4;
 #[cfg(target_os = "trueos")]
@@ -9,7 +6,8 @@ pub(super) const WHITE_NAIL_SLOT: usize = 3;
 pub(super) const TEETH_SLOT: usize = 4;
 pub(super) const PINK_EYE_SLOT: usize = 5;
 pub(super) const TONGUE_SLOT: usize = 6;
-pub(super) const SWATCH_COUNT: usize = TONGUE_SLOT + 1;
+pub(super) const SAIYAJIN_SOCK_SLOT: usize = TONGUE_SLOT + 1;
+pub(super) const SWATCH_COUNT: usize = SAIYAJIN_SOCK_SLOT + 1;
 pub(super) const HAIR_SRGB: [u8; 3] = [0x2a, 0x20, 0x3d];
 pub(super) const MOUTH_SRGB: [u8; 3] = [107, 52, 58];
 pub(super) const TEETH_SRGB: [u8; 3] = [190, 177, 168];
@@ -23,6 +21,7 @@ const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     TEETH_SRGB,
     [200, 87, 116], // Pink sampled from the original eyelid art
     TONGUE_SRGB,
+    [31, 49, 89], // Saiyajin socks
 ];
 pub(super) struct Palette {
     size: [usize; 2],
@@ -104,38 +103,9 @@ impl Palette {
     }
 
     #[cfg(any(test, target_os = "trueos"))]
-    pub(super) fn write_rgba(&self, output: &mut Vec<u8>, retained: Option<(usize, Range<usize>)>) {
-        let pixels = self.pixels.as_flattened();
-        let Some((previous_width, rows)) = retained else {
-            output.clear();
-            output.extend_from_slice(pixels);
-            return;
-        };
-        let stride = self.size[0] * 4;
-        let previous_stride = previous_width * 4;
-        output.resize(output.len().max(pixels.len()), 0);
-        if previous_stride != stride {
-            let retained_bytes = previous_stride.min(stride);
-            // When widening, move the last row first so the destination
-            // never overwrites a source row we have yet to move.
-            for offset in 0..rows.len() {
-                let row = if previous_stride < stride {
-                    rows.end - 1 - offset
-                } else {
-                    rows.start + offset
-                };
-                let source = row * previous_stride;
-                let target = row * stride;
-                output.copy_within(source..source + retained_bytes, target);
-                let padding = target + retained_bytes..target + stride;
-                output[padding.clone()].copy_from_slice(&pixels[padding]);
-            }
-        }
-        output.truncate(pixels.len());
-        let prefix = ..rows.start * stride;
-        let suffix = rows.end * stride..;
-        output[prefix].copy_from_slice(&pixels[prefix]);
-        output[suffix.clone()].copy_from_slice(&pixels[suffix]);
+    pub(super) fn write_rgba(&self, output: &mut Vec<u8>) {
+        output.clear();
+        output.extend_from_slice(self.pixels.as_flattened());
     }
 }
 
@@ -158,7 +128,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tongue_and_eyelids_use_separate_painted_colors() {
+    fn accent_swatches_keep_their_own_colors() {
         let palette = Palette::new(SWATCH_COUNT * 4, SWATCH_ROWS);
         let sample = |slot| {
             let [u, v] = palette.swatch(slot);
@@ -167,6 +137,8 @@ mod tests {
         };
         assert_eq!(sample(TONGUE_SLOT), [229, 158, 148, 255]);
         assert_eq!(sample(PINK_EYE_SLOT), [200, 87, 116, 255]);
+        assert_eq!(sample(WHITE_NAIL_SLOT), [255, 255, 255, 255]);
+        assert_eq!(sample(SAIYAJIN_SOCK_SLOT), [31, 49, 89, 255]);
     }
 
     #[test]
@@ -176,41 +148,7 @@ mod tests {
         assert_eq!(palette.extent(), [32, 16]);
         assert_eq!(palette.texel_uv(2, 4), [2.5 / 32.0, 4.5 / 16.0]);
         let mut rgba = Vec::new();
-        palette.write_rgba(&mut rgba, None);
+        palette.write_rgba(&mut rgba);
         assert_eq!(rgba.len(), 32 * 8 * 4);
-    }
-
-    #[test]
-    fn combined_atlas_retains_trim_when_palette_dimensions_change() {
-        let rows = 4..7;
-        let mut atlas = Vec::new();
-        let mut previous_width = 16;
-        let mut original = Palette::new(previous_width, 8);
-        assert_eq!(original.pixel(0, SWATCH_ROWS), [0; 4]);
-        for row in rows.clone() {
-            for column in 0..previous_width {
-                original.set_rgba(column, row, [column as u8, row as u8, 13, 255]);
-            }
-        }
-        original.write_rgba(&mut atlas, None);
-
-        for (width, height) in [(16, 9), (32, 11), (32, 9), (16, 8)] {
-            let mut palette = Palette::new(width, height);
-            palette.set_rgba(0, height - 1, [9, 17, 33, 255]);
-            palette.write_rgba(&mut atlas, Some((previous_width, rows.clone())));
-            assert_eq!(atlas.len(), width * height * 4);
-            for row in 0..height {
-                for column in 0..width {
-                    let expected = if rows.contains(&row) && column < 16 {
-                        original.pixel(column, row)
-                    } else {
-                        palette.pixel(column, row)
-                    };
-                    let offset = (row * width + column) * 4;
-                    assert_eq!(atlas[offset..offset + 4], expected);
-                }
-            }
-            previous_width = width;
-        }
     }
 }

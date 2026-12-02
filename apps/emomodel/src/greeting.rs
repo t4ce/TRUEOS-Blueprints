@@ -20,7 +20,10 @@ use trueos::{
 use crate::{
     EyeStyle,
     animation::{ARM_RECOVERY_SECONDS, Animation, SAMPLE_HZ as HZ},
-    autobs::{Autobs, BASE_YAW, Bounds, CameraPreset, Framing, ObserverPose, SAIYAJIN_ORBIT_NS},
+    autobs::{
+        Autobs, BASE_YAW, Bounds, CameraPreset, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS,
+        SAIYAJIN_ORBIT_NS,
+    },
     cutout::Cutout,
     greeting_motion::{MotionPhase, MotionSample, Timeline},
     hair_body::{BodyBack, upper_body_pose},
@@ -39,7 +42,6 @@ use short_hair_cutout::ShortHairCutout;
 use sky_controls::{LightingExperiments, SkyControls};
 use sky_light::{Key, Levels, SkyLight};
 use sky_palette::NormalPalette;
-use top_controls::TopControls;
 
 mod back_hair;
 mod base_color;
@@ -97,7 +99,8 @@ mod skirt_heart;
 mod sky_controls;
 pub(super) mod sky_light;
 mod sky_palette;
-mod top_controls;
+mod socks;
+mod window_light;
 
 const SECOND_NS: u64 = 1_000_000_000;
 const FRAME_BUDGET_NS: u64 = SECOND_NS / HZ as u64;
@@ -144,7 +147,6 @@ const TOP_ROW_7: u16 = 0x24;
 const TOP_ROW_8: u16 = 0x25;
 const TAB: u16 = 0x2b;
 const SPACE: u16 = 0x2c;
-const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
 
 const SHADER_BYTES: &[u8] = include_bytes!("../shaders/retained-unlit.bundle");
@@ -299,17 +301,11 @@ pub(super) async fn show(
             let framing = renderer.framing;
             (Playback::Retained(renderer, skin), framing)
         };
-        if let Playback::Reel(preview) = &playback
+        if matches!(playback, Playback::Reel(_))
             && let Some(terminal) = &mut controls
             && let Err(error) = terminal
                 .enable_dress()
-                .and_then(|()| terminal.enable_trim_relighting())
-                .and_then(|()| {
-                    if preview.lighting_experiments_available() {
-                        terminal.enable_lighting_experiments()?;
-                    }
-                    Ok(())
-                })
+                .and_then(|()| terminal.enable_lighting_experiments())
         {
             report(format_args!("avatar reel controls unavailable: {error}"));
             controls = None;
@@ -1510,11 +1506,6 @@ async fn play(
     } else {
         (false, false)
     };
-    let mut tops = if matches!(playback, Playback::Reel(_)) {
-        Some(TopControls::new(frame).map_err(ui_error)?)
-    } else {
-        None
-    };
     let mut requested_samples = match msaa_samples {
         2 if msaa2_available => 2,
         4 if msaa4_available => 4,
@@ -1532,7 +1523,6 @@ async fn play(
     }
     let mut sync_msaa_choice = false;
     let mut previous_samples = 1;
-    let mut previous_top = None;
     let mut camera_requested = None;
     let mut pointer_sample = None;
     let mut butterfly_requested = false;
@@ -1541,7 +1531,6 @@ async fn play(
     let mut light_sword_requested = false;
     let mut camera_before_plask = None;
     let mut camera_before_light_sword = None;
-    let mut outfit_before_saiyajin = None;
     if msaa2_available {
         report(format_args!("avatar 2x MSAA available, press M to toggle"));
     } else if msaa4_available {
@@ -1588,31 +1577,23 @@ async fn play(
                     }
                     report(format_args!("avatar back hair enabled={hair_enabled}"));
                 }
-                let trim_relighting = terminal.trim_relighting_enabled();
                 let selected_lighting = terminal.lighting_experiments();
                 let lighting_selected = selected_lighting != lighting_experiments;
-                let trim_relighting_changed = if let Playback::Reel(preview) = playback {
+                if let Playback::Reel(preview) = playback {
                     preview.set_dress(terminal.dress());
                     if lighting_selected {
-                        lighting_experiments =
-                            preview.set_lighting_experiments(device, selected_lighting);
+                        lighting_experiments = preview.set_lighting_experiments(selected_lighting);
                         terminal.set_lighting_experiments(lighting_experiments)?;
                         report(format_args!(
-                            "avatar face_light={} hair_shadow={}",
-                            lighting_experiments.face_light, lighting_experiments.hair_shadow,
+                            "avatar face_light={} hair_shadow={} shadow_drift={} window_light={}",
+                            lighting_experiments.face_light,
+                            lighting_experiments.hair_shadow,
+                            lighting_experiments.moved_hair_shadow,
+                            lighting_experiments.window_light,
                         ));
                     }
-                    preview.set_trim_relighting(trim_relighting)
-                } else {
-                    false
-                };
-                if trim_relighting_changed {
-                    report(format_args!(
-                        "avatar trim relighting enabled={trim_relighting}"
-                    ));
                 }
-                if hair_changed || trim_relighting_changed || lighting_changed || lighting_selected
-                {
+                if hair_changed || lighting_changed || lighting_selected {
                     stats = Timing::default();
                     receipts.clear();
                     fps = PresentedFps::default();
@@ -1637,12 +1618,7 @@ async fn play(
             // Let the shared graph observer and its asynchronous file requests run.
             tokio::task::yield_now().await;
         }
-        if let Some(tops) = &mut tops {
-            match tops.tick(frame) {
-                Ok(()) => (),
-                Err(Error::NotFound) => return Ok(()),
-                Err(error) => return Err(ui_error(error)),
-            }
+        if matches!(playback, Playback::Reel(_)) {
             loop {
                 match frame.take_pointer_event() {
                     Ok(Some(event)) => {
@@ -1694,11 +1670,8 @@ async fn play(
                                 }
                             }
                             SPACE => {
-                                if let Playback::Reel(preview) = &*playback {
-                                    tops.roll_full_outfit(
-                                        preview.outfit_appearance(),
-                                        clock::monotonic_nanos(),
-                                    );
+                                if let Playback::Reel(preview) = &mut *playback {
+                                    preview.roll_socks();
                                 }
                             }
                             _ => (),
@@ -1720,10 +1693,7 @@ async fn play(
                             'M' if msaa4_available => 4,
                             'm' | 'M' if msaa2_available => 2,
                             'm' if msaa4_available => 4,
-                            _ => {
-                                tops.key(key);
-                                continue;
-                            }
+                            _ => continue,
                         };
                         requested_samples = if requested_samples == selected {
                             1
@@ -1775,78 +1745,70 @@ async fn play(
         } else {
             1
         };
-        if let Some(tops) = &mut tops {
-            if let Playback::Reel(preview) = &mut *playback {
-                let now = clock::monotonic_nanos();
-                let ride_finished = preview.saiyajin_finished(now);
-                if let Some(epoch) = epoch {
-                    let elapsed = now - epoch;
-                    let plask_toggle = std::mem::take(&mut plask_requested);
-                    let light_sword_toggle = std::mem::take(&mut light_sword_requested);
-                    let other_gesture_requested = butterfly_requested || saiyajin_requested;
-                    let start_light_sword = light_sword_toggle
-                        && !preview.light_sword_active()
-                        && !other_gesture_requested
-                        && !plask_toggle
-                        && !preview.butterfly_active()
-                        && !preview.saiyajin_active();
-                    if preview.light_sword_active()
-                        && (light_sword_toggle || other_gesture_requested || plask_toggle)
-                    {
-                        preview.stop_light_sword(elapsed);
-                        if let Some(preset) = camera_before_light_sword.take() {
-                            observer.select_preset(preset, now);
-                        }
+        if let Playback::Reel(preview) = &mut *playback {
+            let now = clock::monotonic_nanos();
+            let ride_finished = preview.saiyajin_finished(now);
+            if let Some(epoch) = epoch {
+                let elapsed = now - epoch;
+                let plask_toggle = std::mem::take(&mut plask_requested);
+                let light_sword_toggle = std::mem::take(&mut light_sword_requested);
+                let other_gesture_requested = butterfly_requested || saiyajin_requested;
+                let start_light_sword = light_sword_toggle
+                    && !preview.light_sword_active()
+                    && !other_gesture_requested
+                    && !plask_toggle
+                    && !preview.butterfly_active()
+                    && !preview.saiyajin_active();
+                if preview.light_sword_active()
+                    && (light_sword_toggle || other_gesture_requested || plask_toggle)
+                {
+                    preview.stop_light_sword(elapsed);
+                    if let Some(preset) = camera_before_light_sword.take() {
+                        observer.select_preset(preset, now);
                     }
-                    let toggle_plask = if other_gesture_requested || start_light_sword {
-                        preview.plask_active()
-                    } else {
-                        plask_toggle
-                    };
-                    if toggle_plask && let Some(active) = preview.toggle_plask(elapsed) {
-                        if active {
-                            camera_before_plask = Some(observer.selected_preset());
-                            observer.select_preset(CameraPreset::FullPose, now);
-                        } else if let Some(preset) = camera_before_plask.take() {
-                            observer.select_preset(preset, now);
-                        }
-                    }
-                    if start_light_sword && preview.start_light_sword(elapsed) {
-                        camera_before_light_sword = Some(observer.selected_preset());
-                        camera_requested = None;
+                }
+                let toggle_plask = if other_gesture_requested || start_light_sword {
+                    preview.plask_active()
+                } else {
+                    plask_toggle
+                };
+                if toggle_plask && let Some(active) = preview.toggle_plask(elapsed) {
+                    if active {
+                        camera_before_plask = Some(observer.selected_preset());
                         observer.select_preset(CameraPreset::FullPose, now);
-                    }
-                    if saiyajin_requested || ride_finished {
-                        if preview.saiyajin_active() {
-                            preview.stop_saiyajin(now, elapsed, ride_finished);
-                            observer.stop_saiyajin(now);
-                            saiyajin_blue_cue = None;
-                            if let Some(style) = outfit_before_saiyajin.take() {
-                                tops.restore_outfit(preview.outfit_appearance(), style, now);
-                            }
-                            saiyajin_requested = false;
-                        } else if preview.start_saiyajin(now, elapsed) {
-                            observer.start_saiyajin(now);
-                            saiyajin_blue_cue = Some(now + SAIYAJIN_BLUE_CUE_NS);
-                            saiyajin_requested = false;
-                        }
+                    } else if let Some(preset) = camera_before_plask.take() {
+                        observer.select_preset(preset, now);
                     }
                 }
-                if preview.cue_saiyajin_outfit(now) {
-                    outfit_before_saiyajin = Some(tops.style);
-                    tops.roll_saiyajin_outfit(preview.outfit_appearance(), now);
+                if start_light_sword && preview.start_light_sword(elapsed) {
+                    camera_before_light_sword = Some(observer.selected_preset());
+                    camera_requested = None;
+                    observer.select_preset(CameraPreset::FullPose, now);
                 }
-                let (appearance, moving) = tops.appearance(now);
-                preview.set_top(appearance, moving, now)?;
-                preview.advance_saiyajin(now, moving);
+                if saiyajin_requested || ride_finished {
+                    if preview.saiyajin_active() {
+                        preview.stop_saiyajin(now, elapsed, ride_finished);
+                        observer.stop_saiyajin(now);
+                        saiyajin_blue_cue = None;
+                        saiyajin_requested = false;
+                    } else if preview.start_saiyajin(now, elapsed) {
+                        observer.start_saiyajin(now);
+                        saiyajin_blue_cue = Some(now + SAIYAJIN_BACKDROP_CUE_NS);
+                        saiyajin_requested = false;
+                    }
+                }
             }
-            if samples != previous_samples || Some(tops.style) != previous_top {
-                match frame.set_title(&tops.title(title, samples)) {
+            preview.advance_saiyajin(now);
+            if samples != previous_samples {
+                let title = match samples {
+                    2 | 4 => format!("{title} · {samples}× MSAA"),
+                    _ => title.to_owned(),
+                };
+                match frame.set_title(&title) {
                     Ok(()) => (),
                     Err(Error::NotFound) => return Ok(()),
                     Err(error) => return Err(ui_error(error)),
                 }
-                previous_top = Some(tops.style);
             }
         }
         if let Some(cue) = saiyajin_blue_cue
@@ -1858,7 +1820,7 @@ async fn play(
                         DisplayBackdrop::Saiyajin {
                             from,
                             start_ns: wait_start,
-                            end_ns: cue + (SAIYAJIN_ORBIT_NS - SAIYAJIN_BLUE_CUE_NS),
+                            end_ns: cue + (SAIYAJIN_ORBIT_NS - SAIYAJIN_BACKDROP_CUE_NS),
                         },
                         from,
                     ));
@@ -2184,11 +2146,11 @@ struct PresentedFps {
     started: Option<u64>,
     displayed: u32,
     samples: Option<u8>,
-    budget_ns: [u64; 7],
+    budget_ns: [u64; 9],
 }
 
 impl PresentedFps {
-    fn record(&mut self, budget: [u64; 7]) {
+    fn record(&mut self, budget: [u64; 9]) {
         self.displayed += 1;
         for (total, ns) in self.budget_ns.iter_mut().zip(budget) {
             *total += ns;
@@ -2214,6 +2176,8 @@ impl PresentedFps {
                 skin_ms,
                 accessory_ms,
                 hair_ms,
+                shadow_ms,
+                face_tile_ms,
             ] = ms;
             FrameBudget {
                 stage_ms,
@@ -2223,6 +2187,8 @@ impl PresentedFps {
                 skin_ms,
                 accessory_ms,
                 hair_ms,
+                shadow_ms,
+                face_tile_ms,
             }
         });
         Some((
@@ -2241,6 +2207,8 @@ struct FrameBudget {
     skin_ms: f64,
     accessory_ms: f64,
     hair_ms: f64,
+    shadow_ms: f64,
+    face_tile_ms: f64,
 }
 
 #[derive(Default)]
@@ -2263,6 +2231,8 @@ struct StageWork {
     skin_ns: u64,
     accessory_ns: u64,
     hair_ns: u64,
+    shadow_ns: u64,
+    face_tile_ns: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -2273,7 +2243,7 @@ struct RenderWork {
 }
 
 impl RenderWork {
-    fn budget_ns(self, submit_ns: u64) -> [u64; 7] {
+    fn budget_ns(self, submit_ns: u64) -> [u64; 9] {
         [
             self.stage_ns,
             submit_ns.saturating_sub(self.stage_ns + self.gpu_call_ns),
@@ -2282,6 +2252,8 @@ impl RenderWork {
             self.phases.skin_ns,
             self.phases.accessory_ns,
             self.phases.hair_ns,
+            self.phases.shadow_ns,
+            self.phases.face_tile_ns,
         ]
     }
 }

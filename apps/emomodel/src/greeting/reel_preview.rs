@@ -16,11 +16,11 @@ use super::{
     dress::{self, Dress},
     eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
     eye_lash_triangles::{self, EyeLashTriangles},
-    eye_motion::EyeMotion,
+    eye_motion::{EyeMotion, GAZE_TRANSITION, GazeMode},
     eye_rim_tint::{self, EyeRimTint},
     eye_sprite::{self, EyeSprite},
     face_expressions::FaceExpressions,
-    face_lighting::{self, FaceLighting},
+    face_lighting::{self, Projection},
     fire_light::FireLight,
     floor, floor_material,
     foot_contact::FootProbe,
@@ -51,11 +51,13 @@ use super::{
     sky_controls::LightingExperiments,
     sky_light::{Key, Levels, SkyLight},
     sky_palette,
+    socks::Socks,
+    window_light::{self, WindowLight},
 };
 use crate::{
     EyeStyle,
     animation::{Animation, RigPose},
-    autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_ORBIT_NS, SAIYAJIN_OUTFIT_CUE_NS},
+    autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS, SAIYAJIN_ORBIT_NS},
     cutout::Cutout,
     hair_body::{BodyBack, upper_body_pose},
     light,
@@ -65,14 +67,12 @@ use crate::{
     },
     short_hair::ShortHair,
     short_hair_texture,
-    top::{self, Fit, OutfitAppearance, SHOE_VERTEX_ROW, Surface, TopStyle, finish},
 };
 
 const LIGHT_SIZE: usize = skin_study::SIZE;
 const LIGHT_ROW: usize = floor_material::SWATCH_ROWS;
-const TOP_COLUMN: usize = LIGHT_SIZE + eye_sprite::SIZE + 2;
-const BODY_TINT_COLUMN: usize = TOP_COLUMN + light::DIFFUSE_WIDTH + 1;
 const EYE_RIM_COLUMN: usize = body_tint::BELLY_TILE_EXTENT[0] + 1;
+const BODY_TINT_COLUMN: usize = EYE_RIM_COLUMN + eye_rim_tint::WIDTH + 1;
 const EYE_ROW: usize = LIGHT_ROW + eye_sprite::SIZE;
 const SKY_COLUMN: usize = 0;
 const SPARK_COLUMN: usize = SKY_COLUMN + sky_palette::WIDTH;
@@ -103,7 +103,7 @@ const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
 // Keep the cast tiles together in the free rows below the hair palettes.
 const EYE_CAST_ROW: usize = 303;
 const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::SIZE + 1];
-const DRESS_COLUMN: usize = (SWORD_BLADE_SLOT + 1) * 4;
+const DRESS_COLUMN: usize = (WINDOW_EMITTER_SLOT + 1) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
 const ORAL_MATERIAL_ROW: usize = 3;
@@ -114,14 +114,15 @@ const DRESS_ROUGHNESS: f32 = 0.55;
 const DRESS_PROJECTION_PEAK: f32 = 1.12;
 const ATLAS_HEIGHT: usize = 512 + hairband::HEIGHT;
 const MAX_ATLAS_WIDTH: usize = 1024;
-const HAIR_TEXTURE_ROW: usize = ATLAS_HEIGHT + finish::MAX_ROWS;
+const HAIR_TEXTURE_ROW: usize = ATLAS_HEIGHT;
 const TEXTURED_ATLAS_HEIGHT: usize = HAIR_TEXTURE_ROW + short_hair_texture::HEIGHT;
 const TEXTURED_ATLAS_WIDTHS: [usize; 1] = [short_hair_texture::WIDTH];
 const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
 const AURA_COLUMN: usize = ATLAS_WIDTHS[0];
 const CLOUD_ROW: usize = saiyajin_aura::HEIGHT;
-const FACE_LIGHT_COLUMN: usize = AURA_COLUMN + saiyajin_aura::WIDTH;
-const FACE_LIGHT_WIDTHS: [usize; 1] = [MAX_ATLAS_WIDTH];
+// The receiver tile fits beside the sky and hair palettes in the narrow atlas.
+const FACE_PROJECTION_COLUMN: usize = ATLAS_WIDTHS[0] - face_lighting::WIDTH;
+const FACE_PROJECTION_ROW: usize = EYE_ROW;
 const AURA_ATLAS_WIDTHS: [usize; 2] = [AURA_COLUMN + saiyajin_aura::WIDTH, MAX_ATLAS_WIDTH];
 const MODE_BLEND_NS: u64 = 400_000_000;
 const SAIYAJIN_POWER_RAMP_NS: u64 = 700_000_000;
@@ -134,9 +135,10 @@ const LIVE_FILL_SLOT: usize = SKETCH_OUTLINE_SLOT + 1;
 const LIVE_OUTLINE_SLOT: usize = LIVE_FILL_SLOT + MAX_LIVE_BUTTERFLIES;
 const SWORD_HILT_SLOT: usize = LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES;
 const SWORD_BLADE_SLOT: usize = SWORD_HILT_SLOT + 1;
+const WINDOW_PANEL_SLOT: usize = SWORD_BLADE_SLOT + 1;
+const WINDOW_EMITTER_SLOT: usize = WINDOW_PANEL_SLOT + 1;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
 const FIREFLY_DEPTH_TRAVEL: f32 = 1.6;
-const OUTFIT_FIT_PERIOD_NS: u64 = SECOND_NS / 24;
 const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
 const SWORD_FLOOR_POINT: Vec3 = Vec3::new(0.35, GROUND_Y, -0.36);
 const SWORD_FRAMING: Framing = Framing {
@@ -145,11 +147,11 @@ const SWORD_FRAMING: Framing = Framing {
     front_on: false,
 };
 
-const _: () = assert!(TOP_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
-const _: () = assert!(EYE_RIM_COLUMN + eye_rim_tint::WIDTH <= TOP_COLUMN);
 const _: () = assert!(LIGHT_ROW + eye_rim_tint::HEIGHT <= EYE_ROW);
-const _: () = assert!(FACE_LIGHT_COLUMN + face_lighting::SIZE <= MAX_ATLAS_WIDTH);
-const _: () = assert!(face_lighting::SIZE <= CONTACT_ROW);
+const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= FACE_PROJECTION_COLUMN);
+const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= FACE_PROJECTION_COLUMN);
+const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= FACE_PROJECTION_COLUMN);
+const _: () = assert!(FACE_PROJECTION_ROW + face_lighting::HEIGHT <= EYE_CAST_ROW);
 const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
@@ -158,7 +160,6 @@ const _: () = assert!(HEART_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(STAR_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(ORAL_MATERIAL_ROW < LIGHT_ROW);
 const _: () = assert!(TEETH_COLOR_COLUMN + LIGHT_SIZE <= SKIN_CONTOUR_COLUMN);
-const _: () = assert!(LIGHT_ROW + top::COVERAGE_ROWS <= EYE_ROW);
 const _: () = assert!(BODY_TINT_COLUMN + body_tint::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(LIGHT_ROW + body_tint::HEIGHT <= EYE_ROW);
 const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= LIGHT_SIZE + 1);
@@ -178,7 +179,6 @@ const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[
 const _: () = assert!(EYE_ROW + SPARK_SIZE <= HAIRBAND_ROW);
 const _: () = assert!(EYE_ROW + sky_palette::HEIGHT <= HAIRBAND_ROW);
 const _: () = assert!(hairband::WIDTH <= ATLAS_WIDTHS[0]);
-const _: () = assert!(finish::ATLAS_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!((LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4 <= ATLAS_WIDTHS[0]);
 const _: () = assert!(AURA_COLUMN >= SPARK_COLUMN + SPARK_SIZE);
 const _: () = assert!(AURA_COLUMN >= BODY_TINT_COLUMN + body_tint::WIDTH);
@@ -487,7 +487,7 @@ fn skin_materials(motion: &Motion, mesh: &Mesh) -> Result<Vec<Material>> {
 struct Saiyajin {
     started_ns: u64,
     from: RigPose,
-    outfit_ns: Option<u64>,
+    temporary_socks: bool,
     wind: Option<back_hair::SaiyajinWind>,
 }
 
@@ -551,10 +551,9 @@ pub(super) struct Preview<'a> {
     aura: Aura,
     lifted_positions: Vec<[f32; 3]>,
     draw: ReelDraw,
-    face_lighting: Option<FaceLighting>,
+    face_projection: Option<Projection>,
     lighting_shadow: Option<Shadow>,
     lighting_experiments: LightingExperiments,
-    shadow_error: Option<i32>,
     source_vertices: Vec<usize>,
     satin_start: usize,
     nail_outlines: Vec<[usize; NAIL_OUTLINE_VERTICES]>,
@@ -576,7 +575,6 @@ pub(super) struct Preview<'a> {
     mouth: MouthMotion,
     expressions: FaceExpressions,
     pupil: pupil::Transition,
-    body_start: usize,
     hair_enabled: bool,
     upper_body_bind: Option<(usize, Mat4)>,
     hair: LiveHair,
@@ -597,16 +595,7 @@ pub(super) struct Preview<'a> {
     mouth_ramp: Vec<u8>,
     teeth_ramp: Vec<u8>,
     dress_visible: bool,
-    top_appearance: OutfitAppearance,
-    top_moving: bool,
-    next_outfit_fit_ns: u64,
-    top_fit: Vec<Fit>,
-    top_rows: Vec<f32>,
-    top_pixels: Vec<u8>,
-    top_ramps: [Vec<u8>; Surface::ALL.len()],
-    top_finish: finish::Finish,
-    trim_relighting: bool,
-    trim_texture_width: Option<usize>,
+    socks: Socks,
     vertices: Vec<u8>,
     indices: Vec<u8>,
     geometry_index_bytes: usize,
@@ -661,10 +650,12 @@ impl<'a> Preview<'a> {
         let body_start = mesh.material_vertices[1].start;
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
-        let face_lighting = match FaceLighting::load(glb, mesh.material_vertices[0].clone()).await {
-            Ok(lighting) => Some(lighting),
+        let face_projection = match Projection::new(glb, mesh.material_vertices[0].clone()) {
+            Ok(projection) => Some(projection),
             Err(error) => {
-                report(format_args!("avatar face lighting unavailable: {error:#}"));
+                report(format_args!(
+                    "avatar face projection texture unavailable: {error:#}"
+                ));
                 None
             }
         };
@@ -726,7 +717,7 @@ impl<'a> Preview<'a> {
         let eye_rim_base = source_vertices.len() + body_tint.vertex_count();
         eye_rim_tint.remap_indices(&mut compact_indices, u32::try_from(eye_rim_base)?);
         // Static and baked views keep the full fans. The live draw inserts
-        // each adaptive fan after the fixed body and wardrobe indices.
+        // each adaptive fan after the fixed avatar indices.
         compact_indices.drain(nail_triangles.start * 3..nail_triangles.end * 3);
         let hair_cutout_base = eye_rim_base + eye_rim_tint.vertex_count();
         let eye_base = hair_cutout_base + hair_cutout.len();
@@ -739,11 +730,6 @@ impl<'a> Preview<'a> {
         let skin_materials = studying_skin
             .then(|| skin_materials(&motion, mesh))
             .transpose()?;
-        let top_fit: Vec<_> = blend_rig.bind_positions(1).map(Fit::at).collect();
-        ensure!(
-            top_fit.len() == mesh.material_vertices[1].len(),
-            "top fit does not match the body mesh"
-        );
         let gesture = butterfly.as_ref().unwrap_or(&motion);
         let (stroke_pairs, stroke_indices) = gesture.stroke_capacity();
         let motion_framing = frame_motion(&mut motion, &source_vertices, &hairband)?;
@@ -781,26 +767,34 @@ impl<'a> Preview<'a> {
         let strand_count = hair.guide_count();
         back_hair::settle(&mut hair, initial.head_from_bind, initial.body_yaw, &body);
         let hair = LiveHair::new(hair, body, body_indices);
-        let trim_vertices = mesh.material_triangles[1].len() * 3;
+        let socks = Socks::new(
+            mesh,
+            blend_rig.bind_positions(1).collect(),
+            &compact_indices,
+            geometry_vertices,
+        );
         let vertex_count = geometry_vertices as usize
             + nail_outlines.len() * NAIL_OUTLINE_VERTICES
             + strand_count * back_hair::LIVE_VERTICES_PER_GUIDE
-            + trim_vertices
+            + socks.vertex_capacity()
             + dress.vertex_count()
             + dress.heart().vertex_count()
             + 4 * floor::CONTACTS
             + 2 * stroke_pairs
             + SPARK_VERTICES
             + light_sword::VERTEX_CAPACITY
+            + window_light::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
             + LIVE_VERTICES
             + skin_contours.iter().map(SkinContour::vertex_capacity).sum::<usize>();
         let transient_indices = floor::CONTACTS * 6
             + nail_triangles.len() * 3
+            + socks.index_capacity()
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
             + light_sword::INDEX_CAPACITY
+            + window_light::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
             + LIVE_VERTICES
             + dress.indices().len()
@@ -932,10 +926,9 @@ impl<'a> Preview<'a> {
             aura: Aura::default(),
             lifted_positions: Vec::new(),
             draw,
-            face_lighting,
+            face_projection,
             lighting_shadow: None,
             lighting_experiments: LightingExperiments::default(),
-            shadow_error: None,
             source_vertices,
             satin_start,
             nail_outlines,
@@ -957,7 +950,6 @@ impl<'a> Preview<'a> {
             mouth,
             expressions,
             pupil: pupil::Transition::default(),
-            body_start,
             hair_enabled: true,
             upper_body_bind,
             hair,
@@ -978,16 +970,7 @@ impl<'a> Preview<'a> {
             mouth_ramp: skin_study::color_lookup_rgba(floor_material::MOUTH_SRGB),
             teeth_ramp: skin_study::color_lookup_rgba(floor_material::TEETH_SRGB),
             dress_visible: false,
-            top_appearance: OutfitAppearance::from_style(TopStyle::default()),
-            top_moving: false,
-            next_outfit_fit_ns: 0,
-            top_fit,
-            top_rows: Vec::new(),
-            top_pixels: Vec::new(),
-            top_ramps: Default::default(),
-            top_finish: finish::Finish::default(),
-            trim_relighting: true,
-            trim_texture_width: None,
+            socks,
             vertices: Vec::with_capacity(vertex_count * VERTEX_BYTES),
             indices,
             geometry_index_bytes,
@@ -1013,8 +996,13 @@ impl<'a> Preview<'a> {
         }
     }
 
-    pub(super) fn outfit_appearance(&self) -> OutfitAppearance {
-        self.top_appearance
+    pub(super) fn roll_socks(&mut self) {
+        let step = trueos::rng::u64() % 11;
+        self.socks.set_length(step as f32 / 10.0, &mut self.indices);
+        if let Some(mode) = &mut self.saiyajin {
+            mode.temporary_socks = false;
+        }
+        report(format_args!("avatar socks length={}%", step * 10));
     }
 
     pub(super) fn saiyajin_active(&self) -> bool {
@@ -1082,7 +1070,7 @@ impl<'a> Preview<'a> {
         self.saiyajin = Some(Saiyajin {
             started_ns: now_ns,
             from: self.displayed_pose.clone(),
-            outfit_ns: None,
+            temporary_socks: false,
             wind: None,
         });
         self.saiyajin_return = None;
@@ -1104,7 +1092,13 @@ impl<'a> Preview<'a> {
             aura_started_ns: self.saiyajin_aura_started(),
             aura_gain: self.saiyajin_aura_gain(now_ns),
         });
-        self.saiyajin = None;
+        if self
+            .saiyajin
+            .take()
+            .is_some_and(|mode| mode.temporary_socks)
+        {
+            self.socks.clear(&mut self.indices);
+        }
         self.clock.select(self.dance_clue.is_some(), elapsed_ns);
         self.blend_from_displayed(elapsed_ns);
         let source = if ride_finished { "cloud-ride" } else { "key-2" };
@@ -1116,25 +1110,16 @@ impl<'a> Preview<'a> {
             .is_some_and(saiyajin_ride::finished)
     }
 
-    pub(super) fn cue_saiyajin_outfit(&mut self, now_ns: u64) -> bool {
-        if let Some(mode) = &mut self.saiyajin
-            && mode.outfit_ns.is_none()
-            && now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_OUTFIT_CUE_NS
-        {
-            mode.outfit_ns = Some(now_ns);
-            report(format_args!("avatar saiyajin=outfit"));
-            return true;
+    pub(super) fn advance_saiyajin(&mut self, now_ns: u64) {
+        let Some(mode) = &mut self.saiyajin else {
+            return;
+        };
+        let elapsed = now_ns.saturating_sub(mode.started_ns);
+        if elapsed >= SAIYAJIN_BACKDROP_CUE_NS && !self.socks.active() {
+            self.socks.set_length(0.5, &mut self.indices);
+            mode.temporary_socks = true;
         }
-        false
-    }
-
-    pub(super) fn advance_saiyajin(&mut self, now_ns: u64, outfit_moving: bool) {
-        if let Some(mode) = &mut self.saiyajin
-            && mode.outfit_ns.is_some()
-            && mode.wind.is_none()
-            && !outfit_moving
-            && now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_ORBIT_NS
-        {
+        if elapsed >= SAIYAJIN_ORBIT_NS && mode.wind.is_none() {
             mode.wind = Some(back_hair::SaiyajinWind::new(now_ns));
             report(format_args!("avatar saiyajin=power-up"));
         }
@@ -1187,21 +1172,16 @@ impl<'a> Preview<'a> {
 
     fn saiyajin_skirt(&self, now_ns: u64) -> f32 {
         if let Some(mode) = &self.saiyajin {
-            return mode.outfit_ns.map_or(1.0, |started| {
-                1.0 - ramp(now_ns, started, SAIYAJIN_SKIRT_NS)
-            });
+            return 1.0
+                - ramp(
+                    now_ns,
+                    mode.started_ns + SAIYAJIN_BACKDROP_CUE_NS,
+                    SAIYAJIN_SKIRT_NS,
+                );
         }
         self.saiyajin_return.as_ref().map_or(1.0, |exit| {
             exit.skirt + (1.0 - exit.skirt) * ramp(now_ns, exit.started_ns, SAIYAJIN_SKIRT_NS)
         })
-    }
-
-    pub(super) fn set_trim_relighting(&mut self, enabled: bool) -> bool {
-        std::mem::replace(&mut self.trim_relighting, enabled) != enabled
-    }
-
-    pub(super) fn lighting_experiments_available(&self) -> bool {
-        self.face_lighting.is_some()
     }
 
     pub(super) fn lighting_experiments(&self) -> LightingExperiments {
@@ -1210,11 +1190,10 @@ impl<'a> Preview<'a> {
 
     pub(super) fn set_lighting_experiments(
         &mut self,
-        device: Device,
         mut experiments: LightingExperiments,
     ) -> LightingExperiments {
         if experiments.hair_shadow && self.lighting_shadow.is_none() {
-            match Shadow::new(device, self.mesh, &self.hair_cutout) {
+            match Shadow::new(self.mesh, &self.hair_cutout) {
                 Ok(shadow) => self.lighting_shadow = Some(shadow),
                 Err(error) => {
                     report(format_args!("avatar hair shadow unavailable: {error:#}"));
@@ -1222,7 +1201,6 @@ impl<'a> Preview<'a> {
                 }
             }
         }
-        self.shadow_error = None;
         self.lighting_experiments = experiments;
         experiments
     }
@@ -1239,119 +1217,6 @@ impl<'a> Preview<'a> {
 
     pub(super) fn request_expression(&mut self) {
         self.expressions.request();
-    }
-
-    pub(super) fn set_top(
-        &mut self,
-        mut appearance: OutfitAppearance,
-        moving: bool,
-        now_ns: u64,
-    ) -> Result<()> {
-        let previous = self.top_appearance;
-        let motion_changed = moving != self.top_moving;
-        // The palette advances on each frame even when the fit is waiting
-        // for its next atlas update.
-        if moving && !motion_changed && now_ns < self.next_outfit_fit_ns {
-            appearance.style = TopStyle {
-                shoe_color: appearance.style.shoe_color,
-                ..previous.style
-            };
-        }
-        if appearance == previous && !motion_changed {
-            return Ok(());
-        }
-        let style = appearance.style;
-        let fit = |style: TopStyle| {
-            (
-                style.color.is_some(),
-                style.left_sleeve,
-                style.right_sleeve,
-                style.hem,
-                style.socks,
-                style.bottoms,
-                style.shoe_color.is_some(),
-                style.chest_emblem,
-            )
-        };
-        let paints_body = |style: TopStyle| style.fabric().is_some() || style.shoe_color.is_some();
-        let has_paint = paints_body(style);
-        let had_paint = paints_body(previous.style);
-        let fit_changed =
-            motion_changed || has_paint != had_paint || fit(previous.style) != fit(style);
-        if fit_changed {
-            let mut finish = if has_paint {
-                let build = if moving {
-                    finish::Finish::build_motion
-                } else {
-                    finish::Finish::build
-                };
-                build(
-                    style,
-                    &self.top_fit,
-                    self.body_start,
-                    self.mesh.material_triangles[1]
-                        .clone()
-                        .filter(|&triangle| !self.mesh.uses_authored_skin_material(triangle)),
-                    self.mesh.indices.as_chunks::<3>().0,
-                    |triangle| self.body_tint.triangle_tint(triangle),
-                )
-                .context("clothing atlas exceeds its extent")?
-            } else {
-                finish::Finish::default()
-            };
-            self.top_finish.restore_indices(&mut self.indices);
-            finish.replace_indices(&mut self.indices, self.geometry_vertices);
-            self.top_finish = finish;
-            self.trim_texture_width = None;
-            self.top_rows.clear();
-            if has_paint {
-                let lower = style.lower_style();
-                self.top_rows.extend(
-                    self.top_fit
-                        .iter()
-                        .map(|fit| fit.coverage_row(style, lower)),
-                );
-            }
-            self.next_outfit_fit_ns = now_ns.saturating_add(OUTFIT_FIT_PERIOD_NS);
-        }
-        if has_paint != had_paint
-            || style.bottoms.is_some() != previous.style.bottoms.is_some()
-            || style.color.is_some() != previous.style.color.is_some()
-            || style.shoe_color.is_some() != previous.style.shoe_color.is_some()
-            || appearance.colors != previous.colors
-            || appearance.opacity != previous.opacity
-        {
-            self.trim_texture_width = None;
-            self.top_pixels.clear();
-            if has_paint {
-                let lighting_ramp = if self.skin_materials.is_some() {
-                    skin_study::color_lookup_rgba
-                } else {
-                    light::diffuse_lookup_rgba
-                };
-                self.top_ramps = appearance.colors.map(lighting_ramp);
-                if appearance.opacity < 1.0 {
-                    let [skin, cloth @ .., _shoe] = &mut self.top_ramps;
-                    for ramp in cloth {
-                        for (pixel, skin) in ramp.chunks_exact_mut(4).zip(skin.chunks_exact(4)) {
-                            for (channel, &base) in pixel[..3].iter_mut().zip(&skin[..3]) {
-                                let base = f32::from(base);
-                                *channel = (base
-                                    + (f32::from(*channel) - base) * appearance.opacity)
-                                    .round() as u8;
-                            }
-                        }
-                    }
-                }
-                for row in 0..top::COVERAGE_ROWS {
-                    self.top_pixels
-                        .extend_from_slice(&self.top_ramps[style.surface_at_row(row) as usize]);
-                }
-            }
-        }
-        self.top_moving = moving;
-        self.top_appearance = appearance;
-        Ok(())
     }
 
     pub(super) fn framing(&self) -> Framing {
@@ -1837,8 +1702,14 @@ impl<'a> Preview<'a> {
         self.live_butterflies
             .retain(|butterfly| !butterfly.has_departed(now_ns));
         let view_projection = Mat4::from_cols_array(&camera.view_projection);
-        let eyes = self.eyes.sample(now_ns, &pose);
         let expression = self.expressions.sample(now_ns);
+        let eyes = self.eyes.sample(
+            now_ns,
+            &pose,
+            GazeMode::Idle,
+            GAZE_TRANSITION,
+            expression.gaze(),
+        );
         let aura_center = aura_visible.then(|| {
             let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
             view_projection
@@ -1879,26 +1750,24 @@ impl<'a> Preview<'a> {
             [left_heel, left_toe, right_heel, right_toe],
             self.hands.sample(pose.positions),
         );
-        let finish_rows = self.top_finish.rows;
         let textured_hair = self.hair_texture_enabled && hair_power == 0.0;
-        let atlas_widths: &[usize] =
-            if self.lighting_experiments.face_light || self.lighting_experiments.hair_shadow {
-                &FACE_LIGHT_WIDTHS
-            } else if textured_hair {
-                &TEXTURED_ATLAS_WIDTHS
-            } else if aura_visible || cloud.is_some() {
-                &AURA_ATLAS_WIDTHS
-            } else {
-                &ATLAS_WIDTHS
-            };
-        let mut palette = self.contacts.bake_rows(
-            atlas_widths,
-            ATLAS_HEIGHT + finish_rows,
-            CONTACT_ROW + finish_rows,
-        )?;
+        let atlas_widths: &[usize] = if textured_hair {
+            &TEXTURED_ATLAS_WIDTHS
+        } else if aura_visible || cloud.is_some() {
+            &AURA_ATLAS_WIDTHS
+        } else {
+            &ATLAS_WIDTHS
+        };
+        let mut palette = self
+            .contacts
+            .bake_rows(atlas_widths, ATLAS_HEIGHT, CONTACT_ROW)?;
         if textured_hair {
             palette.set_texture_height(TEXTURED_ATLAS_HEIGHT);
         }
+        let window = self
+            .lighting_experiments
+            .window_light
+            .then(|| WindowLight::at_time(now_ns));
         let contour_uv = (outline_level != OFF_LEVEL).then(|| {
             palette.set(
                 SKIN_CONTOUR_COLUMN,
@@ -1922,12 +1791,7 @@ impl<'a> Preview<'a> {
             }
         }
         let [width, height] = palette.extent();
-        // Both writers update the occupied patches. Keep their rows in place
-        // when assembling the rest of the atlas.
-        let retained_trim = self
-            .trim_texture_width
-            .map(|width| (width, CONTACT_ROW..CONTACT_ROW + finish_rows));
-        palette.write_rgba(&mut self.texture, retained_trim);
+        palette.write_rgba(&mut self.texture);
         let stride = width as usize * 4;
         if aura_visible {
             self.aura.blit(&mut self.texture, stride, AURA_COLUMN);
@@ -1963,11 +1827,6 @@ impl<'a> Preview<'a> {
         self.sky_palette
             .update(sky.key, fire.map(|light| light.colors));
         let skin_palette = &self.sky_palette;
-        let top_width = if self.skin_materials.is_some() {
-            LIGHT_SIZE
-        } else {
-            light::DIFFUSE_WIDTH
-        };
         let [left_eye, right_eye] =
             self.iris
                 .live_tiles(pose.head_from_bind, eyes, sky, pupil::expansion(pupil_area));
@@ -1984,7 +1843,6 @@ impl<'a> Preview<'a> {
                 eye_sprite::SIZE,
                 right_eye,
             ),
-            (TOP_COLUMN, LIGHT_ROW, top_width, self.top_pixels.as_slice()),
             (SKY_COLUMN, EYE_ROW, sky_palette::WIDTH, &skin_palette.rgba),
             (0, HAIRBAND_ROW, hairband::WIDTH, self.hairband.rgba()),
         ] {
@@ -2008,13 +1866,20 @@ impl<'a> Preview<'a> {
             sky,
         );
         phases.accessory_ns = clock::monotonic_nanos() - accessory_started;
-        let [red, green, blue] = self.top_appearance.nail_color;
-        set_swatch(
-            &mut self.texture,
-            stride,
-            floor_material::WHITE_NAIL_SLOT,
-            [red, green, blue, 255],
-        );
+        if window.is_some() {
+            set_swatch(
+                &mut self.texture,
+                stride,
+                WINDOW_PANEL_SLOT,
+                window_light::PANEL_COLOR,
+            );
+            set_swatch(
+                &mut self.texture,
+                stride,
+                WINDOW_EMITTER_SLOT,
+                window_light::EMITTER_COLOR,
+            );
+        }
         if let Some(color) = ink_color {
             set_swatch(&mut self.texture, stride, SKETCH_OUTLINE_SLOT, color);
         }
@@ -2092,51 +1957,6 @@ impl<'a> Preview<'a> {
             .skin_materials
             .as_deref()
             .map(|materials| (materials, &lighting));
-        let top_light = |index: usize, normal: Vec3| {
-            let existing = if let Some((materials, lighting)) = &skin {
-                lighting.coordinate(normal, materials[index]) * LIGHT_SIZE as f32
-            } else {
-                let diffuse = normal.dot(diffuse_direction).clamp(-1.0, 1.0);
-                (diffuse + 1.0) * (light::DIFFUSE_WIDTH / 2) as f32 + 0.5
-            };
-            if let Some((fire, emitter)) = fire.zip(emitter.as_ref()) {
-                let position = Vec3::from_array(pose.positions[index]);
-                let irradiance = emitter.at(position).direct(normal, Vec3::ONE);
-                let energy = sky_palette::luminance(irradiance) * fire.gain;
-                let column = if skin.is_some() {
-                    skin_study::energy_coordinate(skin_study::AMBIENT + energy) * LIGHT_SIZE as f32
-                } else {
-                    let diffuse = (energy / (1.0 - light::AMBIENT)).clamp(0.0, 1.0);
-                    (diffuse + 1.0) * (light::DIFFUSE_WIDTH / 2) as f32 + 0.5
-                };
-                existing + (column - existing) * fire.mix
-            } else {
-                existing
-            }
-        };
-        if finish_rows != 0 {
-            let atlas = &mut self.texture[CONTACT_ROW * stride..];
-            if self.trim_relighting {
-                self.top_finish.write(
-                    atlas,
-                    width as usize,
-                    &self.top_ramps,
-                    pose.positions,
-                    pose.normals,
-                    top_light,
-                );
-            } else {
-                self.top_finish.write_flat(
-                    atlas,
-                    width as usize,
-                    &self.top_ramps,
-                    &self.top_appearance.colors,
-                    self.top_appearance.opacity,
-                    |index| top_light(index, Vec3::from_array(pose.normals[index])),
-                );
-            }
-            self.trim_texture_width = Some(width as usize);
-        }
         let skin_started = clock::monotonic_nanos();
         let mouth_opening = self.mouth.amount(now_ns);
         let position_at = |index| {
@@ -2160,67 +1980,117 @@ impl<'a> Preview<'a> {
             self.short_hair
                 .position_at(hair_start + index, pose.positions)
         };
-        let shadow = if self.lighting_experiments.hair_shadow
-            && let Some(shadow) = &mut self.lighting_shadow
-        {
-            let head = pose
-                .head_from_bind
-                .transform_point3(Vec3::new(0.0, 1.42, -0.015));
-            match shadow.prepare(
-                head,
-                diffuse_direction,
-                position_at,
-                hair_position,
-                &self.hair_cutout,
-            ) {
-                Ok(()) => {
-                    self.shadow_error = None;
-                    Some(&*shadow)
-                }
-                Err(error) => {
-                    if self.shadow_error != Some(error) {
-                        report(format_args!("avatar hair shadow pass failed: {error}"));
-                    }
-                    self.shadow_error = Some(error);
-                    if error != trueos::vgpu::ERR_BUSY {
-                        self.lighting_experiments.hair_shadow = false;
-                    }
-                    None
-                }
-            }
-        } else {
-            None
-        };
-        let pixel_light = self.lighting_experiments.face_light;
-        let mut face_lighting = self
-            .face_lighting
+        let fire_light = fire.zip(emitter.as_ref());
+        let key_mix = fire_light.map_or(1.0, |(fire, _)| 1.0 - fire.mix);
+        let shadow = self
+            .lighting_shadow
             .as_mut()
-            .filter(|_| pixel_light || shadow.is_some());
-        if let Some(face) = face_lighting.as_deref_mut() {
-            let pixels = face.write(
-                pose.normals,
-                |index| Vec3::from_array(position_at(index)),
-                pose.head_from_bind,
-                sky,
-                back,
-                fire.zip(emitter.as_ref())
-                    .map(|(fire, emitter)| (emitter, fire.gain, fire.mix)),
-                self.skin_materials.is_some(),
-                pixel_light,
-                |position, normal| shadow.map_or(1.0, |shadow| shadow.visibility(position, normal)),
+            .filter(|_| self.lighting_experiments.hair_shadow && key_mix > 0.0)
+            .map(|shadow| {
+                let started = clock::monotonic_nanos();
+                let head = pose
+                    .head_from_bind
+                    .transform_point3(Vec3::new(0.0, 1.42, -0.015));
+                let direction = if self.lighting_experiments.moved_hair_shadow {
+                    drifting_shadow_key(diffuse_direction, now_ns)
+                } else {
+                    diffuse_direction
+                };
+                shadow.prepare(
+                    head,
+                    direction,
+                    position_at,
+                    hair_position,
+                    &self.hair_cutout,
+                );
+                phases.shadow_ns = clock::monotonic_nanos() - started;
+                &*shadow
+            });
+        let face_range = &self.mesh.material_vertices[0];
+        let half = (diffuse_direction + back).normalize_or_zero();
+        let base = skin_palette.base;
+        let ambient = if skin.is_some() {
+            skin_study::AMBIENT
+        } else {
+            light::AMBIENT
+        };
+        let ambient_color = base * ambient;
+        let skin_light = |index: usize, position: Vec3, normal: Vec3| {
+            let sheen = self.lighting_experiments.face_light && face_range.contains(&index);
+            let direct_key = if key_mix > 0.0 {
+                let energy = if let Some((materials, lighting)) = &skin {
+                    skin_study::light_rgb(lighting.energy(normal, materials[index]))
+                } else {
+                    Vec3::splat(light::diffuse_energy(normal, diffuse_direction))
+                };
+                let specular = if sheen {
+                    face_lighting::sheen(
+                        normal.dot(half),
+                        normal.dot(diffuse_direction).clamp(0.0, 1.0),
+                    )
+                } else {
+                    0.0
+                };
+                (sky.key_light(base, base * energy + Vec3::splat(specular), ambient)
+                    - ambient_color)
+                    * key_mix
+            } else {
+                Vec3::ZERO
+            };
+            let fire_direct = fire_light.map_or(Vec3::ZERO, |(fire, emitter)| {
+                let light = emitter.at(position);
+                let mut direct = light.direct(normal, base);
+                if sheen {
+                    direct += light.dielectric(normal, Vec3::splat(0.02), 0.50);
+                }
+                direct * (fire.gain * fire.mix)
+            });
+            face_lighting::Surface {
+                position,
+                normal,
+                color: sky.environment(normal, base, ambient_color + direct_key + fire_direct),
+                direct_key,
+            }
+        };
+        let project_light = |surface: face_lighting::Surface, shadow_strength: f32| {
+            let mut color = surface.color;
+            if let Some(shadow) = shadow {
+                let occlusion = 1.0 - shadow.visibility(surface.position, surface.normal);
+                color -= surface.direct_key * (shadow_strength * occlusion);
+            }
+            if let Some(window) = &window {
+                color += base * window.irradiance(surface.position, surface.normal);
+            }
+            color
+        };
+        let mut face_projection = self
+            .face_projection
+            .as_mut()
+            .filter(|_| shadow.is_some() || window.is_some());
+        if let Some(tile) = face_projection.as_deref_mut() {
+            let started = clock::monotonic_nanos();
+            let pixels = tile.write(
+                |index| {
+                    skin_light(
+                        index,
+                        Vec3::from_array(position_at(index)),
+                        Vec3::from_array(pose.normals[index]),
+                    )
+                },
+                |surface| project_light(surface, 0.40),
             );
-            for (row, pixels) in pixels.chunks_exact(face_lighting::SIZE).enumerate() {
+            for (row, pixels) in pixels.chunks_exact(face_lighting::WIDTH).enumerate() {
                 let bytes = pixels.as_flattened();
-                let start = row * stride + FACE_LIGHT_COLUMN * 4;
+                let start = (FACE_PROJECTION_ROW + row) * stride + FACE_PROJECTION_COLUMN * 4;
                 self.texture[start..start + bytes.len()].copy_from_slice(bytes);
             }
+            phases.face_tile_ns = clock::monotonic_nanos() - started;
         }
         self.vertices.clear();
         let output = &mut self.vertices;
         let mut append = |position: Vec3, uv: [f32; 2]| {
             append_clip_vertex(output, view_projection.transform_point3(position), uv);
         };
-        let paints_outfit = self.top_appearance.style.fabric().is_some();
         let hair_uv = |[x, y]: [f32; 2]| {
             [
                 x / width as f32,
@@ -2235,17 +2105,20 @@ impl<'a> Preview<'a> {
                 (SHORT_HAIR_COLOR_ROW as f32 + 0.5) / height as f32,
             ]
         };
-        let shade_uv = |index: usize| {
+        let shade_hair = |index| {
+            if hair_power > 0.0 {
+                let normal = Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
+                powered_hair_uv(normal)
+            } else if textured_hair && let Some(texel) = self.short_hair.texture_texel_at(index) {
+                hair_uv(texel)
+            } else {
+                swatches[0]
+            }
+        };
+        let shade_uv = |index: usize, position: Vec3| {
             if let Some(slot) = self.material_slots[index] {
                 if slot == 0 {
-                    if hair_power > 0.0 {
-                        let normal =
-                            Vec3::from_array(self.short_hair.normal_at(index, pose.normals));
-                        return powered_hair_uv(normal);
-                    }
-                    if textured_hair && let Some(texel) = self.short_hair.texture_texel_at(index) {
-                        return hair_uv(texel);
-                    }
+                    return shade_hair(index);
                 }
                 if matches!(
                     slot,
@@ -2270,77 +2143,45 @@ impl<'a> Preview<'a> {
                 swatches[slot]
             } else {
                 let normal = Vec3::from_array(pose.normals[index]);
-                let top_row = index
-                    .checked_sub(self.body_start)
-                    .and_then(|body_index| self.top_rows.get(body_index))
-                    .filter(|&&row| paints_outfit || row as usize == SHOE_VERTEX_ROW);
-                let (column, row) = if let Some(&row) = top_row {
-                    (
-                        TOP_COLUMN as f32 + top_light(index, normal),
-                        LIGHT_ROW as f32 + row,
-                    )
-                } else {
-                    let ambient = if skin.is_some() {
-                        skin_study::AMBIENT
+                let surface = skin_light(index, position, normal);
+                let color = if shadow.is_some() || window.is_some() {
+                    let shadow_strength = if face_range.contains(&index) {
+                        0.40
                     } else {
-                        light::AMBIENT
+                        0.30
                     };
-                    let base = skin_palette.base;
-                    let key = || {
-                        let energy = if let Some((materials, lighting)) = &skin {
-                            skin_study::light_rgb(lighting.energy(normal, materials[index]))
-                        } else {
-                            Vec3::splat(light::diffuse_energy(normal, diffuse_direction))
-                        };
-                        let color = sky.key_light(base, base * energy, ambient);
-                        if index >= self.body_start
-                            && let Some(shadow) = shadow
-                        {
-                            let position = Vec3::from_array(pose.positions[index]);
-                            let visibility = shadow.visibility(position, normal);
-                            color.lerp(base * ambient, 0.30 * (1.0 - visibility))
-                        } else {
-                            color
-                        }
-                    };
-                    let lit = match fire.zip(emitter.as_ref()) {
-                        Some((fire, emitter)) => {
-                            let position = Vec3::from_array(position_at(index));
-                            let light = base * ambient
-                                + emitter.at(position).direct(normal, base) * fire.gain;
-                            if fire.mix < 1.0 {
-                                key().lerp(light, fire.mix)
-                            } else {
-                                light
-                            }
-                        }
-                        None => key(),
-                    };
-                    let color = sky.environment(normal, base, lit);
-                    let [u, v] = skin_palette.coordinates(color);
-                    (SKY_COLUMN as f32 + u, EYE_ROW as f32 + v)
+                    project_light(surface, shadow_strength)
+                } else {
+                    surface.color
                 };
-                [column / width as f32, row / height as f32]
+                let [u, v] = skin_palette.coordinates(color);
+                [
+                    (SKY_COLUMN as f32 + u) / width as f32,
+                    (EYE_ROW as f32 + v) / height as f32,
+                ]
             }
         };
         let dimensions = Vec2::new(width as f32, height as f32);
         for &index in &self.source_vertices[..self.satin_start] {
-            let uv = shade_uv(index);
-            let uv = if self.material_slots[index].is_none() {
-                face_lighting
+            let position = Vec3::from_array(position_at(index));
+            let face_uv = if self.material_slots[index].is_none() {
+                face_projection
                     .as_deref()
-                    .and_then(|face| face.coordinates(index))
-                    .map_or(uv, |[u, v]| {
-                        [
-                            (FACE_LIGHT_COLUMN as f32 + u) / width as f32,
-                            v / height as f32,
-                        ]
-                    })
+                    .and_then(|tile| tile.coordinates(index))
             } else {
-                uv
+                None
             };
+            let uv = face_uv.map_or_else(
+                || shade_uv(index, position),
+                |[u, v]| {
+                    [
+                        (FACE_PROJECTION_COLUMN as f32 + u) / width as f32,
+                        (FACE_PROJECTION_ROW as f32 + v) / height as f32,
+                    ]
+                },
+            );
             self.skin_uvs[index] = uv;
-            append(Vec3::from_array(position_at(index)), uv);
+            append(position, uv);
         }
         for &index in &self.source_vertices[self.satin_start..] {
             let normal = Vec3::from_array(pose.normals[index]);
@@ -2356,7 +2197,6 @@ impl<'a> Preview<'a> {
         self.body_tint.write_tiles(
             &mut self.texture,
             [width as usize, height as usize],
-            paints_outfit.then_some(LIGHT_ROW),
             |index| self.skin_uvs[index],
         );
         self.eye_rim_tint.write(
@@ -2365,7 +2205,8 @@ impl<'a> Preview<'a> {
             [EYE_RIM_COLUMN, LIGHT_ROW],
             |index| self.skin_uvs[index],
         );
-        phases.skin_ns = clock::monotonic_nanos() - skin_started;
+        phases.skin_ns = (clock::monotonic_nanos() - skin_started)
+            .saturating_sub(phases.shadow_ns + phases.face_tile_ns);
         for (index, uv) in self.body_tint.vertices() {
             append(
                 Vec3::from_array(pose.positions[index]),
@@ -2385,7 +2226,7 @@ impl<'a> Preview<'a> {
                 .interpolate(|index| Vec3::from_array(hair_position(index)));
             let hair_uvs = self
                 .hair_cutout
-                .interpolate(|index| Vec2::from_array(shade_uv(hair_start + index)));
+                .interpolate(|index| Vec2::from_array(shade_hair(hair_start + index)));
             for (position, uv) in hair_positions.zip(hair_uvs) {
                 append(position, uv.to_array());
             }
@@ -2482,43 +2323,28 @@ impl<'a> Preview<'a> {
             };
             append(position, uv);
         }
-        // set_top remaps the body triangles to this fixed base. Emit the
-        // ribbon vertices before any geometry whose length varies by frame.
         ensure!(
             output.len() == self.geometry_vertices as usize * VERTEX_BYTES,
-            "garment ribbon vertex base does not match the body indices"
+            "fixed avatar vertex count differs from the index base"
         );
-        for (index, uv) in self.top_finish.vertices() {
-            let uv = (uv + Vec2::Y * CONTACT_ROW as f32) / dimensions;
-            let position =
-                view_projection.transform_point3(Vec3::from_array(pose.positions[index]));
-            append_clip_vertex(output, position, uv.to_array());
-        }
         self.indices.truncate(self.geometry_index_bytes);
+        let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
+        let saiyajin_socks = self
+            .saiyajin
+            .as_ref()
+            .is_some_and(|mode| now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_BACKDROP_CUE_NS);
+        let sock_uv = if saiyajin_socks {
+            palette.swatch(floor_material::SAIYAJIN_SOCK_SLOT)
+        } else {
+            nail_uv
+        };
+        self.socks.append(sock_uv, output, &mut self.indices);
         let mut next_vertex = (output.len() / VERTEX_BYTES) as u32;
-        debug_assert_eq!(
-            next_vertex,
-            self.geometry_vertices + self.top_finish.vertex_count() as u32
-        );
         let project_nail =
             |source| view_projection.transform_point3(Vec3::from_array(pose.positions[source]));
         let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
-        let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
         for (index, [center, rim @ ..]) in self.nail_outlines.iter().enumerate() {
-            // Socks and flats use the body surface for coverage, so they
-            // cannot depth-occlude the raised authored toenail outlines.
-            if index >= FINGERNAIL_COUNT
-                && self
-                    .top_rows
-                    .get(*center - self.body_start)
-                    .is_some_and(|&row| {
-                        let row = row as usize;
-                        row == SHOE_VERTEX_ROW
-                            || paints_outfit
-                                && self.top_appearance.opacity > 0.0
-                                && self.top_appearance.style.surface_at_row(row) != Surface::Skin
-                    })
-            {
+            if index >= FINGERNAIL_COUNT && self.socks.covers(*center) {
                 continue;
             }
             // Pick the detail level from each nail's projected outline.
@@ -2570,18 +2396,7 @@ impl<'a> Preview<'a> {
             phases.hair_ns += clock::monotonic_nanos() - hair_started;
         }
         if let Some(contour_uv) = contour_uv {
-            let skin_visible = |index: u32| {
-                !(index as usize)
-                    .checked_sub(self.body_start)
-                    .and_then(|index| self.top_rows.get(index))
-                    .is_some_and(|&row| {
-                        let row = row as usize;
-                        row == SHOE_VERTEX_ROW
-                            || paints_outfit
-                                && self.top_appearance.opacity >= 1.0
-                                && self.top_appearance.style.surface_at_row(row) != Surface::Skin
-                    })
-            };
+            let skin_visible = |index: u32| !self.socks.covers(index as usize);
             for contour in &self.skin_contours {
                 contour.append(
                     back,
@@ -2676,6 +2491,22 @@ impl<'a> Preview<'a> {
             );
             if let Some(blade) = sword.blade_vertices() {
                 append_part(&blade, &light_sword::BLADE_INDICES, SWORD_BLADE_SLOT);
+            }
+        }
+        if let Some(window) = &window {
+            let panels = window.panel_quads().map(|quad| (quad, WINDOW_PANEL_SLOT));
+            let emitter = (window.emitter_quad(back), WINDOW_EMITTER_SLOT);
+            for (quad, slot) in panels.into_iter().chain([emitter]) {
+                let uv = palette.swatch(slot);
+                for point in quad {
+                    append(point, uv);
+                }
+                self.indices.extend(
+                    [0, 1, 2, 2, 1, 3]
+                        .into_iter()
+                        .flat_map(|corner| (next_vertex + corner).to_le_bytes()),
+                );
+                next_vertex += 4;
             }
         }
         for (points, uv) in self.contacts.quads(0, GROUND_Y, &palette) {
@@ -2794,6 +2625,15 @@ impl<'a> Preview<'a> {
         }
         Ok(([width, height], camera_pose, camera))
     }
+}
+
+fn drifting_shadow_key(key: Vec3, now_ns: u64) -> Vec3 {
+    let phase =
+        (now_ns % (18 * SECOND_NS)) as f32 / (18 * SECOND_NS) as f32 * std::f32::consts::TAU;
+    let right = key.cross(Vec3::Y).normalize_or_zero();
+    let up = right.cross(key);
+    // Two slow harmonics move the penumbra while diffuse lighting stays steady.
+    (key + 0.12 * phase.sin() * right + 0.06 * (2.0 * phase + 0.7).sin() * up).normalize_or_zero()
 }
 
 fn append_clip_vertex(vertices: &mut Vec<u8>, position: Vec3, uv: [f32; 2]) {

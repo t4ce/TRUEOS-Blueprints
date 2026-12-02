@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{ops::Range, time::Duration};
 
 use anyhow::{Result, ensure};
 use glam::{Mat4, Vec2, Vec3};
@@ -23,7 +23,29 @@ const GLANCE_OUT_NS: u64 = 140_000_000;
 const GLANCE_BACK_NS: u64 = 210_000_000;
 // Head-local slopes relative to straight ahead, about 8° across and 3° up/down.
 const GLANCE_LIMIT: Vec2 = Vec2::new(0.14, 0.055);
+const GAZE_LIMIT: Vec2 = Vec2::new(0.45, 0.30);
 const INWARD_TRAVEL_GAIN: f32 = 1.0 / 3.0;
+pub(super) const GAZE_TRANSITION: Duration = Duration::from_millis(180);
+
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum GazeMode {
+    Idle,
+    /// Aim at a head-local point on the plane one unit ahead of the head.
+    #[allow(dead_code, reason = "Available to scenes with an authored gaze target")]
+    Follow(Vec2),
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct GazeInfluence {
+    pub(super) aim: Vec2,
+    pub(super) weight: f32,
+}
+
+struct GazeBlend {
+    from: Vec2,
+    start_ns: u64,
+    duration: Duration,
+}
 
 #[derive(Clone, Copy)]
 pub(super) struct EyePose {
@@ -43,6 +65,8 @@ pub(super) struct EyeMotion {
     rng: SoftRng,
     glance: Option<IdleGlance>,
     glance_rng: SoftRng,
+    gaze_mode: GazeMode,
+    gaze_blend: Option<GazeBlend>,
     deltas: Vec<Vec3>,
     face_mouth: Range<usize>,
 }
@@ -109,17 +133,74 @@ impl EyeMotion {
             rng: SoftRng::new(seed),
             glance: None,
             glance_rng: SoftRng::new(seed ^ 0x74af_17c3_d935_2b81),
+            gaze_mode: GazeMode::Idle,
+            gaze_blend: None,
             deltas,
             face_mouth,
         })
     }
 
-    pub(super) fn sample(&mut self, now_ns: u64, pose: &PlacedPose<'_>) -> EyePose {
-        let aim = self.idle_aim(now_ns);
+    /// Set the base mode and sample both irises. Use a zero transition for
+    /// an instant cut or a target whose movement is animated by the caller.
+    pub(super) fn sample(
+        &mut self,
+        now_ns: u64,
+        pose: &PlacedPose<'_>,
+        mode: GazeMode,
+        transition: Duration,
+        expression: Option<GazeInfluence>,
+    ) -> EyePose {
+        let aim = self.gaze(now_ns, mode, transition, expression);
         EyePose {
             offsets: gaze_offsets(pose.positions, pose.head_from_bind, aim),
             blink: self.blink(now_ns),
         }
+    }
+
+    fn gaze(
+        &mut self,
+        now_ns: u64,
+        mode: GazeMode,
+        transition: Duration,
+        expression: Option<GazeInfluence>,
+    ) -> Vec2 {
+        let mode = match mode {
+            GazeMode::Idle => mode,
+            GazeMode::Follow(aim) => GazeMode::Follow(bounded_aim(aim)),
+        };
+        if transition.is_zero() {
+            self.gaze_blend = None;
+        } else if self.gaze_mode != mode {
+            self.gaze_blend = Some(GazeBlend {
+                from: self.base_aim(now_ns),
+                start_ns: now_ns,
+                duration: transition,
+            });
+        }
+        self.gaze_mode = mode;
+        let base = self.base_aim(now_ns);
+        match expression {
+            Some(influence) if influence.weight.is_finite() => {
+                base.lerp(bounded_aim(influence.aim), influence.weight.clamp(0.0, 1.0))
+            }
+            _ => base,
+        }
+    }
+
+    fn base_aim(&mut self, now_ns: u64) -> Vec2 {
+        let aim = match self.gaze_mode {
+            GazeMode::Idle => self.idle_aim(now_ns),
+            GazeMode::Follow(aim) => aim,
+        };
+        if let Some(blend) = &self.gaze_blend {
+            let elapsed = Duration::from_nanos(now_ns.saturating_sub(blend.start_ns));
+            if elapsed < blend.duration {
+                let t = elapsed.as_secs_f32() / blend.duration.as_secs_f32();
+                return blend.from.lerp(aim, ease(t));
+            }
+            self.gaze_blend = None;
+        }
+        aim
     }
 
     fn idle_aim(&mut self, now_ns: u64) -> Vec2 {
@@ -195,8 +276,7 @@ fn gaze_offsets(positions: &[[f32; 3]], head_from_bind: Mat4, aim: Vec2) -> [Vec
     if aim == Vec2::ZERO {
         return [Vec3::ZERO; 2];
     }
-    // Both eyes share a head-relative direction. Expressions can blend an
-    // authored direction into the aim before it is projected onto the lids.
+    // Both eyes share the resulting head-relative direction.
     let sideways = aim.extend(-1.0).normalize().truncate();
     let travel = head_from_bind.transform_vector3(sideways.extend(0.0));
     let [first, second] = ANCHORS.map(|[center, ..]| Vec3::from_array(positions[center]));
@@ -214,6 +294,14 @@ fn gaze_offsets(positions: &[[f32; 3]], head_from_bind: Mat4, aim: Vec2) -> [Vec
         // Increase inward travel smoothly as the iris approaches the inner corner.
         radius * (offset + inward_axis * (INWARD_TRAVEL_GAIN * inward * inward))
     })
+}
+
+fn bounded_aim(aim: Vec2) -> Vec2 {
+    if aim.is_finite() {
+        aim.clamp(-GAZE_LIMIT, GAZE_LIMIT)
+    } else {
+        Vec2::ZERO
+    }
 }
 
 fn interval(rng: &mut SoftRng, [min, max]: [u64; 2]) -> u64 {
@@ -313,6 +401,79 @@ mod tests {
     }
 
     #[test]
+    fn follow_targets_can_ease_retarget_and_cut() {
+        let mut motion = motion();
+        let right = Vec2::new(0.25, 0.1);
+        let left = -right;
+        let duration = Duration::from_millis(200);
+        let right_mode = GazeMode::Follow(right);
+        let left_mode = GazeMode::Follow(left);
+        assert_eq!(motion.gaze(0, right_mode, duration, None), Vec2::ZERO);
+        let halfway = motion.gaze(100_000_000, right_mode, duration, None);
+        assert!(halfway.abs_diff_eq(right * 0.5, 1e-6));
+        assert_eq!(motion.gaze(100_000_000, left_mode, duration, None), halfway);
+        assert!(
+            motion
+                .gaze(200_000_000, left_mode, duration, None)
+                .abs_diff_eq(halfway.lerp(left, 0.5), 1e-6)
+        );
+        assert_eq!(motion.gaze(300_000_000, left_mode, duration, None), left);
+
+        assert_eq!(
+            motion.gaze(310_000_000, right_mode, Duration::ZERO, None),
+            right
+        );
+        assert_eq!(
+            motion.gaze(320_000_000, GazeMode::Idle, duration, None),
+            right
+        );
+        assert_eq!(
+            motion.gaze(520_000_000, GazeMode::Idle, duration, None),
+            Vec2::ZERO
+        );
+    }
+
+    #[test]
+    fn expression_can_take_over_and_release_either_mode() {
+        let mut motion = motion();
+        let expr = GazeInfluence {
+            aim: Vec2::new(0.0, -0.12),
+            weight: 1.0,
+        };
+        let idle = GazeMode::Idle;
+        motion.gaze(0, idle, Duration::ZERO, None);
+        let at = motion.glance.as_ref().unwrap().start + GLANCE_OUT_NS;
+        let idle_aim = motion.gaze(at, idle, Duration::ZERO, None);
+        assert_ne!(idle_aim, Vec2::ZERO);
+        assert!(
+            motion
+                .gaze(at, idle, Duration::ZERO, Some(expr))
+                .abs_diff_eq(expr.aim, 1e-6)
+        );
+        assert_eq!(motion.gaze(at, idle, Duration::ZERO, None), idle_aim);
+
+        let target = Vec2::new(0.24, 0.0);
+        let follow = GazeMode::Follow(target);
+        let half = GazeInfluence {
+            weight: 0.5,
+            ..expr
+        };
+        assert!(
+            motion
+                .gaze(at, follow, Duration::ZERO, Some(half))
+                .abs_diff_eq(target.lerp(expr.aim, 0.5), 1e-6)
+        );
+        let moved = -target;
+        let follow = GazeMode::Follow(moved);
+        assert!(
+            motion
+                .gaze(at + 1, follow, Duration::ZERO, Some(expr))
+                .abs_diff_eq(expr.aim, 1e-6)
+        );
+        assert_eq!(motion.gaze(at + 2, follow, Duration::ZERO, None), moved);
+    }
+
+    #[test]
     fn both_eyes_share_a_direction_relative_to_the_head() {
         use glam::Quat;
 
@@ -326,10 +487,15 @@ mod tests {
             world_offset: Vec3::ZERO,
         };
         let mut motion = motion();
-        assert_eq!(motion.sample(0, &pose).offsets, EyePose::NEUTRAL.offsets);
+        assert_eq!(
+            motion
+                .sample(0, &pose, GazeMode::Idle, GAZE_TRANSITION, None)
+                .offsets,
+            EyePose::NEUTRAL.offsets,
+        );
         let glance = motion.glance.as_ref().unwrap();
         let (at, side) = (glance.start + GLANCE_OUT_NS, glance.aim.x.signum());
-        let rest = motion.sample(at, &pose);
+        let rest = motion.sample(at, &pose, GazeMode::Idle, GAZE_TRANSITION, None);
         assert!(rest.offsets.iter().all(|offset| offset.x * side > 0.0));
 
         let head_from_bind =
@@ -349,6 +515,9 @@ mod tests {
                 head_from_bind,
                 ..pose
             },
+            GazeMode::Idle,
+            GAZE_TRANSITION,
+            None,
         );
         for (rest, turned) in rest.offsets.into_iter().zip(turned.offsets) {
             assert!(turned.abs_diff_eq(head_from_bind.transform_vector3(rest), 1e-6));

@@ -1,9 +1,9 @@
 use std::ops::Range;
 
 use anyhow::{Result, ensure};
-use glam::{Mat4, Vec3};
+use glam::{Mat4, Vec2, Vec3};
 
-use super::saiyajin_pose::SoftRng;
+use super::{eye_motion::GazeInfluence, saiyajin_pose::SoftRng};
 
 const SHAPES: &[u8] = include_bytes!("../../assets/AvatarSample_B-expressions.bin");
 const MIN_IDLE_NS: u64 = 5_000_000_000;
@@ -15,6 +15,15 @@ const CYCLE_NS: u64 = RISE_NS + HOLD_NS + FALL_NS + 100_000_000;
 pub(super) const EMOTION_COUNT: usize = 5;
 const HAPPY: usize = 0;
 const MOUTH_TOP_Y: f32 = 1.35;
+const PEAK_WEIGHTS: [f32; EMOTION_COUNT] = [0.90, 0.85, 0.85, 0.85, 0.85];
+// Same order as the baked expression shapes. Positive Y looks up.
+const GAZE_AIMS: [Vec2; EMOTION_COUNT] = [
+    Vec2::new(0.0, 0.045),    // Happy
+    Vec2::ZERO,               // Angry
+    Vec2::new(-0.04, -0.11),  // Sad
+    Vec2::new(0.055, -0.035), // Relaxed
+    Vec2::ZERO,               // Surprised
+];
 
 #[derive(Clone, Copy)]
 pub(super) struct ExpressionPose {
@@ -32,6 +41,13 @@ impl ExpressionPose {
         (self.shape, self.weight)
     }
 
+    pub(super) fn gaze(self) -> Option<GazeInfluence> {
+        (self.weight > 0.0).then(|| GazeInfluence {
+            aim: GAZE_AIMS[self.shape],
+            weight: self.weight / PEAK_WEIGHTS[self.shape],
+        })
+    }
+
     pub(super) fn eye_surface_closure(self, blink: f32) -> f32 {
         if self.shape == HAPPY {
             // The authored Joy lids overlap at full weight. Fit the existing
@@ -47,7 +63,6 @@ impl ExpressionPose {
 struct Burst {
     shape: usize,
     cycles: u64,
-    peak: f32,
     start_ns: u64,
 }
 
@@ -63,7 +78,7 @@ impl Burst {
         let ease = |t: f32| t * t * (3.0 - 2.0 * t);
         Some(ExpressionPose {
             shape: self.shape,
-            weight: self.peak * ease(rise) * (1.0 - ease(fall)),
+            weight: PEAK_WEIGHTS[self.shape] * ease(rise) * (1.0 - ease(fall)),
         })
     }
 }
@@ -166,7 +181,6 @@ impl FaceExpressions {
         self.burst = Some(Burst {
             shape,
             cycles: if self.rng.unit() < 0.5 { 2 } else { 3 },
-            peak: if shape == HAPPY { 0.90 } else { 0.85 },
             start_ns: now_ns,
         });
         ExpressionPose { shape, weight: 0.0 }
@@ -242,8 +256,10 @@ mod tests {
         assert!((2..=3).contains(&cycles));
         for index in 0..cycles {
             let start = started + index * CYCLE_NS;
-            assert_eq!(motion.sample(start).weight, 0.0);
-            assert!(motion.sample(start + RISE_NS).weight > 0.8);
+            assert!(motion.sample(start).gaze().is_none());
+            let peak = motion.sample(start + RISE_NS);
+            assert!(peak.weight > 0.8);
+            assert_eq!(peak.gaze().unwrap().weight, 1.0);
             assert_eq!(
                 motion.sample(start + RISE_NS + HOLD_NS + FALL_NS).weight,
                 0.0
