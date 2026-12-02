@@ -14,7 +14,7 @@ const DELTAS: &[u8] = include_bytes!("../../assets/AvatarSample_B-blink.bin");
 
 const MIN_INTERVAL_NS: u64 = 5_000_000_000;
 const MAX_INTERVAL_NS: u64 = 10_000_000_000;
-const CLOSE_NS: u64 = 70_000_000;
+const CLOSE_NS: u64 = 51_000_000;
 const CLOSED_NS: u64 = 35_000_000;
 const OPEN_NS: u64 = 110_000_000;
 const BLINK_NS: u64 = CLOSE_NS + CLOSED_NS + OPEN_NS;

@@ -26,9 +26,10 @@
   input[type="range"] { margin: 0; width: 100%; min-height: 1.45rem; }
   .playback { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .4rem; }
   button { appearance: none; border: 1px solid #655175; border-radius: .35rem; background: #2b2038; color: inherit; font: inherit; min-height: 2.35rem; padding: .25rem .4rem; cursor: pointer; }
+  select { border: 1px solid #655175; border-radius: .35rem; background: #2b2038; color: inherit; font: inherit; min-height: 2.35rem; padding: .25rem .4rem; }
   button:hover:not(:disabled) { background: #3a284d; }
   button:disabled { opacity: .55; cursor: default; }
-  button:focus-visible, input:focus-visible { outline: 2px solid #cfb2f6; outline-offset: 3px; }
+  button:focus-visible, input:focus-visible, select:focus-visible { outline: 2px solid #cfb2f6; outline-offset: 3px; }
   .rate { font-size: .8rem; color: #cabed7; }
   .layers { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .35rem .5rem; }
   .layers label { display: flex; align-items: center; gap: .38rem; min-height: 1.75rem; font-size: .9rem; }
@@ -56,7 +57,7 @@
     <fieldset>
       <legend>Blink</legend>
       <div class="readout"><label for="timeline">Time</label><output id="time" for="timeline"></output></div>
-      <input id="timeline" type="range" min="0" max="215" step="1" value="0">
+      <input id="timeline" type="range" min="0" max="196" step="1" value="0">
       <div class="playback">
         <button id="play" type="button" disabled>Play</button>
         <button id="closed" type="button">Closed</button>
@@ -64,16 +65,27 @@
         <button id="next" type="button" aria-label="Step forward one millisecond">+1 ms</button>
       </div>
       <p class="rate">Playback is 12× slower than native.</p>
+      <label for="lid-closure">Lid closure</label>
+      <select id="lid-closure">
+        <option value="current">Current</option>
+        <option value="matched">Matched outer edges</option>
+      </select>
       <div class="readout"><label for="brow-follow">Upper brow follow</label><output id="brow-amount" for="brow-follow"></output></div>
       <input id="brow-follow" type="range" min="0" max="100" step="1" value="75" aria-describedby="brow-help">
       <p class="rate" id="brow-help">0% fixed · 75% TRUEOS · 100% full skin motion</p>
       <div class="readout"><label for="small-brow-follow">Small brow follow</label><output id="small-brow-amount" for="small-brow-follow"></output></div>
-      <input id="small-brow-follow" type="range" min="0" max="100" step="1" value="35" aria-describedby="brow-help">
+      <input id="small-brow-follow" type="range" min="0" max="100" step="1" value="75" aria-describedby="brow-help">
     </fieldset>
     <fieldset>
       <legend>View</legend>
       <div class="readout"><label for="yaw">Head turn</label><output id="angle" for="yaw"></output></div>
       <input id="yaw" type="range" min="-35" max="35" step="1" value="0">
+      <label for="accent">Inner contour</label>
+      <select id="accent">
+        <option value="off">Off</option>
+        <option value="pink" selected>Soft pink</option>
+        <option value="white">Pearl white</option>
+      </select>
       <div class="layers" aria-label="Visible layers">
         <label><input id="face" type="checkbox" checked> Face skin</label>
         <label><input id="eyes" type="checkbox" checked> Eye surfaces</label>
@@ -99,19 +111,24 @@
     blink: "../../assets/AvatarSample_B-blink.bin",
     browBlink: "../../assets/eye-brow-blink.bin",
     eyeSurfaceColor: [0, 255, 0],
+    inspectClosedEyes: true,
     eyeRimTint: true,
+  };
+  const matchedLids = {
+    blink: "blink-matched-edges.bin",
+    curves: "blink-matched-lid-curves.bin",
   };
   const rim = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
   const layerIds = ["face", "eyes", "brows", "outline", "pink", "black", "lashes"];
-  const closeEnd = 70;
-  const openStart = 105;
-  const duration = 215;
+  const closeEnd = 51;
+  const openStart = 86;
+  const duration = 196;
   const playbackSlowdown = 12;
   const get = id => document.getElementById(id);
   const canvas = get("preview");
   const timeline = get("timeline");
   const play = get("play");
-  let renderer;
+  let renderers;
   let time = 0;
   let playback = null;
   let frame = 0;
@@ -160,8 +177,9 @@
     const smallBrowFollow = get("small-brow-follow").valueAsNumber;
     get("brow-amount").value = `${browFollow}%`;
     get("small-brow-amount").value = `${smallBrowFollow}%`;
-    renderer?.draw({
-      blink: closure(time), browFollow: browFollow / 100, smallBrowFollow: smallBrowFollow / 100, yaw, rim,
+    renderers?.[get("lid-closure").value].draw({
+      blink: closure(time), browFollow: browFollow / 100, smallBrowFollow: smallBrowFollow / 100, yaw,
+      rim: { ...rim, accent: eyeRimAccents[get("accent").value] },
       layers: Object.fromEntries(layerIds.map(id => [id, get(id).checked])),
       style: 0, gazeX: 0, gazeY: 0, angle: -1,
       offset: -.21, feather: .55, strength: .76, enabled: true, tint: "#6c527c",
@@ -189,13 +207,18 @@
   get("previous").addEventListener("click", () => seek(Math.round(time) - 1));
   get("next").addEventListener("click", () => seek(Math.round(time) + 1));
   get("yaw").addEventListener("input", redraw);
+  get("accent").addEventListener("change", redraw);
+  get("lid-closure").addEventListener("change", redraw);
   get("brow-follow").addEventListener("input", redraw);
   get("small-brow-follow").addEventListener("input", redraw);
   layerIds.forEach(id => get(id).addEventListener("change", redraw));
 
   redraw();
-  createEyeCastRenderer(canvas, assets).then(result => {
-    renderer = result;
+  Promise.all([
+    createEyeCastRenderer(canvas, assets),
+    createEyeCastRenderer(canvas, { ...assets, ...matchedLids }),
+  ]).then(([current, matched]) => {
+    renderers = { current, matched };
     play.disabled = false;
     get("status").textContent = "";
     new ResizeObserver(redraw).observe(canvas);

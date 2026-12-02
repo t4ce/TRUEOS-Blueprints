@@ -137,6 +137,24 @@ def transfer_lids(source, target):
     return records
 
 
+def shortened_closure(records):
+    # Keep the old 51 ms pose from the original 70 ms smoothstep.
+    t = 51 / 70
+    cap = t * t * (3 - 2 * t)
+    outer_lid_drop = {
+        2700: 0.00125, 2153: 0.00125,
+        2707: 0.00145, 3078: 0.00145,
+        2727: 0.00130, 3065: 0.00130,
+        2728: 0.00040, 3067: 0.00040,
+    }
+    if not outer_lid_drop.keys() <= records.keys():
+        raise ValueError("missing outer upper-lid blink vertices")
+    return {
+        index: (x * cap, y * cap - outer_lid_drop.get(index, 0), z * cap)
+        for index, (x, y, z) in records.items()
+    }
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source", type=Path, help="Pixiv's AvatarSample_B VRM 1.0")
@@ -150,6 +168,7 @@ def main():
     records = skin | whites
     if len(records) != len(skin) + len(whites) or records.keys() & set(target.indices("EyeIris")):
         raise ValueError("blink areas overlap each other or the independent iris anchors")
+    records = shortened_closure(records)
     if not all(0 < math.hypot(*delta) < 0.04 for delta in records.values()):
         raise ValueError("invalid blink offset")
     args.output.write_bytes(b"".join(BLINK_VERTEX.pack(index, *delta) for index, delta in sorted(records.items())))

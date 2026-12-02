@@ -51,7 +51,7 @@
 <body>
 <header>
   <h1>Eye rim tint</h1>
-  <p>Shape the white fade around the eye openings and try a color accent along its outer edge.</p>
+  <p>Compare a thin contour at the eyelid opening and adjust the white fade on the surrounding skin.</p>
 </header>
 <main>
   <div class="comparison">
@@ -88,7 +88,7 @@
       <div class="slider"><label for="yaw">Head turn</label><output for="yaw"></output>
         <input id="yaw" type="range" min="-35" max="35" step="1" value="0">
       </div>
-      <div class="choice"><label for="accent">Fade-edge accent</label>
+      <div class="choice"><label for="accent">Inner contour</label>
         <select id="accent">
           <option value="off">Off</option>
           <option value="pink" selected>Soft pink</option>
@@ -122,11 +122,6 @@
   const get = id => document.getElementById(id);
   const value = id => get(id).valueAsNumber;
   const baseline = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
-  const accents = {
-    off: null,
-    pink: { color: "#f5a9bd", strength: .60 },
-    white: { color: "#ffffff", strength: .48 },
-  };
   const status = get("status");
   let renderers;
   let pending = 0;
@@ -135,7 +130,7 @@
     return {
       xScale: value("x-scale"), yScale: value("y-scale"), zScale: value("z-scale"),
       rotationZ: value("rotation-z"), fadeMm: value("fade"), strength: value("strength") / 100,
-      accent: accents[get("accent").value],
+      accent: eyeRimAccents[get("accent").value],
     };
   }
 

@@ -326,7 +326,10 @@ impl EyeSprite {
         } else {
             // The authored surface fits the open lids. During the blink, the
             // eyelid morph passes through its front, so recess it in depth only.
-            let recess = BLINK_RECESS * 4.0 * pose.blink * (1.0 - pose.blink);
+            // The authored closed shape stops at the original 51 ms pose.
+            let t = 51.0_f32 / 70.0;
+            let shape = pose.blink * t * t * (3.0 - 2.0 * t);
+            let recess = BLINK_RECESS * 4.0 * shape * (1.0 - shape);
             head * Mat4::from_translation(Vec3::Z * recess)
         };
         PosedEyes { sprite: self, head }
