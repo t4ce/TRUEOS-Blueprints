@@ -70,6 +70,8 @@ mod hand_contact;
 mod heart_arm;
 mod idle;
 mod lico_graph;
+mod light_sword;
+mod light_sword_pose;
 mod lighting_shadow;
 mod live_butterfly;
 mod metal_wire;
@@ -139,6 +141,7 @@ const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_6: u16 = 0x23;
 const TOP_ROW_7: u16 = 0x24;
+const TOP_ROW_8: u16 = 0x25;
 const TAB: u16 = 0x2b;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE_CUE_NS: u64 = 4_500_000_000;
@@ -1535,7 +1538,9 @@ async fn play(
     let mut butterfly_requested = false;
     let mut saiyajin_requested = false;
     let mut plask_requested = false;
+    let mut light_sword_requested = false;
     let mut camera_before_plask = None;
+    let mut camera_before_light_sword = None;
     let mut outfit_before_saiyajin = None;
     if msaa2_available {
         report(format_args!("avatar 2x MSAA available, press M to toggle"));
@@ -1669,6 +1674,7 @@ async fn play(
                             TOP_ROW_1 => butterfly_requested = true,
                             TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
                             TOP_ROW_6 => plask_requested = !plask_requested,
+                            TOP_ROW_8 => light_sword_requested = !light_sword_requested,
                             TOP_ROW_7 => {
                                 if let Playback::Reel(preview) = &mut *playback {
                                     let enabled = preview.toggle_hair_texture();
@@ -1680,9 +1686,12 @@ async fn play(
                                 }
                             }
                             TAB => {
-                                let current =
-                                    camera_requested.unwrap_or_else(|| observer.selected_preset());
-                                camera_requested = Some(current.next());
+                                if !matches!(&*playback, Playback::Reel(preview) if preview.light_sword_active())
+                                {
+                                    let current = camera_requested
+                                        .unwrap_or_else(|| observer.selected_preset());
+                                    camera_requested = Some(current.next());
+                                }
                             }
                             SPACE => {
                                 if let Playback::Reel(preview) = &*playback {
@@ -1773,8 +1782,23 @@ async fn play(
                 if let Some(epoch) = epoch {
                     let elapsed = now - epoch;
                     let plask_toggle = std::mem::take(&mut plask_requested);
+                    let light_sword_toggle = std::mem::take(&mut light_sword_requested);
                     let other_gesture_requested = butterfly_requested || saiyajin_requested;
-                    let toggle_plask = if other_gesture_requested {
+                    let start_light_sword = light_sword_toggle
+                        && !preview.light_sword_active()
+                        && !other_gesture_requested
+                        && !plask_toggle
+                        && !preview.butterfly_active()
+                        && !preview.saiyajin_active();
+                    if preview.light_sword_active()
+                        && (light_sword_toggle || other_gesture_requested || plask_toggle)
+                    {
+                        preview.stop_light_sword(elapsed);
+                        if let Some(preset) = camera_before_light_sword.take() {
+                            observer.select_preset(preset, now);
+                        }
+                    }
+                    let toggle_plask = if other_gesture_requested || start_light_sword {
                         preview.plask_active()
                     } else {
                         plask_toggle
@@ -1786,6 +1810,11 @@ async fn play(
                         } else if let Some(preset) = camera_before_plask.take() {
                             observer.select_preset(preset, now);
                         }
+                    }
+                    if start_light_sword && preview.start_light_sword(elapsed) {
+                        camera_before_light_sword = Some(observer.selected_preset());
+                        camera_requested = None;
+                        observer.select_preset(CameraPreset::FullPose, now);
                     }
                     if saiyajin_requested || ride_finished {
                         if preview.saiyajin_active() {
@@ -1965,11 +1994,6 @@ async fn play(
                     let y = u32::try_from(y).ok()?;
                     (x < extent.0 && y < extent.1).then_some((x, y))
                 });
-                let cursor_ndc = pointer.map(|(x, y)| {
-                    let x = 2.0 * (x as f32 + 0.5) / extent.0 as f32 - 1.0;
-                    let y = 1.0 - 2.0 * (y as f32 + 0.5) / extent.1 as f32;
-                    Vec2::new(x, y)
-                });
                 let hair_pan = observer.tracks_hair(admitted).then(|| {
                     pointer.filter(|_| extent.1 > 1).map_or_else(
                         || observer.hair_pan(),
@@ -1993,7 +2017,6 @@ async fn play(
                     admitted,
                     samples,
                     levels,
-                    cursor_ndc,
                     outline_levels.level(outline_scene),
                 )
             }

@@ -12,7 +12,6 @@ const VIEW_LEFT_ROTATION_DEG: f32 = -68.0;
 const WHITE_RADIUS: f32 = 0.00035;
 const FADE_RADIUS: f32 = 0.0022;
 const STRENGTH: f32 = 0.87;
-pub(super) const CONTOUR_REACH: f32 = 0.003;
 
 pub(super) struct EyeRim {
     segments: Vec<[Vec3; 2]>,
@@ -29,26 +28,19 @@ pub(super) struct RimTriangle {
 
 impl EyeRim {
     pub(super) fn white_amount(&self, bind_position: Vec3) -> f32 {
-        let distance = self.distance(bind_position, self.metric);
-        let fade = ((distance - WHITE_RADIUS) / (FADE_RADIUS - WHITE_RADIUS)).clamp(0.0, 1.0);
-        STRENGTH * (1.0 - fade * fade * (3.0 - 2.0 * fade))
-    }
-
-    pub(super) fn contour_distance(&self, bind_position: Vec3) -> f32 {
-        self.distance(bind_position, Mat3::IDENTITY)
-    }
-
-    fn distance(&self, bind_position: Vec3, metric: Mat3) -> f32 {
-        self.segments
+        let distance_squared = self
+            .segments
             .iter()
             .map(|&[start, end]| {
-                let edge = metric * (end - start);
-                let relative = metric * (bind_position - start);
+                let edge = self.metric * (end - start);
+                let relative = self.metric * (bind_position - start);
                 let progress = (relative.dot(edge) / edge.length_squared()).clamp(0.0, 1.0);
                 (relative - progress * edge).length_squared()
             })
-            .fold(f32::INFINITY, f32::min)
-            .sqrt()
+            .fold(f32::INFINITY, f32::min);
+        let fade = ((distance_squared.sqrt() - WHITE_RADIUS) / (FADE_RADIUS - WHITE_RADIUS))
+            .clamp(0.0, 1.0);
+        STRENGTH * (1.0 - fade * fade * (3.0 - 2.0 * fade))
     }
 }
 
@@ -174,8 +166,7 @@ pub(super) fn load(
             * native_to_blender;
         let (sin, cos) = rotation.sin_cos();
         let Vec3 { x, y, z } = BLENDER_STRETCH;
-        let pad = (FADE_RADIUS * Vec3::new((cos * x).hypot(sin * y), z, (sin * x).hypot(cos * y)))
-            .max(Vec3::splat(CONTOUR_REACH));
+        let pad = FADE_RADIUS * Vec3::new((cos * x).hypot(sin * y), z, (sin * x).hypot(cos * y));
         let bounds: Vec<_> = segments
             .iter()
             .map(|&[a, b]| [a.min(b) - pad, a.max(b) + pad])

@@ -99,6 +99,12 @@ uses a pink plastic finish with 0.55 roughness in the existing atlas draw.
 The same draw includes a polished gold wire heart made from the authored
 Blender curve and rigidly mounted to the posed waistband.
 
+Press number-row `8` in the `skin`, `reel`, or `greeting` window for the
+light-sword scene. The camera glides to Full Pose, she reaches for the dark hilt
+on the floor, and it arcs into her hand. After she closes her grip, a yellow blade
+extends from one end. Press `8` again to resume playback and restore the previous
+camera view. The prop adds up to 26 triangles to the existing avatar draw.
+
 Press `Space` in `skin`, `greeting`, or `reel` to roll a matching pastel shirt
 and socks with black pants. One in four rolls uses a darker shade of the same
 pastel for the pants. The roll picks one sleeve length, one pant leg length,
@@ -320,7 +326,9 @@ strokes. They use 2.5 times the main brow width and follow the lids during
 blinks.
 Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
-Select the live avatar window and move the pointer to direct its gaze.
+In live scenes the eyes rest at their authored center. After a 3–6 second
+pause they glance briefly to one side with a small vertical variation and
+ease back to center.
 The lids blink every 5–10 seconds. The blink closes in 51 ms and uses a
 shortened version of AvatarSample_B's closed-eye shape, with four outer
 upper-lid vertices per eye reaching slightly farther down.
@@ -330,9 +338,8 @@ the nearest face skin. Export their offsets with
 using Blender.
 Click the live avatar to play a facial reaction. Happy, Angry, Sad, Relaxed,
 and Surprised each ease in and out two or three times. The next automatic
-reaction starts after a random 5–10 second pause. Pointer gaze follows the
-cursor throughout. Brow and lid curves follow the expression, and a blink
-blends the lids toward the closed shape.
+reaction starts after a random 5–10 second pause. Brow and lid curves follow
+the expression, and a blink blends the lids toward the closed shape.
 Press `J` in the live avatar window to open or close the mouth over 220 ms.
 The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
 `Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Holding the mouth open takes priority
@@ -357,9 +364,6 @@ the opposite side.
 Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
 The Face Skin around each eye opening has a narrow white cosmetic tint. It
 fades into the surrounding skin and follows the eyelids during blinks.
-The soft-pink inner contour is blended into the same eye-rim texture. Its
-width follows the Tab camera glide, gaining 1 px in Portrait and 2 px in
-Face and Rear Hair, with 5% less tint strength per added pixel.
 Adjust the three stretches and Z rotation or compare pink and white contours
 at the eyelid opening in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
 The native renderer and eye studies follow the hand-shaped Face Skin eye

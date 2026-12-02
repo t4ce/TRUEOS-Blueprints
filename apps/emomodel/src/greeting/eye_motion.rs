@@ -12,13 +12,17 @@ pub(super) const ANCHORS: [[usize; 5]; 2] = [
 ];
 const DELTAS: &[u8] = include_bytes!("../../assets/AvatarSample_B-blink.bin");
 
-const MIN_INTERVAL_NS: u64 = 5_000_000_000;
-const MAX_INTERVAL_NS: u64 = 10_000_000_000;
+const BLINK_PAUSE_NS: [u64; 2] = [5_000_000_000, 10_000_000_000];
 const CLOSE_NS: u64 = 51_000_000;
 const CLOSED_NS: u64 = 35_000_000;
 const OPEN_NS: u64 = 110_000_000;
 const BLINK_NS: u64 = CLOSE_NS + CLOSED_NS + OPEN_NS;
-const CURSOR_DISTANCE_IN_EYE_SPANS: f32 = 3.0;
+const GLANCE_PAUSE_NS: [u64; 2] = [3_000_000_000, 6_000_000_000];
+const GLANCE_HOLD_NS: [u64; 2] = [450_000_000, 900_000_000];
+const GLANCE_OUT_NS: u64 = 140_000_000;
+const GLANCE_BACK_NS: u64 = 210_000_000;
+// Head-local slopes relative to straight ahead, about 8° across and 3° up/down.
+const GLANCE_LIMIT: Vec2 = Vec2::new(0.14, 0.055);
 const INWARD_TRAVEL_GAIN: f32 = 1.0 / 3.0;
 
 #[derive(Clone, Copy)]
@@ -37,8 +41,34 @@ impl EyePose {
 pub(super) struct EyeMotion {
     blink_at: Option<u64>,
     rng: SoftRng,
+    glance: Option<IdleGlance>,
+    glance_rng: SoftRng,
     deltas: Vec<Vec3>,
     face_mouth: Range<usize>,
+}
+
+struct IdleGlance {
+    start: u64,
+    hold: u64,
+    aim: Vec2,
+}
+
+impl IdleGlance {
+    fn end(&self) -> u64 {
+        self.start
+            .saturating_add(GLANCE_OUT_NS + self.hold + GLANCE_BACK_NS)
+    }
+
+    fn sample(&self, now_ns: u64) -> Vec2 {
+        let elapsed = now_ns.saturating_sub(self.start);
+        let amount = if elapsed < GLANCE_OUT_NS {
+            ease(elapsed as f32 / GLANCE_OUT_NS as f32)
+        } else {
+            let returning = elapsed.saturating_sub(GLANCE_OUT_NS + self.hold);
+            1.0 - ease((returning as f32 / GLANCE_BACK_NS as f32).min(1.0))
+        };
+        self.aim * amount
+    }
 }
 
 impl EyeMotion {
@@ -77,54 +107,51 @@ impl EyeMotion {
         Ok(Self {
             blink_at: None,
             rng: SoftRng::new(seed),
+            glance: None,
+            glance_rng: SoftRng::new(seed ^ 0x74af_17c3_d935_2b81),
             deltas,
             face_mouth,
         })
     }
 
-    pub(super) fn sample(
-        &mut self,
-        now_ns: u64,
-        cursor: Option<Vec2>,
-        view_projection: Mat4,
-        inverse_view_projection: Mat4,
-        pose: &PlacedPose<'_>,
-    ) -> EyePose {
-        let offsets = cursor.map_or([Vec3::ZERO; 2], |cursor| {
-            let [left, right] =
-                ANCHORS.map(|[center, ..]| Vec3::from_array(pose.positions[center]));
-            let midpoint = (left + right) * 0.5;
-            let depth = view_projection.project_point3(midpoint).z;
-            let on_eye_plane = inverse_view_projection.project_point3(cursor.extend(depth));
-            // A mouse supplies only a ray. Use one plane in front of the
-            // face so both eyes receive the same 3D point.
-            let toward_camera = inverse_view_projection
-                .transform_vector3(Vec3::NEG_Z)
-                .normalize();
-            let target = on_eye_plane
-                + toward_camera * (left.distance(right) * CURSOR_DISTANCE_IN_EYE_SPANS);
-            let forward = pose
-                .head_from_bind
-                .transform_vector3(Vec3::NEG_Z)
-                .normalize();
-            gaze_offsets(pose.positions, forward, target)
-        });
+    pub(super) fn sample(&mut self, now_ns: u64, pose: &PlacedPose<'_>) -> EyePose {
+        let aim = self.idle_aim(now_ns);
         EyePose {
-            offsets,
+            offsets: gaze_offsets(pose.positions, pose.head_from_bind, aim),
             blink: self.blink(now_ns),
         }
+    }
+
+    fn idle_aim(&mut self, now_ns: u64) -> Vec2 {
+        if self
+            .glance
+            .as_ref()
+            .is_none_or(|glance| now_ns >= glance.end())
+        {
+            let rng = &mut self.glance_rng;
+            let start = now_ns.saturating_add(interval(rng, GLANCE_PAUSE_NS));
+            let hold = interval(rng, GLANCE_HOLD_NS);
+            let side = if rng.unit() < 0.5 { -1.0 } else { 1.0 };
+            let aim = GLANCE_LIMIT
+                * Vec2::new(
+                    side * (0.45 + 0.55 * rng.unit() as f32),
+                    2.0 * rng.unit() as f32 - 1.0,
+                );
+            self.glance = Some(IdleGlance { start, hold, aim });
+        }
+        self.glance.as_ref().unwrap().sample(now_ns)
     }
 
     fn blink(&mut self, now_ns: u64) -> f32 {
         let at = *self
             .blink_at
-            .get_or_insert_with(|| now_ns.saturating_add(interval(&mut self.rng)));
+            .get_or_insert_with(|| now_ns.saturating_add(interval(&mut self.rng, BLINK_PAUSE_NS)));
         if now_ns < at {
             return 0.0;
         }
         let elapsed = now_ns - at;
         if elapsed >= BLINK_NS {
-            let interval = interval(&mut self.rng);
+            let interval = interval(&mut self.rng, BLINK_PAUSE_NS);
             let next = at.saturating_add(interval);
             self.blink_at = Some(if next > now_ns {
                 next
@@ -164,7 +191,14 @@ impl EyeMotion {
     }
 }
 
-pub(super) fn gaze_offsets(positions: &[[f32; 3]], forward: Vec3, target: Vec3) -> [Vec3; 2] {
+fn gaze_offsets(positions: &[[f32; 3]], head_from_bind: Mat4, aim: Vec2) -> [Vec3; 2] {
+    if aim == Vec2::ZERO {
+        return [Vec3::ZERO; 2];
+    }
+    // Both eyes share a head-relative direction. Expressions can blend an
+    // authored direction into the aim before it is projected onto the lids.
+    let sideways = aim.extend(-1.0).normalize().truncate();
+    let travel = head_from_bind.transform_vector3(sideways.extend(0.0));
     let [first, second] = ANCHORS.map(|[center, ..]| Vec3::from_array(positions[center]));
     let midpoint = (first + second) * 0.5;
     ANCHORS.map(|anchors| {
@@ -172,11 +206,6 @@ pub(super) fn gaze_offsets(positions: &[[f32; 3]], forward: Vec3, target: Vec3) 
             anchors.map(|index| Vec3::from_array(positions[index]));
         let across = right - left;
         let radius = 0.5 * across.length();
-        let pivot = center - forward * radius;
-        let direction = (target - pivot).normalize_or_zero();
-        // Convert the gaze direction into travel across the eye opening.
-        // The renderer slides the iris by this offset along the authored surface.
-        let travel = direction - forward * direction.dot(forward);
         let plane = (bottom - top).cross(across).normalize_or_zero();
         let offset = travel - plane * travel.dot(plane);
         let toward_nose = midpoint - center;
@@ -187,8 +216,8 @@ pub(super) fn gaze_offsets(positions: &[[f32; 3]], forward: Vec3, target: Vec3) 
     })
 }
 
-fn interval(rng: &mut SoftRng) -> u64 {
-    MIN_INTERVAL_NS + (rng.unit() * (MAX_INTERVAL_NS - MIN_INTERVAL_NS + 1) as f64) as u64
+fn interval(rng: &mut SoftRng, [min, max]: [u64; 2]) -> u64 {
+    min + (rng.unit() * (max - min + 1) as f64) as u64
 }
 
 fn ease(t: f32) -> f32 {
@@ -216,7 +245,7 @@ mod tests {
         assert_eq!(motion.blink(previous), 0.0);
         for _ in 0..32 {
             let start = motion.blink_at.unwrap();
-            assert!((MIN_INTERVAL_NS..=MAX_INTERVAL_NS).contains(&(start - previous)));
+            assert!((BLINK_PAUSE_NS[0]..=BLINK_PAUSE_NS[1]).contains(&(start - previous)));
             assert_eq!(motion.blink(start - 1), 0.0);
             assert!((motion.blink(start + CLOSE_NS / 2) - 0.5).abs() < 1e-6);
             assert_eq!(motion.blink(start + CLOSE_NS), 1.0);
@@ -240,31 +269,36 @@ mod tests {
     }
 
     #[test]
-    fn the_nose_draws_both_irises_inward_and_down() {
-        let face = face_positions();
-        let tip = Vec3::from_array(face[1532]);
-        let close = gaze_offsets(&face, Vec3::NEG_Z, tip);
-        let far = gaze_offsets(&face, Vec3::NEG_Z, tip - Vec3::Z);
-        assert!(close[0].x < 0.0 && close[1].x > 0.0);
-        for (close, far) in close.into_iter().zip(far) {
-            assert!(close.y < 0.0);
-            assert!(close.x.abs() > far.x.abs());
+    fn idle_glances_hold_at_center_then_ease_out_and_back() {
+        let mut motion = motion();
+        let mut now = 100;
+        let mut sides = [false; 2];
+        for _ in 0..32 {
+            assert_eq!(motion.idle_aim(now), Vec2::ZERO);
+            let glance = motion.glance.as_ref().unwrap();
+            let (start, hold, aim, end) = (glance.start, glance.hold, glance.aim, glance.end());
+            assert!((GLANCE_PAUSE_NS[0]..=GLANCE_PAUSE_NS[1]).contains(&(start - now)));
+            assert!((GLANCE_HOLD_NS[0]..=GLANCE_HOLD_NS[1]).contains(&hold));
+            assert!(aim.abs().cmple(GLANCE_LIMIT).all());
+            assert!(aim.x.abs() >= GLANCE_LIMIT.x * 0.45);
+            sides[usize::from(aim.x > 0.0)] = true;
+            assert_eq!(motion.idle_aim(start - 1), Vec2::ZERO);
+            assert_eq!(motion.idle_aim(start + GLANCE_OUT_NS / 2), aim * 0.5);
+            assert_eq!(motion.idle_aim(start + GLANCE_OUT_NS + hold / 2), aim);
+            assert_eq!(motion.idle_aim(end - GLANCE_BACK_NS / 2), aim * 0.5);
+            now = end;
         }
+        assert_eq!(sides, [true; 2]);
     }
 
     #[test]
-    fn even_extreme_targets_keep_irises_on_their_planes() {
+    fn even_extreme_aims_keep_irises_on_their_planes() {
         let face = face_positions();
-        for target in [
-            Vec3::new(0.0, 5.0, -0.1),
-            Vec3::new(0.0, -2.0, -0.1),
-            Vec3::new(-7.0, 1.37, -0.1),
-            Vec3::new(7.0, 1.37, -0.1),
-        ] {
+        for aim in [Vec2::Y, Vec2::NEG_Y, Vec2::NEG_X, Vec2::X] {
             for (anchors, offset) in
                 ANCHORS
                     .into_iter()
-                    .zip(gaze_offsets(&face, Vec3::NEG_Z, target))
+                    .zip(gaze_offsets(&face, Mat4::IDENTITY, aim * 99.0))
             {
                 let [_, left, right, top, bottom] =
                     anchors.map(|index| Vec3::from_array(face[index]));
@@ -279,9 +313,8 @@ mod tests {
     }
 
     #[test]
-    fn the_cursor_drives_both_eyes_through_one_view_plane() {
+    fn both_eyes_share_a_direction_relative_to_the_head() {
         use glam::Quat;
-        use glam::camera::rh::{proj::directx::orthographic, view::look_at_mat4};
 
         let positions = face_positions();
         let pose = PlacedPose {
@@ -292,17 +325,33 @@ mod tests {
             joint_world: &[],
             world_offset: Vec3::ZERO,
         };
-        let center = Vec3::new(0.0, 1.37, 0.0);
-        let view = look_at_mat4(center + Vec3::NEG_Z * 2.0, center, Vec3::Y);
-        let view_projection = orthographic(-0.22, 0.22, -0.18, 0.18, 0.05, 16.0) * view;
         let mut motion = motion();
-        let right = motion.sample(
-            0,
-            Some(Vec2::new(0.8, 0.0)),
-            view_projection,
-            view_projection.inverse(),
-            &pose,
+        assert_eq!(motion.sample(0, &pose).offsets, EyePose::NEUTRAL.offsets);
+        let glance = motion.glance.as_ref().unwrap();
+        let (at, side) = (glance.start + GLANCE_OUT_NS, glance.aim.x.signum());
+        let rest = motion.sample(at, &pose);
+        assert!(rest.offsets.iter().all(|offset| offset.x * side > 0.0));
+
+        let head_from_bind =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(0.7), Vec3::new(0.2, 0.1, -0.4));
+        let rotated: Vec<_> = positions
+            .iter()
+            .map(|&position| {
+                head_from_bind
+                    .transform_point3(Vec3::from_array(position))
+                    .to_array()
+            })
+            .collect();
+        let turned = motion.sample(
+            at,
+            &PlacedPose {
+                positions: &rotated,
+                head_from_bind,
+                ..pose
+            },
         );
-        assert!(right.offsets.iter().all(|offset| offset.x < 0.0));
+        for (rest, turned) in rest.offsets.into_iter().zip(turned.offsets) {
+            assert!(turned.abs_diff_eq(head_from_bind.transform_vector3(rest), 1e-6));
+        }
     }
 }

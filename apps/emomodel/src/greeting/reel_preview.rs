@@ -17,7 +17,7 @@ use super::{
     eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
     eye_lash_triangles::{self, EyeLashTriangles},
     eye_motion::EyeMotion,
-    eye_rim_tint::{self, EyeRimTint, InnerContour},
+    eye_rim_tint::{self, EyeRimTint},
     eye_sprite::{self, EyeSprite},
     face_expressions::FaceExpressions,
     face_lighting::{self, FaceLighting},
@@ -29,6 +29,8 @@ use super::{
     hairband::{self, Hairband},
     hand_contact::HandProbe,
     lico_graph::{DanceClueSnapshot, Observer},
+    light_sword,
+    light_sword_pose::LightSwordPose,
     lighting_shadow::Shadow,
     live_butterfly::{self, BUTTERFLIES_PER_SKETCH, Birth, FlightLight, LiveButterfly},
     metal_wire,
@@ -101,7 +103,7 @@ const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
 // Keep the cast tiles together in the free rows below the hair palettes.
 const EYE_CAST_ROW: usize = 303;
 const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::SIZE + 1];
-const DRESS_COLUMN: usize = (LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES) * 4;
+const DRESS_COLUMN: usize = (SWORD_BLADE_SLOT + 1) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
 const ORAL_MATERIAL_ROW: usize = 3;
@@ -130,10 +132,18 @@ const MAX_LIVE_BUTTERFLIES: usize = 9 * BUTTERFLIES_PER_SKETCH;
 const SKETCH_OUTLINE_SLOT: usize = floor_material::SWATCH_COUNT;
 const LIVE_FILL_SLOT: usize = SKETCH_OUTLINE_SLOT + 1;
 const LIVE_OUTLINE_SLOT: usize = LIVE_FILL_SLOT + MAX_LIVE_BUTTERFLIES;
+const SWORD_HILT_SLOT: usize = LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES;
+const SWORD_BLADE_SLOT: usize = SWORD_HILT_SLOT + 1;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
 const FIREFLY_DEPTH_TRAVEL: f32 = 1.6;
 const OUTFIT_FIT_PERIOD_NS: u64 = SECOND_NS / 24;
 const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
+const SWORD_FLOOR_POINT: Vec3 = Vec3::new(0.35, GROUND_Y, -0.36);
+const SWORD_FRAMING: Framing = Framing {
+    target: Vec3::new(0.06, 0.89, -0.12),
+    half_span: [0.72, 0.95],
+    front_on: false,
+};
 
 const _: () = assert!(TOP_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_RIM_COLUMN + eye_rim_tint::WIDTH <= TOP_COLUMN);
@@ -506,6 +516,11 @@ struct PlaskLoop {
     started_ns: Option<u64>,
 }
 
+struct LightSwordScene {
+    started_ns: u64,
+    from: RigPose,
+}
+
 pub(super) struct Preview<'a> {
     mesh: &'a Mesh,
     motion: Motion,
@@ -528,6 +543,8 @@ pub(super) struct Preview<'a> {
     blend_rig: Animation,
     displayed_pose: RigPose,
     transition: Option<(u64, RigPose)>,
+    light_sword_pose: LightSwordPose,
+    light_sword: Option<LightSwordScene>,
     saiyajin_pose: SaiyajinPose,
     saiyajin: Option<Saiyajin>,
     saiyajin_return: Option<SaiyajinReturn>,
@@ -622,6 +639,7 @@ impl<'a> Preview<'a> {
             .then(|| Animation::plask(glb, &super::MATERIALS).map(Motion::Plask))
             .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;
+        let light_sword_pose = LightSwordPose::new(glb, &mut blend_rig)?;
         let mut saiyajin_pose = SaiyajinPose::new(glb)?;
         let portrait_hips = blend_rig
             .hips_joint()
@@ -773,6 +791,7 @@ impl<'a> Preview<'a> {
             + 4 * floor::CONTACTS
             + 2 * stroke_pairs
             + SPARK_VERTICES
+            + light_sword::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
             + LIVE_VERTICES
             + skin_contours.iter().map(SkinContour::vertex_capacity).sum::<usize>();
@@ -781,6 +800,7 @@ impl<'a> Preview<'a> {
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
+            + light_sword::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
             + LIVE_VERTICES
             + dress.indices().len()
@@ -904,6 +924,8 @@ impl<'a> Preview<'a> {
             blend_rig,
             displayed_pose: RigPose::default(),
             transition: None,
+            light_sword_pose,
+            light_sword: None,
             saiyajin_pose,
             saiyajin: None,
             saiyajin_return: None,
@@ -1001,6 +1023,32 @@ impl<'a> Preview<'a> {
 
     pub(super) fn butterfly_active(&self) -> bool {
         self.butterfly_started_ns.is_some() || matches!(self.motion, Motion::Butterfly { .. })
+    }
+
+    pub(super) fn light_sword_active(&self) -> bool {
+        self.light_sword.is_some()
+    }
+
+    pub(super) fn start_light_sword(&mut self, elapsed_ns: u64) -> bool {
+        if self.displayed_pose.joints.is_empty() {
+            return false;
+        }
+        self.light_sword = Some(LightSwordScene {
+            started_ns: elapsed_ns,
+            from: self.displayed_pose.clone(),
+        });
+        self.clock.select(true, elapsed_ns);
+        self.transition = None;
+        self.previous_pose = None;
+        report(format_args!("avatar mode=light-sword source=key-8"));
+        true
+    }
+
+    pub(super) fn stop_light_sword(&mut self, elapsed_ns: u64) {
+        self.light_sword = None;
+        self.clock.select(self.dance_clue.is_some(), elapsed_ns);
+        self.blend_from_displayed(elapsed_ns);
+        report(format_args!("avatar mode=reel source=light-sword-exit"));
     }
 
     pub(super) fn plask_active(&self) -> bool {
@@ -1315,6 +1363,9 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn sync_motion(&mut self, elapsed_ns: u64, butterfly_requested: bool) -> Framing {
+        if self.light_sword.is_some() {
+            return SWORD_FRAMING;
+        }
         if let Some(clip) = self.plask.as_ref().filter(|clip| clip.started_ns.is_some()) {
             return clip.framing;
         }
@@ -1430,7 +1481,16 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn pose(&self, elapsed_ns: u64, now_ns: u64) -> (usize, &'static str) {
-        if let Some(clip) = &self.plask
+        if let Some(scene) = &self.light_sword {
+            let phase = match elapsed_ns.saturating_sub(scene.started_ns) {
+                t if t < light_sword::FLIGHT_START_NS => "Light sword reach",
+                t if t < light_sword::GRIP_NS => "Light sword pull",
+                t if t < light_sword::IGNITE_NS => "Light sword grip",
+                t if t < light_sword::READY_NS => "Light sword ignition",
+                _ => "Light sword ready",
+            };
+            (0, phase)
+        } else if let Some(clip) = &self.plask
             && let Some(start) = clip.started_ns
         {
             let tick = ((elapsed_ns - start) * u64::from(super::HZ) / SECOND_NS) as usize;
@@ -1472,7 +1532,6 @@ impl<'a> Preview<'a> {
         now_ns: u64,
         samples: u8,
         levels: Levels,
-        cursor_ndc: Option<Vec2>,
         outline_level: u8,
     ) -> Result<(super::RenderWork, ObserverPose, RetainedCamera), i32> {
         let info = surface.info();
@@ -1486,7 +1545,6 @@ impl<'a> Preview<'a> {
             elapsed_ns,
             now_ns,
             levels,
-            cursor_ndc,
             outline_level,
             &mut phases,
         ) {
@@ -1522,7 +1580,6 @@ impl<'a> Preview<'a> {
         elapsed_ns: u64,
         now_ns: u64,
         levels: Levels,
-        cursor_ndc: Option<Vec2>,
         outline_level: u8,
         phases: &mut super::StageWork,
     ) -> Result<([u32; 2], ObserverPose, RetainedCamera)> {
@@ -1538,6 +1595,7 @@ impl<'a> Preview<'a> {
         let mut ride = None;
         let skirt = self.saiyajin_skirt(now_ns);
         let saiyajin = self.saiyajin.as_ref();
+        let sword_scene = self.light_sword.as_ref();
         let plask = self.plask.as_mut().filter(|clip| clip.started_ns.is_some());
         let plask_active = plask.is_some();
         let butterfly = self.butterfly_started_ns.is_some();
@@ -1551,7 +1609,7 @@ impl<'a> Preview<'a> {
         let dance_clue = self
             .dance_clue
             .as_ref()
-            .filter(|_| !plask_active && !butterfly && saiyajin.is_none());
+            .filter(|_| !plask_active && !butterfly && saiyajin.is_none() && sword_scene.is_none());
         let dancing = dance_clue.is_some();
         if self
             .transition
@@ -1583,7 +1641,19 @@ impl<'a> Preview<'a> {
             })
         });
         let pose_started = clock::monotonic_nanos();
-        let sampled = if let Some(mode) = saiyajin {
+        let floor_center = light_sword::floor_center(SWORD_FLOOR_POINT);
+        let mut sword_grip = None;
+        let sampled = if let Some(scene) = sword_scene {
+            let elapsed = elapsed_ns.saturating_sub(scene.started_ns);
+            let grip = self.light_sword_pose.apply(
+                &mut self.blend_rig,
+                &scene.from,
+                elapsed as f32 / SECOND_NS as f32,
+                floor_center,
+            );
+            sword_grip = Some((elapsed, grip));
+            None
+        } else if let Some(mode) = saiyajin {
             let seconds = if let Some(wind) = &mode.wind {
                 now_ns.saturating_sub(wind.started_ns) as f32 / SECOND_NS as f32
             } else {
@@ -1678,6 +1748,10 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
+        let sword = sword_grip.map(|(elapsed, mut grip)| {
+            grip.center += pose.world_offset;
+            light_sword::sample(elapsed, floor_center, grip)
+        });
         phases.pose_ns = clock::monotonic_nanos() - pose_started;
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
@@ -1686,6 +1760,7 @@ impl<'a> Preview<'a> {
                 || dancing
                 || self.transition.is_some()
                 || saiyajin.is_some()
+                || sword_scene.is_some()
             {
                 0.0
             } else {
@@ -1762,13 +1837,7 @@ impl<'a> Preview<'a> {
         self.live_butterflies
             .retain(|butterfly| !butterfly.has_departed(now_ns));
         let view_projection = Mat4::from_cols_array(&camera.view_projection);
-        let eyes = self.eyes.sample(
-            now_ns,
-            cursor_ndc,
-            view_projection,
-            Mat4::from_cols_array(&camera.inverse_view_projection),
-            &pose,
-        );
+        let eyes = self.eyes.sample(now_ns, &pose);
         let expression = self.expressions.sample(now_ns);
         let aura_center = aura_visible.then(|| {
             let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
@@ -1951,6 +2020,20 @@ impl<'a> Preview<'a> {
         }
         if let Some((_, color)) = spark {
             paint_spark_tile(&mut self.texture, stride, color);
+        }
+        if sword.is_some() {
+            set_swatch(
+                &mut self.texture,
+                stride,
+                SWORD_HILT_SLOT,
+                light_sword::HILT_COLOR,
+            );
+            set_swatch(
+                &mut self.texture,
+                stride,
+                SWORD_BLADE_SLOT,
+                light_sword::BLADE_COLOR,
+            );
         }
         for (index, butterfly) in self.live_butterflies.iter().enumerate() {
             set_swatch(
@@ -2280,10 +2363,6 @@ impl<'a> Preview<'a> {
             &mut self.texture,
             [width as usize, height as usize],
             [EYE_RIM_COLUMN, LIGHT_ROW],
-            InnerContour::new(
-                view_projection.row(1).truncate().length() * viewport.1.max(1) as f32 * 0.5,
-                camera_pose.eye_contour_extra_px(),
-            ),
             |index| self.skin_uvs[index],
         );
         phases.skin_ns = clock::monotonic_nanos() - skin_started;
@@ -2576,6 +2655,28 @@ impl<'a> Preview<'a> {
                     .flat_map(|&index| (next_vertex + index).to_le_bytes()),
             );
             next_vertex += heart.vertex_count() as u32;
+        }
+        if let Some(sword) = sword {
+            let mut append_part = |positions: &[Vec3], indices: &[u32], slot| {
+                let uv = palette.swatch(slot);
+                for &position in positions {
+                    append(position, uv);
+                }
+                self.indices.extend(
+                    indices
+                        .iter()
+                        .flat_map(|&index| (next_vertex + index).to_le_bytes()),
+                );
+                next_vertex += positions.len() as u32;
+            };
+            append_part(
+                &sword.hilt_vertices(),
+                &light_sword::HILT_INDICES,
+                SWORD_HILT_SLOT,
+            );
+            if let Some(blade) = sword.blade_vertices() {
+                append_part(&blade, &light_sword::BLADE_INDICES, SWORD_BLADE_SLOT);
+            }
         }
         for (points, uv) in self.contacts.quads(0, GROUND_Y, &palette) {
             for (point, uv) in points.into_iter().zip(uv) {
