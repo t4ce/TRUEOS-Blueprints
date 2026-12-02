@@ -22,7 +22,9 @@ emomodel show
 emomodel skin
 emomodel skin --eyes nebula
 emomodel reel
+emomodel reel --gpu-skinning
 emomodel greeting
+emomodel greeting --gpu-skinning
 emomodel butterfly
 emomodel base-color
 emomodel status
@@ -149,19 +151,24 @@ skips the export's calibration pose and blends the end back to the start.
 The lighting experiments start off in Shell3. Use `Tab` in the avatar window
 to select the face close-up. **Face light** (`l`) adds a skin sheen using the
 posed vertex normals and the existing palette. **Hair shadow** (`b`) builds a
-CPU depth map from the posed fringe and face, then shades a 96 × 160 face tile
-and nearby skin under the chin. **Shadow drift** (`v`) slowly shifts the shadow
-direction while Hair shadow is on.
+CPU depth map from the posed fringe and face, then shades the face and nearby
+skin under the chin at the mesh vertices. **Shadow drift** (`v`) slowly shifts
+the shadow direction while Hair shadow is on.
 
 **Window light** (`w`) places a panel with a rectangular cutout beside the
 avatar. A warm point light moves behind the panel and adds light where its
-rays reach the skin through the opening. Use the wide view to see the panel
-and source, then the face close-up to inspect the sweep.
+rays reach the skin vertices through the opening. Use the wide view to see the
+panel and source, then the face close-up to inspect the sweep.
 
-Keep the view, drawable size, and MSAA setting fixed when comparing both
-switches off, Face light alone, Hair shadow alone, and both on. Shell3 starts
-a new frame-time sample after each switch. The **Light ms** row shows the
-shadow-map time under **Map** and the receiver-tile time under **Face**.
+**Face texture** (`x`) independently displays the raw, authored face skin
+colors for comparison, using the original skin texels from the bundled
+4096 × 4096 PNG. The mouth interior keeps its separate materials. Turn Face
+texture off to see the face with regular per-vertex shading and the selected
+lighting effects.
+
+Keep the view, drawable size, and MSAA setting fixed when comparing lighting
+combinations or the authored texture. Shell3 starts a new frame-time sample
+after each switch. The **Light ms** row shows the shadow-map time under **Map**.
 
 The host preview uses OpenCL and Pillow to compare the bundled avatar's face
 normals under a fixed light and a moved light in the rest pose.
@@ -216,6 +223,15 @@ Install the retargeted clips privately from the official VRMA Motion Pack
 under `motions/`, relative to `/apps/emomodel` or `--root`. Greeting uses
 `motions/02.glb` from VRMA_02.
 Animation credits to pixiv Inc.'s VRoid Project.
+
+Press `g` in the lighting terminal to replay the loaded animation with GPU
+skinning in the same window. The terminal shows the current phase and `g`
+restarts it. `greeting --gpu-skinning` plays the opening once and holds its final
+pose. `reel --gpu-skinning` loops the installed motion reel. Both use the same
+clip order, timing, transitions, and foot placement as ordinary playback.
+The GPU view uses single-sample diffuse lighting on Intel ADL-S `8086:4680`
+revision `0x0c` with the updated kernel. Setup bakes the joint palettes. The
+iGPU deforms the resident mesh and draws directly from the resulting buffer.
 
 `butterfly` opens a front-on preview of the gesture. Top-row `1`
 rolls one of the two `bfly` Key 5 wing shapes and traces it in the current

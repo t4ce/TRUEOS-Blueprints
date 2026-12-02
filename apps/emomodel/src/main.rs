@@ -39,6 +39,7 @@ mod greeting {
     mod eye_surface;
     mod face_expressions;
     mod face_lighting;
+    mod face_texture;
     mod fire_light;
     mod foot_contact;
     mod hair_crosses;
@@ -57,6 +58,7 @@ mod greeting {
     mod pupil;
     mod pupil_warp;
     mod reel;
+    mod resident_skin;
     mod saiyajin_aura;
     mod saiyajin_cloud;
     mod saiyajin_pose;
@@ -332,7 +334,8 @@ async fn install(root: &Path, model: &Model, client: &reqwest::Client) -> Result
 
 async fn run() -> Result<()> {
     let mut root = PathBuf::from("/apps/emomodel");
-    let mut msaa_samples = 4;
+    let mut msaa_samples = None;
+    let mut gpu_skinning = false;
     let mut eyes = None;
     let mut positional = Vec::new();
     let mut args = std::env::args().skip(1);
@@ -340,13 +343,14 @@ async fn run() -> Result<()> {
         match arg.as_str() {
             "--root" => root = args.next().context("--root requires a directory")?.into(),
             "--msaa" => {
-                msaa_samples = match args.next().as_deref() {
+                msaa_samples = Some(match args.next().as_deref() {
                     Some("1") => 1,
                     Some("2") => 2,
                     Some("4") => 4,
                     _ => bail!("--msaa requires 1, 2, or 4 samples"),
-                };
+                });
             }
+            "--gpu-skinning" => gpu_skinning = true,
             "--eyes" => {
                 eyes = Some(match args.next().as_deref() {
                     Some("amethyst") => EyeStyle::Amethyst,
@@ -359,6 +363,7 @@ async fn run() -> Result<()> {
                 println!(
                     "emomodel [--root PATH] [--msaa 1|2|4] [--eyes amethyst|nebula|doll] [show | skin | reel | greeting | butterfly | base-color | status | setup [auto|8m|32m|4m] | mesh]\n\nBare launch on TRUEOS opens skin.\nskin uses 100% roughness and loops the locally installed motion reel.\nreel plays the same loop with a smooth diffuse key. greeting plays only the opening.\nInstall motions/01.glb through motions/07.glb under the asset root for the full reel.\nInstall motions/02.glb for the opening alone.\nPress Space in the avatar window to roll and immediately apply a new length for the plain white socks.\nskin and reel default to 4x MSAA on supported GPUs. Use --msaa 1 for single-sample rendering.\nAnimated previews select one random Lily eye style per launch. Use --eyes to select a style.\nIn the avatar window, press Tab to cycle through full pose, portrait, face, and rear hair views.\nMove the pointer vertically in the rear hair view to scan from roots to tips.\nSkin, reel, and greeting start in the face close-up.\nPress top-row 1 to draw a Butterfly or 2 to toggle Saiyajin. Lico Run starts graph-driven dance.\nClick the live avatar to play a facial reaction. Reactions also play at random intervals.\nPress J in the live avatar window to open or close the mouth.\nPress top-row 7 to switch short hair between its original texture and palette colors.\nPress top-row 8 in skin, reel, or greeting to start or exit the light-sword scene.\nThe butterfly command opens the drawing preview directly.\nshow opens the static humanoid mesh in UI4.\nbase-color uses the original 4096-pixel face and body PNGs supplied in --root.\nHost launch defaults to status.\nmesh installs the embedded AvatarSample_B.glb offline.\nsetup also installs the mesh, then prepares the requested model bundle.\nsetup auto tries 8m, then 32m, then 4m.\n32m is the larger alternative; 4m is the smaller fallback, not claimed equally accurate.\nDownloads pinned weights, tokenizer, and config to /apps/emomodel.\nactive.json identifies the selected complete bundle; no inference service is started."
                 );
+                println!("\nPress g in the lighting terminal, or use greeting --gpu-skinning or reel --gpu-skinning for native single-sample GPU playback.");
                 return Ok(());
             }
             _ if arg.starts_with('-') => bail!("unknown option {arg}"),
@@ -372,11 +377,17 @@ async fn run() -> Result<()> {
     } else {
         "status"
     };
-    match positional
+    let command = positional
         .first()
         .map(String::as_str)
-        .unwrap_or(default_command)
-    {
+        .unwrap_or(default_command);
+    if gpu_skinning && (!matches!(command, "greeting" | "reel") || positional.len() != 1) {
+        bail!("--gpu-skinning requires greeting or reel");
+    }
+    if gpu_skinning && msaa_samples.is_some_and(|samples| samples != 1) {
+        bail!("--gpu-skinning uses single-sample rendering");
+    }
+    match command {
         command
         @ ("show" | "skin" | "reel" | "butterfly" | "heart" | "greeting" | "base-color")
             if positional.len() <= 1 =>
@@ -408,13 +419,20 @@ async fn run() -> Result<()> {
                     "greeting" => Some(MotionSource::Opening(&motions_root)),
                     _ => None,
                 };
+                if gpu_skinning {
+                    return greeting::show_gpu_skinning(
+                        HUMANOID_GLB,
+                        motions.context("missing GPU playback motion source")?,
+                    )
+                    .await;
+                }
                 let eyes = eyes.unwrap_or_else(EyeStyle::random);
                 return greeting::show(
                     HUMANOID_GLB,
                     data.as_deref(),
                     motions,
                     appearance,
-                    msaa_samples,
+                    msaa_samples.unwrap_or(4),
                     eyes,
                 )
                 .await;

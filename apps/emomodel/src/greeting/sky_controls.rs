@@ -53,11 +53,12 @@ const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
 const OUTLINE_LABEL: &str = "Outline ";
 const OUTLINE_WIDTH: u16 = OUTLINE_LABEL.len() as u16 + 2 * (MAX_LEVEL - MIN_LEVEL) as u16 + 1;
 const OUTLINE_OFF_LABEL: &str = "Off";
-const LIGHTING_LABELS: [&str; 4] = [
+const LIGHTING_LABELS: [&str; 5] = [
     "Face light [l]",
     "Hair shadow [b]",
     "Shadow drift [v]",
     "Window light [w]",
+    "Face texture [x]",
 ];
 const KELVIN_VALUE_WIDTH: u16 = 5;
 const MAX_TRACK_WIDTH: u16 = 16;
@@ -71,6 +72,7 @@ pub(super) struct LightingExperiments {
     pub(super) hair_shadow: bool,
     pub(super) moved_hair_shadow: bool,
     pub(super) window_light: bool,
+    pub(super) face_texture: bool,
 }
 
 pub(super) struct SkyControls {
@@ -87,6 +89,9 @@ pub(super) struct SkyControls {
     outline_level: Option<u8>,
     outline_choice: Option<u8>,
     lighting_experiments: Option<LightingExperiments>,
+    gpu_playback_available: bool,
+    gpu_playback_requested: bool,
+    gpu_playback_phase: Option<&'static str>,
 }
 
 impl SkyControls {
@@ -111,6 +116,9 @@ impl SkyControls {
             outline_level: None,
             outline_choice: None,
             lighting_experiments: None,
+            gpu_playback_available: false,
+            gpu_playback_requested: false,
+            gpu_playback_phase: None,
         };
         controls.draw(true)?;
         Ok(controls)
@@ -233,6 +241,23 @@ impl SkyControls {
         self.outline_choice.take()
     }
 
+    pub(super) fn set_gpu_playback_available(&mut self, available: bool) -> io::Result<()> {
+        self.gpu_playback_available = available;
+        self.draw(false)
+    }
+
+    pub(super) fn set_gpu_playback_phase(&mut self, phase: &'static str) -> io::Result<()> {
+        if self.gpu_playback_phase != Some(phase) {
+            self.gpu_playback_phase = Some(phase);
+            self.draw(false)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn take_gpu_playback_request(&mut self) -> bool {
+        std::mem::take(&mut self.gpu_playback_requested)
+    }
+
     pub(super) fn enable_lighting_experiments(&mut self) -> io::Result<()> {
         self.lighting_experiments = Some(LightingExperiments::default());
         self.draw(false)
@@ -271,13 +296,20 @@ impl SkyControls {
                 break;
             };
             match event? {
-                Event::Mouse(mouse) if mouse.kind == MouseEventKind::Down(MouseButton::Left) => {
+                Event::Mouse(mouse)
+                    if self.gpu_playback_phase.is_none()
+                        && mouse.kind == MouseEventKind::Down(MouseButton::Left) =>
+                {
                     self.select(mouse.row, mouse.column);
                 }
                 Event::Key(key)
                     if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
                 {
                     match key.code {
+                        KeyCode::Char('g') if self.gpu_playback_available => {
+                            self.gpu_playback_requested = true;
+                        }
+                        _ if self.gpu_playback_phase.is_some() => (),
                         KeyCode::Char('h') => self.hair = !self.hair,
                         KeyCode::Char('m') => {
                             if let Some(msaa) = &mut self.msaa {
@@ -302,6 +334,11 @@ impl SkyControls {
                         KeyCode::Char('w') => {
                             if let Some(experiments) = &mut self.lighting_experiments {
                                 experiments.window_light = !experiments.window_light;
+                            }
+                        }
+                        KeyCode::Char('x') => {
+                            if let Some(experiments) = &mut self.lighting_experiments {
+                                experiments.face_texture = !experiments.face_texture;
                             }
                         }
                         _ => (),
@@ -360,6 +397,7 @@ impl SkyControls {
                 &mut experiments.hair_shadow,
                 &mut experiments.moved_hair_shadow,
                 &mut experiments.window_light,
+                &mut experiments.face_texture,
             ];
             for (control, enabled) in controls.into_iter().zip(settings) {
                 if let Some(selected) =
@@ -458,6 +496,16 @@ impl SkyControls {
             Err(error) if !setup && error.kind() == io::ErrorKind::NotConnected => return Ok(()),
             Err(error) => return Err(error),
         };
+        if let Some(phase) = self.gpu_playback_phase {
+            queue!(output, Clear(ClearType::All), MoveTo(0, 0), Print("GPU playback"))?;
+            if rows > 1 {
+                queue!(output, MoveTo(0, 1), Print(phase))?;
+            }
+            if rows > 3 {
+                queue!(output, MoveTo(0, 3), Print("g  Replay"))?;
+            }
+            return self.finish_draw(&output, setup);
+        }
         let firefly = firefly_control(self.levels.key, columns, rows);
         let dress = self.dress.and_then(|enabled| {
             dress_control(self.levels.key, columns, rows, firefly).map(|control| (control, enabled))
@@ -581,6 +629,7 @@ impl SkyControls {
                 experiments.hair_shadow,
                 experiments.moved_hair_shadow,
                 experiments.window_light,
+                experiments.face_texture,
             ]) {
                 if let Some(control) = control {
                     control.draw_inline(&mut output, enabled)?;
@@ -589,7 +638,15 @@ impl SkyControls {
         }
         self.draw_fps(&mut output, columns, rows)?;
         self.draw_frame_budget(&mut output, columns, rows)?;
-        write_terminal(&output)?;
+        let gpu_row = self.frame_budget_row(columns, rows).saturating_add(3);
+        if self.gpu_playback_available && gpu_row < rows && columns >= 16 {
+            queue!(output, MoveTo(0, gpu_row), Print("g  GPU playback"))?;
+        }
+        self.finish_draw(&output, setup)
+    }
+
+    fn finish_draw(&self, output: &[u8], setup: bool) -> io::Result<()> {
+        write_terminal(output)?;
         if setup && let Some(lease) = &self.lease {
             lease
                 .acknowledge_ready()
@@ -613,9 +670,13 @@ impl SkyControls {
             .map_or_else(|| self.controls_before_outline(), |row| row + 1)
     }
 
-    fn lighting_controls(&self, columns: u16, rows: u16) -> [Option<ToggleControl>; 4] {
+    fn lighting_controls(
+        &self,
+        columns: u16,
+        rows: u16,
+    ) -> [Option<ToggleControl>; LIGHTING_LABELS.len()] {
         if self.lighting_experiments.is_none() {
-            return [None; 4];
+            return [None; LIGHTING_LABELS.len()];
         }
         let mut row = self.after_outline(columns, rows);
         let mut column = 0;
@@ -673,12 +734,8 @@ impl SkyControls {
                         ("Clips", budget.accessory_ms),
                     ],
                 ),
-                if budget.shadow_ms > 0.0 || budget.face_tile_ms > 0.0 {
-                    budget_line(
-                        "Light ms",
-                        columns,
-                        &[("Map", budget.shadow_ms), ("Face", budget.face_tile_ms)],
-                    )
+                if budget.shadow_ms > 0.0 {
+                    budget_line("Light ms", columns, &[("Map", budget.shadow_ms)])
                 } else {
                     String::new()
                 },

@@ -42,7 +42,6 @@ struct LegPose {
 }
 
 impl GreetingKnees {
-    #[cfg(not(target_os = "trueos"))]
     pub(super) fn palette_weights(
         &self,
         vertices: &mut [Vertex],
@@ -84,7 +83,6 @@ impl GreetingKnees {
         Ok(())
     }
 
-    #[cfg(not(target_os = "trueos"))]
     pub(super) fn palette_matrices(&self, matrices: &[Mat4], corrected: bool) -> [Mat4; 4] {
         let mut helpers = [Mat4::IDENTITY; 4];
         for (side, leg) in self.legs.iter().enumerate() {

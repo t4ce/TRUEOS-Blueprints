@@ -20,7 +20,8 @@ use super::{
     eye_rim_tint::{self, EyeRimTint},
     eye_sprite::{self, EyeSprite},
     face_expressions::FaceExpressions,
-    face_lighting::{self, Projection},
+    face_lighting,
+    face_texture::{self, FaceTexture},
     fire_light::FireLight,
     floor, floor_material,
     foot_contact::FootProbe,
@@ -120,9 +121,7 @@ const TEXTURED_ATLAS_WIDTHS: [usize; 1] = [short_hair_texture::WIDTH];
 const ATLAS_WIDTHS: [usize; 2] = [576, MAX_ATLAS_WIDTH];
 const AURA_COLUMN: usize = ATLAS_WIDTHS[0];
 const CLOUD_ROW: usize = saiyajin_aura::HEIGHT;
-// The receiver tile fits beside the sky and hair palettes in the narrow atlas.
-const FACE_PROJECTION_COLUMN: usize = ATLAS_WIDTHS[0] - face_lighting::WIDTH;
-const FACE_PROJECTION_ROW: usize = EYE_ROW;
+const FACE_ATLAS_HEIGHT: usize = HAIR_TEXTURE_ROW + face_texture::ATLAS_ROWS;
 const AURA_ATLAS_WIDTHS: [usize; 2] = [AURA_COLUMN + saiyajin_aura::WIDTH, MAX_ATLAS_WIDTH];
 const MODE_BLEND_NS: u64 = 400_000_000;
 const SAIYAJIN_POWER_RAMP_NS: u64 = 700_000_000;
@@ -148,10 +147,8 @@ const SWORD_FRAMING: Framing = Framing {
 };
 
 const _: () = assert!(LIGHT_ROW + eye_rim_tint::HEIGHT <= EYE_ROW);
-const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= FACE_PROJECTION_COLUMN);
-const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= FACE_PROJECTION_COLUMN);
-const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= FACE_PROJECTION_COLUMN);
-const _: () = assert!(FACE_PROJECTION_ROW + face_lighting::HEIGHT <= EYE_CAST_ROW);
+const _: () = assert!(DRESS_FIREFLY_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(SATIN_COLUMN + back_hair::SATIN_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
@@ -188,6 +185,7 @@ const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(AURA_ATLAS_WIDTHS[0] <= MAX_ATLAS_WIDTH);
 const _: () = assert!(short_hair_texture::WIDTH == MAX_ATLAS_WIDTH);
 const _: () = assert!(TEXTURED_ATLAS_HEIGHT <= 4096);
+const _: () = assert!(FACE_ATLAS_HEIGHT <= 4096 && face_texture::ATLAS_WIDTH <= 4096);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum FireflyPhase {
@@ -551,7 +549,7 @@ pub(super) struct Preview<'a> {
     aura: Aura,
     lifted_positions: Vec<[f32; 3]>,
     draw: ReelDraw,
-    face_projection: Option<Projection>,
+    face_texture: Option<FaceTexture>,
     lighting_shadow: Option<Shadow>,
     lighting_experiments: LightingExperiments,
     source_vertices: Vec<usize>,
@@ -604,6 +602,13 @@ pub(super) struct Preview<'a> {
 }
 
 impl<'a> Preview<'a> {
+    pub(super) fn into_reel(self) -> Option<Reel> {
+        match self.motion {
+            Motion::Reel(reel) => Some(reel),
+            _ => None,
+        }
+    }
+
     pub(super) async fn new(
         device: Device,
         mesh: &'a Mesh,
@@ -650,11 +655,11 @@ impl<'a> Preview<'a> {
         let body_start = mesh.material_vertices[1].start;
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
-        let face_projection = match Projection::new(glb, mesh.material_vertices[0].clone()) {
-            Ok(projection) => Some(projection),
+        let face_texture = match FaceTexture::new(glb, mesh.material_vertices[0].clone()) {
+            Ok(texture) => Some(texture),
             Err(error) => {
                 report(format_args!(
-                    "avatar face projection texture unavailable: {error:#}"
+                    "avatar authored face texture unavailable: {error:#}"
                 ));
                 None
             }
@@ -926,7 +931,7 @@ impl<'a> Preview<'a> {
             aura: Aura::default(),
             lifted_positions: Vec::new(),
             draw,
-            face_projection,
+            face_texture,
             lighting_shadow: None,
             lighting_experiments: LightingExperiments::default(),
             source_vertices,
@@ -1188,7 +1193,7 @@ impl<'a> Preview<'a> {
         self.lighting_experiments
     }
 
-    pub(super) fn set_lighting_experiments(
+    pub(super) async fn set_lighting_experiments(
         &mut self,
         mut experiments: LightingExperiments,
     ) -> LightingExperiments {
@@ -1201,8 +1206,27 @@ impl<'a> Preview<'a> {
                 }
             }
         }
+        if experiments.face_texture
+            && !self.draw.has_face_atlas()
+            && let Err(error) = self.stage_face_atlas().await
+        {
+            report(format_args!(
+                "avatar authored face texture unavailable: {error:#}"
+            ));
+            experiments.face_texture = false;
+        }
         self.lighting_experiments = experiments;
         experiments
+    }
+
+    async fn stage_face_atlas(&mut self) -> Result<()> {
+        self.face_texture
+            .as_ref()
+            .context("missing authored face UVs")?;
+        let hair = short_hair_texture::load().await?;
+        let rows = face_texture::static_atlas_rows(&hair)?;
+        self.draw
+            .stage_face_atlas(4 * face_texture::ATLAS_WIDTH * HAIR_TEXTURE_ROW, &rows)
     }
 
     pub(super) fn toggle_hair_texture(&mut self) -> bool {
@@ -1427,6 +1451,7 @@ impl<'a> Preview<'a> {
             &self.texture,
             extent,
             samples,
+            self.lighting_experiments.face_texture,
         )?;
         let work = super::RenderWork {
             stage_ns,
@@ -1751,7 +1776,10 @@ impl<'a> Preview<'a> {
             self.hands.sample(pose.positions),
         );
         let textured_hair = self.hair_texture_enabled && hair_power == 0.0;
-        let atlas_widths: &[usize] = if textured_hair {
+        let textured_face = self.lighting_experiments.face_texture;
+        let atlas_widths: &[usize] = if textured_face {
+            &[face_texture::ATLAS_WIDTH]
+        } else if textured_hair {
             &TEXTURED_ATLAS_WIDTHS
         } else if aura_visible || cloud.is_some() {
             &AURA_ATLAS_WIDTHS
@@ -1761,7 +1789,9 @@ impl<'a> Preview<'a> {
         let mut palette = self
             .contacts
             .bake_rows(atlas_widths, ATLAS_HEIGHT, CONTACT_ROW)?;
-        if textured_hair {
+        if textured_face {
+            palette.set_texture_height(FACE_ATLAS_HEIGHT);
+        } else if textured_hair {
             palette.set_texture_height(TEXTURED_ATLAS_HEIGHT);
         }
         let window = self
@@ -2063,29 +2093,6 @@ impl<'a> Preview<'a> {
             }
             color
         };
-        let mut face_projection = self
-            .face_projection
-            .as_mut()
-            .filter(|_| shadow.is_some() || window.is_some());
-        if let Some(tile) = face_projection.as_deref_mut() {
-            let started = clock::monotonic_nanos();
-            let pixels = tile.write(
-                |index| {
-                    skin_light(
-                        index,
-                        Vec3::from_array(position_at(index)),
-                        Vec3::from_array(pose.normals[index]),
-                    )
-                },
-                |surface| project_light(surface, 0.40),
-            );
-            for (row, pixels) in pixels.chunks_exact(face_lighting::WIDTH).enumerate() {
-                let bytes = pixels.as_flattened();
-                let start = (FACE_PROJECTION_ROW + row) * stride + FACE_PROJECTION_COLUMN * 4;
-                self.texture[start..start + bytes.len()].copy_from_slice(bytes);
-            }
-            phases.face_tile_ns = clock::monotonic_nanos() - started;
-        }
         self.vertices.clear();
         let output = &mut self.vertices;
         let mut append = |position: Vec3, uv: [f32; 2]| {
@@ -2096,6 +2103,13 @@ impl<'a> Preview<'a> {
                 x / width as f32,
                 (HAIR_TEXTURE_ROW as f32 + y) / height as f32,
             ]
+        };
+        let authored_face = self.face_texture.as_ref().filter(|_| textured_face);
+        // Both immutable images begin below the animated palette rows.
+        let authored_face_uv = |index| {
+            authored_face
+                .and_then(|face| face.texel(index))
+                .map(hair_uv)
         };
         let powered_hair_uv = |normal: Vec3| {
             let light = normal.dot(diffuse_direction).clamp(0.0, 1.0);
@@ -2164,24 +2178,10 @@ impl<'a> Preview<'a> {
         let dimensions = Vec2::new(width as f32, height as f32);
         for &index in &self.source_vertices[..self.satin_start] {
             let position = Vec3::from_array(position_at(index));
-            let face_uv = if self.material_slots[index].is_none() {
-                face_projection
-                    .as_deref()
-                    .and_then(|tile| tile.coordinates(index))
-            } else {
-                None
-            };
-            let uv = face_uv.map_or_else(
-                || shade_uv(index, position),
-                |[u, v]| {
-                    [
-                        (FACE_PROJECTION_COLUMN as f32 + u) / width as f32,
-                        (FACE_PROJECTION_ROW as f32 + v) / height as f32,
-                    ]
-                },
-            );
+            let uv = shade_uv(index, position);
             self.skin_uvs[index] = uv;
-            append(position, uv);
+            let face_uv = authored_face_uv(index).filter(|_| self.material_slots[index].is_none());
+            append(position, face_uv.unwrap_or(uv));
         }
         for &index in &self.source_vertices[self.satin_start..] {
             let normal = Vec3::from_array(pose.normals[index]);
@@ -2199,14 +2199,15 @@ impl<'a> Preview<'a> {
             [width as usize, height as usize],
             |index| self.skin_uvs[index],
         );
-        self.eye_rim_tint.write(
-            &mut self.texture,
-            [width as usize, height as usize],
-            [EYE_RIM_COLUMN, LIGHT_ROW],
-            |index| self.skin_uvs[index],
-        );
-        phases.skin_ns = (clock::monotonic_nanos() - skin_started)
-            .saturating_sub(phases.shadow_ns + phases.face_tile_ns);
+        if !textured_face {
+            self.eye_rim_tint.write(
+                &mut self.texture,
+                [width as usize, height as usize],
+                [EYE_RIM_COLUMN, LIGHT_ROW],
+                |index| self.skin_uvs[index],
+            );
+        }
+        phases.skin_ns = (clock::monotonic_nanos() - skin_started).saturating_sub(phases.shadow_ns);
         for (index, uv) in self.body_tint.vertices() {
             append(
                 Vec3::from_array(pose.positions[index]),
@@ -2215,10 +2216,12 @@ impl<'a> Preview<'a> {
         }
         let rim_origin = Vec2::new(EYE_RIM_COLUMN as f32, LIGHT_ROW as f32);
         for (index, uv) in self.eye_rim_tint.vertices() {
-            append(
-                Vec3::from_array(position_at(index)),
-                ((uv + rim_origin) / dimensions).to_array(),
-            );
+            let uv = if textured_face {
+                authored_face_uv(index).context("missing authored eye rim UV")?
+            } else {
+                ((uv + rim_origin) / dimensions).to_array()
+            };
+            append(Vec3::from_array(position_at(index)), uv);
         }
         if hair_power > 0.0 {
             let hair_positions = self

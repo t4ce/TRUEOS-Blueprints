@@ -105,10 +105,57 @@ enum Part {
     Bridge(usize),
 }
 
+#[derive(Clone)]
 struct Section {
     part: Part,
     start: usize,
     frames: usize,
+}
+
+#[derive(Clone)]
+pub(super) struct ReelTimeline {
+    sections: Vec<Section>,
+    frames: usize,
+    opening: bool,
+}
+
+impl ReelTimeline {
+    pub(super) fn is_opening(&self) -> bool {
+        self.opening
+    }
+
+    pub(super) fn frame(&self, tick: usize) -> usize {
+        if self.is_opening() {
+            tick.min(self.frames - 1)
+        } else {
+            tick % self.frames
+        }
+    }
+
+    pub(super) fn phase(&self, tick: usize) -> &'static str {
+        let frame = self.frame(tick);
+        if self.is_opening() && frame == self.frames - 1 {
+            return "Greeting-Hold";
+        }
+        match self.section(frame).part {
+            Part::Clip(index) => ACTIONS[index].title,
+            Part::Bridge(index) => ACTIONS[index].transition,
+        }
+    }
+
+    fn corrects_knees(&self, tick: usize) -> bool {
+        matches!(
+            self.section(self.frame(tick)).part,
+            Part::Clip(0) | Part::Bridge(0)
+        )
+    }
+
+    fn section(&self, frame: usize) -> &Section {
+        let next = self
+            .sections
+            .partition_point(|section| section.start <= frame);
+        &self.sections[next - 1]
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -190,8 +237,7 @@ pub(super) struct PlacedPose<'a> {
 
 pub(super) struct Reel {
     clips: Vec<Animation>,
-    sections: Vec<Section>,
-    frames: usize,
+    timeline: ReelTimeline,
     offsets: [Vec3; ACTIONS.len()],
     anchors: [Option<Anchor>; ACTIONS.len()],
     probe: FootProbe,
@@ -323,8 +369,11 @@ impl Reel {
         }
         Ok(Self {
             clips,
-            sections,
-            frames,
+            timeline: ReelTimeline {
+                sections,
+                frames,
+                opening: wrap.is_none(),
+            },
             offsets,
             anchors,
             probe,
@@ -337,19 +386,23 @@ impl Reel {
     }
 
     pub(super) fn frame_count(&self) -> usize {
-        self.frames
+        self.timeline.frames
+    }
+
+    pub(super) fn timeline(&self) -> &ReelTimeline {
+        &self.timeline
+    }
+
+    pub(super) fn bind_animation(&self) -> &Animation {
+        &self.clips[0]
     }
 
     pub(super) fn is_opening(&self) -> bool {
-        self.wrap.is_none()
+        self.timeline.is_opening()
     }
 
     pub(super) fn frame(&self, tick: usize) -> usize {
-        if self.is_opening() {
-            tick.min(self.frames - 1)
-        } else {
-            tick % self.frames
-        }
+        self.timeline.frame(tick)
     }
 
     #[cfg(target_os = "trueos")]
@@ -361,22 +414,11 @@ impl Reel {
     }
 
     pub(super) fn phase(&self, frame: usize) -> &'static str {
-        let frame = self.frame(frame);
-        if self.is_opening() && frame == self.frames - 1 {
-            return "Greeting-Hold";
-        }
-        match self.section(frame).part {
-            Part::Clip(index) => ACTIONS[index].title,
-            Part::Bridge(index) => ACTIONS[index].transition,
-        }
+        self.timeline.phase(frame)
     }
 
-    #[cfg(not(target_os = "trueos"))]
     pub(super) fn corrects_knees(&self, frame: usize) -> bool {
-        matches!(
-            self.section(self.frame(frame)).part,
-            Part::Clip(0) | Part::Bridge(0)
-        )
+        self.timeline.corrects_knees(frame)
     }
 
     #[cfg(target_os = "trueos")]
@@ -494,10 +536,7 @@ impl Reel {
     }
 
     fn section(&self, frame: usize) -> &Section {
-        let next = self
-            .sections
-            .partition_point(|section| section.start <= frame);
-        &self.sections[next - 1]
+        self.timeline.section(frame)
     }
 }
 

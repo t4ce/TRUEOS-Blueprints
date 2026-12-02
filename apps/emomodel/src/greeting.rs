@@ -61,6 +61,7 @@ mod eye_sprite;
 mod eye_surface;
 mod face_expressions;
 mod face_lighting;
+mod face_texture;
 mod fire_light;
 mod floor;
 mod floor_material;
@@ -87,6 +88,9 @@ mod reel;
 mod reel_draw;
 mod reel_hair;
 mod reel_preview;
+mod resident_skin;
+mod resident_skin_preview;
+pub(super) use resident_skin_preview::show as show_gpu_skinning;
 mod saiyajin_aura;
 mod saiyajin_cloud;
 mod saiyajin_pose;
@@ -228,7 +232,7 @@ pub(super) async fn show(
     let device = Device::open(Capabilities::DEFAULT.union(Capabilities::PRESENT))
         .map_err(gpu_error)
         .inspect_err(|error| report(format_args!("open avatar device: {error:#}")))?;
-    let shown = async {
+    let shown: Result<Option<(Frame, reel::Reel)>> = async {
         let drawing_butterfly = appearance == Appearance::Butterfly;
         let studying_skin = matches!(appearance, Appearance::SkinStudy | Appearance::Butterfly);
         let motion = if drawing_butterfly {
@@ -244,6 +248,7 @@ pub(super) async fn show(
         } else {
             None
         };
+        let resident_available = matches!(&motion, Some(reel_preview::Motion::Reel(_)));
         let (mut playback, framing) = if let Some(motion) = motion {
             let preview = reel_preview::Preview::new(
                 device,
@@ -306,6 +311,7 @@ pub(super) async fn show(
             && let Err(error) = terminal
                 .enable_dress()
                 .and_then(|()| terminal.enable_lighting_experiments())
+                .and_then(|()| terminal.set_gpu_playback_available(resident_available))
         {
             report(format_args!("avatar reel controls unavailable: {error}"));
             controls = None;
@@ -327,6 +333,7 @@ pub(super) async fn show(
             Appearance::Lighting => "EmoModel",
         };
         frame.set_title(title).map_err(ui_error)?;
+        let mut gpu_playback_requested = false;
         play(
             &mut frame,
             device,
@@ -334,17 +341,27 @@ pub(super) async fn show(
             &mut observer,
             msaa_samples,
             title,
-            controls,
+            &mut controls,
+            &mut gpu_playback_requested,
         )
-        .await
+        .await?;
+        if gpu_playback_requested && let Playback::Reel(preview) = playback {
+            let reel = preview.into_reel().context("missing GPU playback reel")?;
+            return Ok(Some((frame, reel)));
+        }
+        Ok(None)
     }
     .await;
     let released = device.close().map_err(gpu_error);
     if let Err(error) = &shown {
         report(format_args!("avatar preview failed: {error:#}"));
     }
-    shown?;
-    released
+    let transition = shown?;
+    released?;
+    if let Some((mut frame, reel)) = transition {
+        return resident_skin_preview::show_on(&mut frame, glb, reel, &mut controls).await;
+    }
+    Ok(())
 }
 
 async fn apply_normal_maps(
@@ -1476,7 +1493,8 @@ async fn play(
     observer: &mut Autobs,
     msaa_samples: u8,
     title: &str,
-    mut controls: Option<SkyControls>,
+    controls: &mut Option<SkyControls>,
+    gpu_playback_requested: &mut bool,
 ) -> Result<()> {
     let mut pending_resize = None;
     let mut resizing = false;
@@ -1512,14 +1530,14 @@ async fn play(
         _ => 1,
     };
     if (msaa2_available || msaa4_available)
-        && let Some(terminal) = &mut controls
+        && let Some(terminal) = controls.as_mut()
         && let Err(error) =
             terminal.enable_msaa(msaa2_available, msaa4_available, requested_samples)
     {
         report(format_args!(
             "avatar MSAA terminal controls unavailable: {error}"
         ));
-        controls = None;
+        *controls = None;
     }
     let mut sync_msaa_choice = false;
     let mut previous_samples = 1;
@@ -1539,8 +1557,8 @@ async fn play(
         ));
     }
     loop {
-        if let Some(terminal) = &mut controls {
-            let updated = (|| {
+        if let Some(terminal) = controls.as_mut() {
+            let updated = async {
                 if std::mem::take(&mut sync_msaa_choice) {
                     terminal.set_msaa_samples(requested_samples)?;
                 }
@@ -1563,6 +1581,9 @@ async fn play(
                 if let Some(selected) = terminal.poll()? {
                     levels = selected;
                 }
+                if terminal.take_gpu_playback_request() {
+                    *gpu_playback_requested = true;
+                }
                 if let Some(selected) = terminal.take_outline_choice() {
                     outline_levels.select(outline_scene, selected);
                 }
@@ -1582,14 +1603,16 @@ async fn play(
                 if let Playback::Reel(preview) = playback {
                     preview.set_dress(terminal.dress());
                     if lighting_selected {
-                        lighting_experiments = preview.set_lighting_experiments(selected_lighting);
+                        lighting_experiments =
+                            preview.set_lighting_experiments(selected_lighting).await;
                         terminal.set_lighting_experiments(lighting_experiments)?;
                         report(format_args!(
-                            "avatar face_light={} hair_shadow={} shadow_drift={} window_light={}",
+                            "avatar face_light={} hair_shadow={} shadow_drift={} window_light={} face_texture={}",
                             lighting_experiments.face_light,
                             lighting_experiments.hair_shadow,
                             lighting_experiments.moved_hair_shadow,
                             lighting_experiments.window_light,
+                            lighting_experiments.face_texture,
                         ));
                     }
                 }
@@ -1608,11 +1631,15 @@ async fn play(
                     terminal.set_frame_budget(budget)?;
                 }
                 Ok::<_, std::io::Error>(())
-            })();
+            }
+            .await;
             if let Err(error) = updated {
                 report(format_args!("avatar controls terminal closed: {error}"));
-                controls = None;
+                *controls = None;
             }
+        }
+        if *gpu_playback_requested && pending_resize.is_none() && !resizing {
+            return Ok(());
         }
         if matches!(playback, Playback::Reel(_)) {
             // Let the shared graph observer and its asynchronous file requests run.
@@ -2146,11 +2173,11 @@ struct PresentedFps {
     started: Option<u64>,
     displayed: u32,
     samples: Option<u8>,
-    budget_ns: [u64; 9],
+    budget_ns: [u64; 8],
 }
 
 impl PresentedFps {
-    fn record(&mut self, budget: [u64; 9]) {
+    fn record(&mut self, budget: [u64; 8]) {
         self.displayed += 1;
         for (total, ns) in self.budget_ns.iter_mut().zip(budget) {
             *total += ns;
@@ -2177,7 +2204,6 @@ impl PresentedFps {
                 accessory_ms,
                 hair_ms,
                 shadow_ms,
-                face_tile_ms,
             ] = ms;
             FrameBudget {
                 stage_ms,
@@ -2188,7 +2214,6 @@ impl PresentedFps {
                 accessory_ms,
                 hair_ms,
                 shadow_ms,
-                face_tile_ms,
             }
         });
         Some((
@@ -2208,7 +2233,6 @@ struct FrameBudget {
     accessory_ms: f64,
     hair_ms: f64,
     shadow_ms: f64,
-    face_tile_ms: f64,
 }
 
 #[derive(Default)]
@@ -2232,7 +2256,6 @@ struct StageWork {
     accessory_ns: u64,
     hair_ns: u64,
     shadow_ns: u64,
-    face_tile_ns: u64,
 }
 
 #[derive(Clone, Copy)]
@@ -2243,7 +2266,7 @@ struct RenderWork {
 }
 
 impl RenderWork {
-    fn budget_ns(self, submit_ns: u64) -> [u64; 9] {
+    fn budget_ns(self, submit_ns: u64) -> [u64; 8] {
         [
             self.stage_ns,
             submit_ns.saturating_sub(self.stage_ns + self.gpu_call_ns),
@@ -2253,7 +2276,6 @@ impl RenderWork {
             self.phases.accessory_ns,
             self.phases.hair_ns,
             self.phases.shadow_ns,
-            self.phases.face_tile_ns,
         ]
     }
 }

@@ -7,14 +7,12 @@ use std::ops::Range;
 mod elbow_support;
 #[path = "animation/greeting_knees.rs"]
 mod greeting_knees;
-#[cfg(not(target_os = "trueos"))]
 #[path = "animation/palette.rs"]
 #[allow(dead_code)]
 mod palette;
 #[cfg(any(target_os = "trueos", test))]
 #[path = "animation/plask.rs"]
 mod plask;
-#[cfg(not(target_os = "trueos"))]
 #[allow(unused_imports)]
 pub(super) use palette::Palette;
 

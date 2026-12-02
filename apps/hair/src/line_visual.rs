@@ -823,3 +823,55 @@ mod tests {
         );
     }
 }
+
+
+pub fn capture_stable_strands(
+    curves: &[HairCurve],
+    phase: f32,
+    sway: f32,
+    mut emit: impl FnMut(bool, Vec<Vec3>, Vec<f32>),
+) {
+    let roots = curves.iter().map(|curve| curve.points[0]).collect::<Vec<_>>();
+    let neighbors = GuideNeighbors::new(&roots);
+    let mut strand = [StrandPoint::default(); MAX_SEGMENTS + 2];
+    for (index, curve) in curves.iter().enumerate() {
+        let points = &curve.points[..usize::from(curve.point_count)];
+        let segments = points.len() - 2;
+        let rest_scale = rod_rest_units(segments, segments).recip();
+        let split_start = rod_rest_units(segments - 2, segments) * rest_scale;
+        let taper_scale = (ROOT_TAPER_LINKS * rest_scale)
+            .min(ROOT_TAPER_MAX_PROGRESS)
+            .min(split_start - TAPER_START)
+            .recip();
+        let mut draw = |points: &mut [StrandPoint], root| {
+            smooth_root_knots(points, root);
+            let vertices = points.iter().map(|point| curve.pose.point_to_world(point.position)).collect();
+            let widths = points.iter().enumerate().map(|(index, point)| {
+                let width = ROOT_LINE_WIDTH_PX - (ROOT_LINE_WIDTH_PX - 1.0) * (point.progress - TAPER_START) * taper_scale;
+                let width = width.clamp(1.0, ROOT_LINE_WIDTH_PX);
+                (width * tip_opacity(points.len() - 1 - index)).max(1.0)
+            }).collect();
+            emit(is_accent_guide(index), vertices, widths);
+        };
+        for (knot, (&position, vertex)) in points.iter().zip(&mut strand).enumerate() {
+            *vertex = StrandPoint {
+                position,
+                progress: rod_rest_units(knot.saturating_sub(1), segments) * rest_scale,
+            };
+        }
+        draw(&mut strand[..points.len()], RootRounding::Launch { fade_links: TIP_ALPHA_LINKS });
+        for (rank, neighbor) in neighbors.for_guide(index).into_iter().enumerate() {
+            let neighbor = &curves[neighbor.unwrap()];
+            let mut count = 0;
+            for_each_follower_line(index, rank, points, &neighbor.points[..usize::from(neighbor.point_count)], phase, sway, |start, end, from, to| {
+                if count == 0 {
+                    strand[0] = StrandPoint { position: start, progress: from };
+                    count = 1;
+                }
+                strand[count] = StrandPoint { position: end, progress: to };
+                count += 1;
+            });
+            draw(&mut strand[..count], RootRounding::Follower);
+        }
+    }
+}
