@@ -2,7 +2,10 @@ use std::f32::consts::PI;
 
 use glam::{
     Mat3, Mat4, Vec3,
-    camera::rh::{proj::directx::orthographic, view::look_at_mat4},
+    camera::rh::{
+        proj::directx::{orthographic, perspective},
+        view::look_at_mat4,
+    },
 };
 #[cfg(target_os = "trueos")]
 use trueos::vgpu::RetainedCamera;
@@ -20,6 +23,10 @@ const REFERENCE_DISTANCE: f32 = 3.4;
 const FRAME_INSET_PIXELS: f32 = 4.0;
 const NEAR: f32 = 0.05;
 const FAR: f32 = 16.0;
+const MIN_PERSPECTIVE_DISTANCE: f32 = 0.25;
+const MAX_PERSPECTIVE_DISTANCE: f32 = FAR - 4.0;
+const WIDESCREEN_ASPECT: f32 = 16.0 / 9.0;
+const CINEMATIC_ASPECT: f32 = 2.39;
 const APPROACH_NS: u64 = 1_650_000_000;
 const RECEDE_NS: u64 = 3_000_000_000;
 const DEPARTURE_ROOM: f32 = 0.25;
@@ -226,6 +233,67 @@ pub(super) enum CameraPreset {
     Hair,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum CameraLens {
+    #[default]
+    Default,
+    Blender,
+    VRoid,
+    Human,
+    Webcam,
+    Cinematic,
+}
+
+impl CameraLens {
+    pub(super) const ALL: [Self; 6] = [
+        Self::Default,
+        Self::Blender,
+        Self::VRoid,
+        Self::Human,
+        Self::Webcam,
+        Self::Cinematic,
+    ];
+
+    pub(super) const fn label(self) -> &'static str {
+        match self {
+            Self::Default => "Default",
+            Self::Blender => "Blender",
+            Self::VRoid => "VRoid",
+            Self::Human => "Human",
+            Self::Webcam => "Webcam",
+            Self::Cinematic => "Cinematic",
+        }
+    }
+
+    pub(super) fn next(self) -> Self {
+        Self::ALL[(self as usize + 1) % Self::ALL.len()]
+    }
+
+    /// The centered image aperture as a fraction of the full drawable.
+    pub(super) fn viewport_scale(self, extent: (u32, u32)) -> [f32; 2] {
+        if self != Self::Cinematic {
+            return [1.0, 1.0];
+        }
+        let aspect = extent.0.max(1) as f32 / extent.1.max(1) as f32;
+        [
+            (CINEMATIC_ASPECT / aspect).min(1.0),
+            (aspect / CINEMATIC_ASPECT).min(1.0),
+        ]
+    }
+
+    fn tan_half_vertical(self, aspect: f32) -> Option<f32> {
+        let half_angle_tan = |degrees: f32| (0.5 * degrees.to_radians()).tan();
+        Some(match self {
+            Self::Default => return None,
+            Self::Blender => half_angle_tan(72.0) / WIDESCREEN_ASPECT,
+            Self::VRoid => half_angle_tan(30.0),
+            Self::Human => half_angle_tan(60.0) / WIDESCREEN_ASPECT,
+            Self::Webcam => half_angle_tan(78.0) / aspect.hypot(1.0),
+            Self::Cinematic => half_angle_tan(100.0) / CINEMATIC_ASPECT,
+        })
+    }
+}
+
 impl CameraPreset {
     #[cfg(any(test, target_os = "trueos"))]
     pub(super) fn next(self) -> Self {
@@ -283,6 +351,7 @@ pub(super) struct Autobs {
     yaw_arc: f32,
     departure: Option<ButterflyDeparture>,
     preset: PresetGlide,
+    lens: CameraLens,
     portrait_focus: Option<(Vec3, u64)>,
     face: FaceFocus,
     hair_range: Option<([Vec3; 2], u64)>,
@@ -317,6 +386,7 @@ impl Autobs {
                 from: preset.weights(),
                 started_ns: 0,
             },
+            lens: CameraLens::default(),
             portrait_focus: None,
             face: FaceFocus::default(),
             hair_range: None,
@@ -516,6 +586,14 @@ impl Autobs {
         self.preset.selected
     }
 
+    pub(super) fn lens(&self) -> CameraLens {
+        self.lens
+    }
+
+    pub(super) fn select_lens(&mut self, lens: CameraLens) -> bool {
+        std::mem::replace(&mut self.lens, lens) != lens
+    }
+
     pub(super) fn select_preset(&mut self, selected: CameraPreset, now_ns: u64) -> bool {
         if selected == self.preset.selected {
             return false;
@@ -665,18 +743,53 @@ impl Autobs {
         }
     }
 
-    fn matrices(&self, pose: ObserverPose, extent: (u32, u32)) -> (Mat4, Mat4, Vec3, Vec3) {
-        let camera = pose.flight.unwrap_or_else(|| self.view(pose));
-        let back = view_back_at(camera.yaw, camera.pitch);
-        let eye = camera.target + back * camera.distance;
-        let view = look_at_mat4(eye, camera.target, Vec3::Y);
+    fn focus_span(&self, camera: CameraView, extent: (u32, u32)) -> (f32, f32, [f32; 2]) {
+        let aperture = self.lens.viewport_scale(extent);
+        let fit = aperture[0].min(aperture[1]);
         // Keep the sampled pixel scale even when the backing extent changes.
-        let diameter_pixels_per_unit = 2.0 * self.reference_pixels_per_unit * camera.zoom;
+        // A scope aperture reduces the fit on both axes to preserve proportions.
+        let diameter_pixels_per_unit = 2.0 * self.reference_pixels_per_unit * camera.zoom * fit;
         let half_width = extent.0.max(1) as f32 / diameter_pixels_per_unit * camera.departure_scale;
         let half_height = extent.1.max(1) as f32 / diameter_pixels_per_unit;
+        (half_width, half_height, aperture)
+    }
+
+    /// Visible horizontal half-span in world units at the focus plane.
+    pub(super) fn focus_half_width(&self, pose: ObserverPose, extent: (u32, u32)) -> f32 {
+        let camera = pose.flight.unwrap_or_else(|| self.view(pose));
+        let (half_width, _, aperture) = self.focus_span(camera, extent);
+        half_width * aperture[0]
+    }
+
+    fn matrices(&self, pose: ObserverPose, extent: (u32, u32)) -> (Mat4, Mat4, Vec3, Vec3) {
+        let camera = pose.flight.unwrap_or_else(|| self.view(pose));
+        let (half_width, half_height, [aperture_x, aperture_y]) = self.focus_span(camera, extent);
         // Grow the frame above its current bottom edge and keep it centered horizontally.
         let top = half_height * (2.0 * camera.departure_scale - 1.0);
-        let projection = orthographic(-half_width, half_width, -half_height, top, NEAR, FAR);
+        let height = top + half_height;
+        let active_half_height = 0.5 * height * aperture_y;
+        let aspect = (half_width * aperture_x) / active_half_height;
+        let (projection, distance) =
+            if let Some(tan_half_vertical) = self.lens.tan_half_vertical(aspect) {
+                let distance = (active_half_height / tan_half_vertical)
+                    .clamp(MIN_PERSPECTIVE_DISTANCE, MAX_PERSPECTIVE_DISTANCE);
+                // Couple the lens to the dolly at its limits so the focus plane
+                // stays framed without placing the camera inside a close-up.
+                let fov = 2.0 * (active_half_height / distance).atan();
+                let mut projection = perspective(fov, aspect, NEAR, FAR);
+                projection.x_axis.x *= aperture_x;
+                projection.y_axis.y *= aperture_y;
+                projection.z_axis.y = (top - half_height) / height * aperture_y;
+                (projection, distance)
+            } else {
+                (
+                    orthographic(-half_width, half_width, -half_height, top, NEAR, FAR),
+                    camera.distance,
+                )
+            };
+        let back = view_back_at(camera.yaw, camera.pitch);
+        let eye = camera.target + back * distance;
+        let view = look_at_mat4(eye, camera.target, Vec3::Y);
         (view, projection, eye, -back)
     }
 
@@ -765,6 +878,116 @@ mod tests {
             preset = preset.next();
             assert!(preset == expected);
         }
+    }
+
+    #[test]
+    fn camera_lenses_cycle_and_use_the_reference_angle_conventions() {
+        let mut lens = CameraLens::Default;
+        for expected in CameraLens::ALL.into_iter().skip(1).chain([lens]) {
+            lens = lens.next();
+            assert_eq!(lens, expected);
+        }
+        assert_eq!(
+            CameraLens::ALL.map(CameraLens::label),
+            [
+                "Default",
+                "Blender",
+                "VRoid",
+                "Human",
+                "Webcam",
+                "Cinematic"
+            ]
+        );
+        assert_eq!(CameraLens::Default.tan_half_vertical(1.0), None);
+        let angle = |lens: CameraLens, aspect: f32, axis: f32| {
+            (2.0 * (lens.tan_half_vertical(aspect).unwrap() * axis).atan()).to_degrees()
+        };
+        for (lens, degrees) in [(CameraLens::Blender, 72.0), (CameraLens::Human, 60.0)] {
+            assert!((angle(lens, WIDESCREEN_ASPECT, WIDESCREEN_ASPECT) - degrees).abs() < 1e-4);
+        }
+        assert!((angle(CameraLens::VRoid, 1.0, 1.0) - 30.0).abs() < 1e-4);
+        assert!(
+            (angle(CameraLens::Cinematic, CINEMATIC_ASPECT, CINEMATIC_ASPECT) - 100.0).abs() < 1e-4
+        );
+        for aspect in [1.0_f32, WIDESCREEN_ASPECT, 2.5] {
+            assert!((angle(CameraLens::Webcam, aspect, aspect.hypot(1.0)) - 78.0).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn lens_switching_preserves_the_original_default_matrices() {
+        let mut observer = observer();
+        let start = 10;
+        observer.butterfly_departure(observer.pose(start), start, DEPARTURE_PULLBACK_NS);
+        let pose = observer.pose(start + DEPARTURE_PULLBACK_NS);
+        let extent = (960, 540);
+        let camera = observer.view(pose);
+        let back = view_back_at(camera.yaw, camera.pitch);
+        let eye = camera.target + back * camera.distance;
+        let diameter = 2.0 * PIXELS_PER_UNIT * camera.zoom;
+        let half_width = extent.0 as f32 / diameter * camera.departure_scale;
+        let half_height = extent.1 as f32 / diameter;
+        let top = half_height * (2.0 * camera.departure_scale - 1.0);
+        let original = (
+            look_at_mat4(eye, camera.target, Vec3::Y),
+            orthographic(-half_width, half_width, -half_height, top, NEAR, FAR),
+            eye,
+            -back,
+        );
+        assert_eq!(observer.lens(), CameraLens::Default);
+        assert_eq!(observer.matrices(pose, extent), original);
+        assert!(observer.select_lens(CameraLens::Blender));
+        assert!(observer.select_lens(CameraLens::Default));
+        assert!(!observer.select_lens(CameraLens::Default));
+        assert_eq!(observer.matrices(pose, extent), original);
+    }
+
+    #[test]
+    fn perspective_preserves_focus_scale_with_depth_and_clipping() {
+        let mut observer = Autobs::new(REFERENCE, NORMAL, PIXELS_PER_UNIT, CameraPreset::Face);
+        observer.track_face(Mat4::IDENTITY, 0);
+        let pose = observer.pose(0);
+        let mut distances = Vec::new();
+        for extent in [REFERENCE, (960, 540), (1600, 540), (420, 760)] {
+            observer.select_lens(CameraLens::Default);
+            let (default_view, default_projection, _, _) = observer.matrices(pose, extent);
+            let right = default_view.inverse().transform_vector3(Vec3::X);
+            let up = default_view.inverse().transform_vector3(Vec3::Y);
+            let on_plane = FACE_CENTER + 0.05 * (right + up);
+            let default = (default_projection * default_view).project_point3(on_plane);
+            for lens in CameraLens::ALL.into_iter().skip(1) {
+                observer.select_lens(lens);
+                let [aperture_x, aperture_y] = lens.viewport_scale(extent);
+                let fit = aperture_x.min(aperture_y);
+                if lens == CameraLens::Cinematic {
+                    let active_aspect =
+                        extent.0 as f32 * aperture_x / (extent.1 as f32 * aperture_y);
+                    assert!((active_aspect - CINEMATIC_ASPECT).abs() < 1e-5);
+                } else {
+                    assert_eq!([aperture_x, aperture_y], [1.0, 1.0]);
+                }
+                let (view, projection, eye, forward) = observer.matrices(pose, extent);
+                let vp = projection * view;
+                let projected = vp.project_point3(on_plane);
+                assert!((projected.x - default.x * fit).abs() < 1e-5, "{lens:?}");
+                assert!((projected.y - default.y * fit).abs() < 1e-5, "{lens:?}");
+                let half_width = observer.focus_half_width(pose, extent);
+                let edge = vp.project_point3(FACE_CENTER + half_width * right);
+                assert!((edge.x - aperture_x).abs() < 1e-5, "{lens:?}");
+                let closer = vp * (on_plane - 0.15 * forward).extend(1.0);
+                let farther = vp * (on_plane + 0.15 * forward).extend(1.0);
+                assert!(closer.w > 0.0 && farther.w > closer.w);
+                let near_ndc = closer.truncate() / closer.w;
+                let far_ndc = farther.truncate() / farther.w;
+                assert!(near_ndc.x > projected.x && projected.x > far_ndc.x);
+                assert!(0.0 < near_ndc.z && near_ndc.z < far_ndc.z && far_ndc.z < 1.0);
+                if extent == REFERENCE && lens != CameraLens::Cinematic {
+                    distances.push(eye.distance(FACE_CENTER));
+                }
+            }
+        }
+        distances.sort_by(f32::total_cmp);
+        assert!(distances.windows(2).all(|pair| pair[1] - pair[0] > 0.005));
     }
 
     #[test]

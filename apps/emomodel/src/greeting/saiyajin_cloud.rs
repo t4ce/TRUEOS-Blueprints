@@ -1,5 +1,7 @@
 use glam::{Mat4, Vec2, Vec3};
 
+use super::camera_projection::{is_perspective, project, units_per_ndc_y};
+
 pub(super) const WIDTH: usize = 128;
 pub(super) const HEIGHT: usize = 64;
 const FRAMES: usize = 12;
@@ -41,16 +43,26 @@ pub(super) fn quad(
     view_projection: Mat4,
     viewport: (u32, u32),
 ) -> ([Vec3; 4], bool) {
-    let clip_per_meter = Vec3::new(
-        view_projection.x_axis.y,
-        view_projection.y_axis.y,
-        view_projection.z_axis.y,
-    )
-    .length();
+    let center = project(view_projection, anchor);
+    // Keep the rider in front while retaining the route's real depth.
+    let (clip_per_meter, screen_travel, depth) = if is_perspective(view_projection) {
+        let away = view_projection.row(3).truncate().normalize_or_zero();
+        (
+            units_per_ndc_y(view_projection, anchor).recip(),
+            (project(view_projection, anchor + travel) - center).truncate(),
+            project(view_projection, anchor + away * BEHIND_RIDER_METERS).z,
+        )
+    } else {
+        let depth_per_meter = view_projection.row(2).truncate().length();
+        (
+            view_projection.row(1).truncate().length(),
+            view_projection.transform_vector3(travel).truncate(),
+            center.z + BEHIND_RIDER_METERS * depth_per_meter,
+        )
+    };
     let screen_scale =
         Vec2::new(viewport.1 as f32 / viewport.0.max(1) as f32, 1.0) * clip_per_meter;
-    let direction =
-        (view_projection.transform_vector3(travel).truncate() / screen_scale).normalize_or_zero();
+    let direction = (screen_travel / screen_scale).normalize_or_zero();
     let mirror = direction.x < -0.025;
     let anchor_u = if mirror { 1.0 - ANCHOR.x } else { ANCHOR.x };
     let facing = if mirror { -1.0 } else { 1.0 };
@@ -61,15 +73,6 @@ pub(super) fn quad(
             .atan2(direction.x.abs().max(0.35))
             .clamp(-0.14, 0.14);
     let rotation = Vec2::from_angle(pitch);
-    let center = view_projection.transform_point3(anchor);
-    // Keep the rider in front while retaining the route's real clip depth.
-    let depth_per_meter = Vec3::new(
-        view_projection.x_axis.z,
-        view_projection.y_axis.z,
-        view_projection.z_axis.z,
-    )
-    .length();
-    let depth = center.z + BEHIND_RIDER_METERS * depth_per_meter;
     let low = Vec2::new(-anchor_u, ANCHOR.y - 1.0);
     let high = Vec2::new(1.0 - anchor_u, ANCHOR.y);
     let size = SIZE * size;
@@ -87,6 +90,8 @@ pub(super) fn quad(
 
 #[cfg(test)]
 mod tests {
+    use glam::camera::rh::proj::directx::perspective;
+
     use super::*;
 
     #[test]
@@ -131,5 +136,24 @@ mod tests {
         );
         let (distant, _) = quad(Vec3::Z * 0.2, Vec3::X, 0.3, Mat4::IDENTITY, (800, 600));
         assert!((distant[2].z - small[2].z - 0.2).abs() < 1.0e-6);
+    }
+
+    #[test]
+    fn perspective_scale_follows_the_rider_and_depth_bias_stays_behind() {
+        let viewport = (800, 600);
+        let projection = perspective(0.9, 4.0 / 3.0, 0.05, 16.0);
+        let near = Vec3::new(0.0, 0.0, -2.0);
+        let far = 2.0 * near;
+        let (near_corners, right) = quad(near, Vec3::X, 1.0, projection, viewport);
+        let (far_corners, left) = quad(far, Vec3::NEG_X, 1.0, projection, viewport);
+        let width = |corners: [Vec3; 4]| corners[1].x - corners[0].x;
+
+        assert!(!right && left);
+        assert!((width(near_corners) - 2.0 * width(far_corners)).abs() < 1.0e-6);
+        for (anchor, corners) in [(near, near_corners), (far, far_corners)] {
+            let behind = anchor - Vec3::Z * BEHIND_RIDER_METERS;
+            assert!(corners[0].z > project(projection, anchor).z);
+            assert!((corners[0].z - project(projection, behind).z).abs() < 1.0e-6);
+        }
     }
 }

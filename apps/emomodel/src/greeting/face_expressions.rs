@@ -199,11 +199,11 @@ impl FaceExpressions {
         let Some(&delta) = self.shapes[expression.shape].get(at) else {
             return position;
         };
-        let (manual_open, mouth_delta) = mouth;
+        let (mouth_override, mouth_delta) = mouth;
         let offset = if self.mouth_vertices[at] {
-            // The J control takes over the mouth as it opens. The brows and
-            // lids keep their expression while the manual mouth is held.
-            mouth_delta.lerp(delta, expression.weight * (1.0 - manual_open))
+            // Speech takes precedence at the mouth while the brows and lids
+            // keep their expressions.
+            mouth_delta.lerp(delta, expression.weight * (1.0 - mouth_override))
         } else {
             // Interpolate toward the closed eyelid rather than stacking two closures.
             delta * (expression.weight * (1.0 - blink))

@@ -1,6 +1,8 @@
 use glam::{Mat4, Vec2, Vec3};
 use procedural_hair::contour::{ContourEdges, SOFT_RADIUS_PX, soft_strength};
 
+use super::camera_projection::project;
+
 const DEPTH_BIAS: f32 = 0.00015;
 const DIAGONAL: f32 = std::f32::consts::FRAC_1_SQRT_2;
 const VERTICES: usize = 10;
@@ -49,7 +51,7 @@ impl SkinContour {
             if !ends.into_iter().any(&skin_visible) {
                 continue;
             }
-            let [start, end] = ends.map(|index| view_projection.transform_point3(position(index)));
+            let [start, end] = ends.map(|index| project(view_projection, position(index)));
             let Some(stroke) = capsule(start, end, half_extent, visibility) else {
                 continue;
             };

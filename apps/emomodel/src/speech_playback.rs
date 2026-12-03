@@ -5,6 +5,8 @@ const HEADER_BYTES: usize = 32;
 const MAX_TEXT_BYTES: usize = 16 * 1024;
 #[cfg(target_os = "trueos")]
 const QUERY_SPOKEN_CHUNK: u32 = 9;
+#[cfg(target_os = "trueos")]
+const RETRY_NS: u64 = 1_000_000_000;
 
 #[cfg(target_os = "trueos")]
 unsafe extern "C" {
@@ -86,7 +88,7 @@ impl SpeechTiming {
 pub(super) struct SpeechPlayback {
     buffer: Vec<u8>,
     chunk: Option<(ChunkKey, SpeechMouth, SpeechTiming)>,
-    available: bool,
+    retry_after_ns: Option<u64>,
 }
 
 #[cfg(target_os = "trueos")]
@@ -95,13 +97,13 @@ impl SpeechPlayback {
         Self {
             buffer: vec![0; HEADER_BYTES + MAX_TEXT_BYTES],
             chunk: None,
-            available: true,
+            retry_after_ns: None,
         }
     }
 
-    pub(super) fn sample(&mut self) -> MouthShape {
-        if !self.available {
-            return MouthShape::CLOSED;
+    pub(super) fn sample(&mut self, now_ns: u64) -> Option<MouthShape> {
+        if self.retry_after_ns.is_some_and(|retry| now_ns < retry) {
+            return None;
         }
         let size = unsafe {
             trueos_cabi_http_audio_stream_v1(
@@ -112,13 +114,14 @@ impl SpeechPlayback {
             )
         };
         if size < 0 {
-            self.available = false;
-            crate::greeting::report(format_args!("avatar speech playback unavailable: {size}"));
-            return MouthShape::CLOSED;
+            if self.retry_after_ns.is_none() {
+                crate::greeting::report(format_args!("avatar speech playback unavailable: {size}"));
+            }
+            self.retry_after_ns = Some(now_ns.saturating_add(RETRY_NS));
+            return None;
         }
-        let Some(snapshot) = self.buffer.get(..size as usize).and_then(Snapshot::decode) else {
-            return MouthShape::CLOSED;
-        };
+        self.retry_after_ns = None;
+        let snapshot = Snapshot::decode(self.buffer.get(..size as usize)?)?;
         if self
             .chunk
             .as_ref()
@@ -136,7 +139,7 @@ impl SpeechPlayback {
             snapshot.duration_ns,
             mouth.estimated_duration_ns(),
         );
-        mouth.sample(position, snapshot.duration_ns)
+        Some(mouth.sample(position, snapshot.duration_ns))
     }
 }
 

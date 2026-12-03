@@ -4,10 +4,8 @@ use glam::{EulerRot, Quat, Vec3};
 use crate::animation::{Animation, mirrored_arm_rotations};
 
 const SECOND_NS: u64 = 1_000_000_000;
-const ACCELERATE_NS: u64 = 2 * SECOND_NS;
-const DECELERATE_NS: u64 = 5 * SECOND_NS;
+const PHASE_NS: u64 = 5 * SECOND_NS;
 const CHANGE_NS: u64 = 600_000_000;
-pub(super) const DURATION_NS: u64 = 7_500_000_000;
 
 pub(super) struct Locomotion {
     hips: usize,
@@ -62,7 +60,7 @@ impl Locomotion {
 
     pub(super) fn apply(&self, rig: &mut Animation, elapsed_ns: u64) {
         let gait = Gait::sample(elapsed_ns);
-        let angle = gait.cycle * std::f32::consts::TAU;
+        let angle = gait.stride_phase * std::f32::consts::TAU;
         let weight = angle.sin();
         let bounce = weight * weight;
         let turn = angle.cos() * mix(0.075, 0.13, gait.run);
@@ -125,17 +123,18 @@ impl Locomotion {
 }
 
 pub(super) fn phase(elapsed_ns: u64) -> &'static str {
-    match elapsed_ns {
-        t if t < ACCELERATE_NS => "Walk",
-        t if t < ACCELERATE_NS + CHANGE_NS => "Walk to run",
-        t if t < DECELERATE_NS => "Run",
-        t if t < DECELERATE_NS + CHANGE_NS => "Run to walk",
-        _ => "Walk",
+    let interval = elapsed_ns / PHASE_NS;
+    let changing = interval > 0 && elapsed_ns % PHASE_NS < CHANGE_NS;
+    match (interval % 2, changing) {
+        (0, false) => "Walk",
+        (0, true) => "Run to walk",
+        (_, false) => "Run",
+        (_, true) => "Walk to run",
     }
 }
 
 struct Gait {
-    cycle: f32,
+    stride_phase: f32,
     run: f32,
 }
 
@@ -147,26 +146,36 @@ struct Foot {
 
 impl Gait {
     fn sample(elapsed_ns: u64) -> Self {
-        let elapsed_ns = elapsed_ns.min(DURATION_NS);
-        let [accelerate, decelerate] = [ACCELERATE_NS, DECELERATE_NS].map(|start| {
-            let since = elapsed_ns.saturating_sub(start);
-            let t = (since as f32 / CHANGE_NS as f32).min(1.0);
-            let gain = t * t * (3.0 - 2.0 * t);
-            // Integrate the speed ramp so the stride phase never restarts.
-            let integral = seconds(since.saturating_sub(CHANGE_NS))
-                + seconds(CHANGE_NS) * t.powi(3) * (1.0 - t * 0.5);
-            (gain, integral)
-        });
+        let interval = elapsed_ns / PHASE_NS;
+        let since = elapsed_ns % PHASE_NS;
+        let t = (since as f64 / CHANGE_NS as f64).min(1.0);
+        let gain = t * t * (3.0 - 2.0 * t);
+        let acceleration_area = seconds(CHANGE_NS) * t.powi(3) * (1.0 - t * 0.5)
+            + seconds(since.saturating_sub(CHANGE_NS));
+        let full_runs = (interval / 2) as f64 * seconds(PHASE_NS);
+        let (run, running_time) = match interval {
+            0 => (0.0, 0.0),
+            n if n % 2 == 1 => (gain, full_runs + acceleration_area),
+            // The two ramps together contribute one ramp's worth of running time.
+            // During deceleration, integrate the complement of the acceleration.
+            _ => (
+                1.0 - gain,
+                full_runs - seconds(CHANGE_NS) * 0.5 + seconds(since) - acceleration_area,
+            ),
+        };
+        // Wrap only the integrated stride so repeated gait changes stay smooth
+        // and long sessions keep subframe precision.
+        let stride_phase = (seconds(elapsed_ns) * 0.96 + running_time * 0.61).fract() as f32;
         Self {
-            cycle: seconds(elapsed_ns) * 0.96 + (accelerate.1 - decelerate.1) * 0.61,
-            run: accelerate.0 - decelerate.0,
+            stride_phase,
+            run: run as f32,
         }
     }
 
     fn foot(&self, offset: f32) -> Foot {
         let reach = mix(0.16, 0.235, self.run);
         let stance = mix(0.62, 0.43, self.run);
-        let phase = (self.cycle + offset).fract();
+        let phase = (self.stride_phase + offset).fract();
         if phase < stance {
             return Foot {
                 travel: mix(-reach, reach, phase / stance),
@@ -188,8 +197,8 @@ impl Gait {
     }
 }
 
-fn seconds(ns: u64) -> f32 {
-    ns as f32 / SECOND_NS as f32
+fn seconds(ns: u64) -> f64 {
+    ns as f64 / SECOND_NS as f64
 }
 
 fn mix(a: f32, b: f32, amount: f32) -> f32 {
@@ -202,21 +211,34 @@ mod tests {
     use crate::{HUMANOID_GLB, mesh::PREVIEW_MATERIALS};
 
     #[test]
-    fn accelerates_without_resetting_the_stride_and_returns_to_walk() {
+    fn alternates_every_five_seconds_without_resetting_the_stride() {
         assert_eq!(Gait::sample(0).run, 0.0);
-        assert_eq!(Gait::sample(4 * SECOND_NS).run, 1.0);
-        assert_eq!(Gait::sample(DURATION_NS).run, 0.0);
-        for edge in [
-            ACCELERATE_NS,
-            ACCELERATE_NS + CHANGE_NS,
-            DECELERATE_NS,
-            DECELERATE_NS + CHANGE_NS,
-        ] {
-            let before = Gait::sample(edge - 1_000_000).cycle;
-            let after = Gait::sample(edge + 1_000_000).cycle;
-            assert!((0.001..0.004).contains(&(after - before)));
+        assert_eq!(phase(0), "Walk");
+        for interval in [1, 2, 3, 4, 17_280, 17_281] {
+            let start = interval * PHASE_NS;
+            let running = interval % 2 == 1;
+            assert_eq!(
+                phase(start),
+                if running {
+                    "Walk to run"
+                } else {
+                    "Run to walk"
+                }
+            );
+            let steady = start + CHANGE_NS;
+            assert_eq!(phase(steady), if running { "Run" } else { "Walk" });
+            assert_eq!(Gait::sample(steady).run, if running { 1.0 } else { 0.0 });
+            for edge in [start, steady] {
+                let before = Gait::sample(edge - 1_000_000);
+                let after = Gait::sample(edge + 1_000_000);
+                let stride = (after.stride_phase - before.stride_phase).rem_euclid(1.0);
+                assert!((0.001..0.004).contains(&stride));
+                assert!((after.run - before.run).abs() < 0.001);
+            }
         }
-        let legs = |cycle, run| [0.0, 0.5].map(|offset| Gait { cycle, run }.foot(offset).lift);
+        let legs = |stride_phase, run| {
+            [0.0, 0.5].map(|offset| Gait { stride_phase, run }.foot(offset).lift)
+        };
         assert!((0..100).all(|step| legs(step as f32 / 100.0, 0.0).contains(&0.0)));
         assert!((0..100).any(|step| {
             legs(step as f32 / 100.0, 1.0)
@@ -229,8 +251,8 @@ mod tests {
     fn authored_rig_reaches_both_ankle_targets_through_the_cycle() -> Result<()> {
         let mut rig = Animation::procedural(HUMANOID_GLB, &PREVIEW_MATERIALS)?;
         let locomotion = Locomotion::new(HUMANOID_GLB, &mut rig)?;
-        for frame in 0..=225 {
-            let time = DURATION_NS * frame / 225;
+        for frame in 0..=600 {
+            let time = 4 * PHASE_NS * frame / 600;
             let gait = Gait::sample(time);
             locomotion.apply(&mut rig, time);
             for side in 0..2 {

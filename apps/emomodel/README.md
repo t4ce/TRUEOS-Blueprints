@@ -49,10 +49,10 @@ from the [offline sunlight study](studies/sky/emomodel-sunlight-study.html).
 Kelvin ranges from 9,000 K (cool) to 2,200 K (warm) and uses an equal-luminance
 blackbody color curve.
 
-Click **Live** beside Sheen or press `g` in the lighting terminal to cycle
-both Sky and Sheen. Each rises by one level over four seconds and eases back
-over four seconds, with a new sample every half-second. The selected levels
-stay fixed, and level 9 stays at the maximum.
+Sky starts at **8** and Sheen at **6**, with **Live** cycling enabled. Each
+rises by one level over four seconds and eases back over four seconds, with
+a new sample every half-second. The selected levels stay fixed, and level 9
+stays at the maximum. Click **Live** or press `g` to toggle cycling.
 
 The **skin** row selects Light, Default, Dark, or Deep for the shaded skin.
 Default is the original color. **Face texture** still shows the authored face
@@ -107,10 +107,10 @@ uses a pink plastic finish with 0.55 roughness in the existing atlas draw.
 The same draw includes a polished gold wire heart made from the authored
 Blender curve and rigidly mounted to the posed waistband.
 
-Press number-row `8` in the `skin`, `reel`, or `greeting` window for the
+Press number-row `4` in the `skin`, `reel`, or `greeting` window for the
 light-sword scene. The camera glides to Full Pose, she reaches for the dark hilt
 on the floor, and it arcs into her hand. After she closes her grip, a yellow blade
-extends from one end. Press `8` again to resume playback and restore the previous
+extends from one end. Press `4` again to resume playback and restore the previous
 camera view. The prop adds up to 26 triangles to the existing avatar draw.
 
 Press `Space` in the avatar window to roll a new length for the plain white
@@ -154,9 +154,9 @@ avatar window to loop the bundled Plask motion capture in a full-body view.
 Press `6` again to resume the previous playback and camera preset. The loop
 skips the export's calibration pose and blends the end back to the start.
 
-The lighting experiments start off in Shell3. Use `Tab` in the avatar window
-to select the face close-up. **Face light** (`l`) adds a skin sheen using the
-posed vertex normals and the existing palette. **Hair shadow** (`b`) builds a
+**Face light** and **Hair shadow** start enabled in Shell3. Use `Tab` in the
+avatar window to select the face close-up. **Face light** (`l`) adds a skin sheen
+using the posed vertex normals and the existing palette. **Hair shadow** (`b`) builds a
 CPU depth map from the posed fringe and face, then shades the face and nearby
 skin under the chin at the mesh vertices. **Shadow drift** (`v`) slowly shifts
 the shadow direction while Hair shadow is on.
@@ -190,10 +190,10 @@ default. In Shell3's **Outline** row, choose **Off** to hide the contour across
 scenes, or choose a level from 2 through 5 to re-enable it. Firefly lighting
 defaults to level 4 and Saiyajin defaults to level 5.
 
-The native motion reel starts at 4× MSAA on a supported Alder Lake-S GPU.
+The native motion reel starts with single-sample rendering.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
 Off uses single-sample rendering.
-Use `--msaa 1` for single-sample rendering or `--msaa 2` to start at 2×.
+Use `--msaa 2` or `--msaa 4` to request multisampling at launch.
 In the avatar window, press `M` to toggle 2× MSAA or `Shift+M` to toggle 4×.
 Both modes support drawables up to the full 2560×1440 panel. Larger drawables
 use single-sample rendering until resized back within the limit.
@@ -344,17 +344,14 @@ reaction starts after a random 5–10 second pause. An expression blends
 toward its own gaze target in either gaze mode and takes over at its peak.
 Brow and lid curves follow the expression, and a blink blends the lids
 toward the closed shape.
-Press `J` in the live avatar window to open or close the mouth over 220 ms.
-The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
-`Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Holding the mouth open takes priority
-over the mouth part of the reaction.
-Press top-row `3` to hold the body pose and follow live PTTS speech with the
-authored A, E, I, O and U shapes. This uses the TRUEOS audio playback clock
-and works with Codex read-aloud. Timing starts from the text and adjusts to
-the measured audio duration as PTTS generates it. The mouth closes at pauses
-and at the end of playback. Press `3` again to resume the motion reel.
-Press top-row `4` for a 7.5-second in-place walk, run, and walk cycle. The
-camera temporarily switches to full pose. Press `4` again to return early.
+The mouth follows live PTTS speech automatically during scene playback,
+including Codex read-aloud. The lips, chin, teeth, and mouth interior use
+AvatarSample_B's stock closed and A, E, I, O and U shapes. Timing starts from
+the text and adjusts to the measured audio duration as PTTS generates it.
+The mouth closes at speech pauses and the end of playback.
+Press top-row `3` to alternate between five seconds of walking and five
+seconds of running in place. The camera switches to Full Pose. Press `3`
+again to return to the previous playback and camera view.
 To regenerate the mouth offsets, run `python3 tools/build_mouth_motion.py`
 with the original baked AvatarSample_B VRM used to derive the embedded mesh.
 Run `python3 tools/build_mouth_vowels.py /path/to/official-AvatarSample_B.vrm`
@@ -435,6 +432,21 @@ continues.
 - Face close-up follows the head.
 - Rear hair close-up follows the back hair at the same scale as the face close-up.
   Move the pointer up or down within the avatar window to inspect from roots to tips.
+
+Use **Camera [c]** in the Shell3 terminal to compare lenses while keeping the
+current view and focus target. Press `c` to cycle, or click a preset name on a
+wide terminal. On a narrow terminal, click the active preset to cycle. The
+perspective presets adjust camera distance to keep the focus plane similarly
+framed, within the close-up and far-distance limits.
+
+| Preset | Projection |
+| --- | --- |
+| Default | The existing orthographic camera. |
+| Blender | Perspective matched to the 50 mm Blender viewport reference, about 72° horizontal at 16:9. [Blender viewport code](https://github.com/blender/blender/blob/main/source/blender/editors/space_view3d/view3d_utils.cc) |
+| VRoid | 30° vertical perspective, as in Pixiv's [three-vrm reference viewer](https://github.com/pixiv/three-vrm/blob/dev/packages/three-vrm/examples/basic.html#L40-L48). |
+| Human | Moderate central-view perspective, 60° horizontal at 16:9. |
+| Webcam | 78° diagonal perspective, using the [Logitech C920](https://support.logi.com/hc/en-gb/articles/17368441997847-C920-Technical-Specifications) as a reference. |
+| Cinematic | 100° horizontal perspective in a centered 2.39:1 frame. |
 
 Soft black contact marks show nearby heels, toes, and fingertips. Each pose
 projects contacts onto the ground plane and composites overlaps from one R8

@@ -7,7 +7,11 @@ use procedural_hair::{
 use crate::hair_body::BodyBack;
 
 use super::{
-    SECOND_NS, floor_material::HAIR_SRGB, saiyajin_wind::WindGusts, sky_light::HAIR_BAND_SRGB,
+    SECOND_NS,
+    camera_projection::{is_perspective, project, units_per_ndc_y},
+    floor_material::HAIR_SRGB,
+    saiyajin_wind::WindGusts,
+    sky_light::HAIR_BAND_SRGB,
 };
 
 pub(super) const LINE_COLORS: [[u8; 3]; 2] = [ROOT_SRGB, ACCENT_HAIR_SRGB];
@@ -215,12 +219,13 @@ pub(super) fn clip_strokes(
     indices: impl FnMut([u32; 6]),
 ) -> u32 {
     let half_viewport = 0.5 * Vec2::new(viewport.0.max(1) as f32, viewport.1.max(1) as f32);
+    let perspective = is_perspective(view);
     let units_per_pixel = (view.row(1).truncate().length() * half_viewport.y).recip();
     // Scale only the width above the one-pixel tip floor.
     let width_boost = (CLOSE_UP_ROOT_WIDTH_PX - ROOT_LINE_WIDTH_PX) / (ROOT_LINE_WIDTH_PX - 1.0);
     expand_strokes::<true>(
         strokes,
-        |point| view.transform_point3(point),
+        |point| project(view, point),
         |delta| {
             (-(delta.truncate() * half_viewport)
                 .normalize_or(Vec2::X)
@@ -228,7 +233,13 @@ pub(super) fn clip_strokes(
             .extend(0.0)
         },
         (0.5 / half_viewport).extend(0.0),
-        units_per_pixel,
+        |root| {
+            if perspective {
+                units_per_ndc_y(view, root) / half_viewport.y
+            } else {
+                units_per_pixel
+            }
+        },
         width_boost * close_up,
         first_vertex,
         vertex,
@@ -249,7 +260,7 @@ pub(super) fn world_strokes(
         |point| point,
         |delta| delta.cross(view_back).normalize_or_zero(),
         Vec3::splat(units_per_pixel * 0.5),
-        units_per_pixel,
+        |_| units_per_pixel,
         0.0,
         first_vertex,
         |position, color, _| vertex(position, color),
@@ -262,7 +273,7 @@ fn expand_strokes<const LIVE: bool>(
     project: impl Fn(Vec3) -> Vec3,
     side: impl Fn(Vec3) -> Vec3,
     half_pixel: Vec3,
-    units_per_pixel: f32,
+    units_per_pixel_at: impl Fn(Vec3) -> f32,
     width_boost: f32,
     mut next_vertex: u32,
     mut vertex: impl FnMut(Vec3, [u8; 3], f32),
@@ -293,8 +304,10 @@ fn expand_strokes<const LIVE: bool>(
         let mut start = stroke.start;
         if joined.is_none() {
             // Tuck the drawn root toward world (0, 0) in XY before projection.
-            let radius =
-                0.5 * units_per_pixel * ribbon_width(stroke.start_width_px) * stroke.opacity;
+            let radius = 0.5
+                * units_per_pixel_at(start)
+                * ribbon_width(stroke.start_width_px)
+                * stroke.opacity;
             start -= start.truncate().clamp_length_max(radius).extend(0.0);
         }
         let start = project(start);

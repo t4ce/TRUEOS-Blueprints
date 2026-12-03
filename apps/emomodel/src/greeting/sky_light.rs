@@ -127,6 +127,16 @@ impl Default for Levels {
 }
 
 impl Levels {
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn emomodel_defaults(now_ns: u64) -> Self {
+        Self {
+            sky: 8,
+            sheen: 6,
+            live_started_ns: Some(now_ns),
+            ..Self::default()
+        }
+    }
+
     fn strengths_at(self, now_ns: u64) -> [f32; 2] {
         let boost = self.live_started_ns.map_or(0.0, |started| {
             let sample = now_ns.saturating_sub(started) / LIVE_SAMPLE_NS;
@@ -366,6 +376,18 @@ fn reflection_texel(x: usize, y: usize) -> Vec3 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn emomodel_starts_at_its_selected_levels_with_live_lighting_on() {
+        let start = 10_000_000_000;
+        let levels = Levels::emomodel_defaults(start);
+        assert_eq!(levels.strengths_at(start), [8.0 / 9.0, 6.0 / 9.0]);
+        assert_eq!(levels.strengths_at(start + 4_000_000_000), [1.0, 7.0 / 9.0]);
+        assert_eq!(
+            levels.strengths_at(start + 8_000_000_000),
+            levels.strengths_at(start)
+        );
+    }
 
     #[test]
     fn live_light_eases_one_level_in_half_second_samples_and_clamps_at_nine() {

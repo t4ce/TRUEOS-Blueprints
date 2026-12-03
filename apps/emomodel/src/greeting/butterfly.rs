@@ -4,6 +4,7 @@ use glam::{Mat4, Quat, Vec2, Vec3};
 #[cfg(target_os = "trueos")]
 use super::pupil::Stage;
 use super::{
+    camera_projection::{is_perspective, project},
     heart_arm::PointingArm,
     live_butterfly::{Birth, BirthAnchor, Curve, WING_BOUNDS, artwork_geometry},
     reel::PlacedPose,
@@ -486,13 +487,19 @@ impl Butterfly {
         let mut max_world_x = f32::NEG_INFINITY;
         for &point in &self.strokes[0].targets {
             let world = point + self.offset;
-            let clip = view_projection.transform_point3(world);
+            let clip = project(view_projection, world);
             min = min.min(clip);
             max = max.max(clip);
             min_world_x = min_world_x.min(world.x);
             max_world_x = max_world_x.max(world.x);
         }
         let midpoint = (min + max) * 0.5;
+        let inverse = view_projection.inverse();
+        let center = if is_perspective(view_projection) {
+            inverse.project_point3(midpoint)
+        } else {
+            inverse.transform_point3(midpoint)
+        };
         Some(Birth {
             center: midpoint.truncate() * 0.5 + Vec2::splat(0.5),
             width_pixels: (max.x - min.x) * 0.5 * width as f32,
@@ -501,7 +508,7 @@ impl Butterfly {
             stroke_width: 2.0 * STROKE_HALF_WIDTH / self.draw_to_world.x_axis.truncate().length(),
             anchor: BirthAnchor {
                 draw_to_world: self.draw_to_world,
-                center: view_projection.inverse().transform_point3(midpoint),
+                center,
                 width: Vec3::X * (max_world_x - min_world_x),
             },
         })

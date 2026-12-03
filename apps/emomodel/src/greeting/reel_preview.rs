@@ -12,6 +12,7 @@ use super::{
     SECOND_NS, back_hair,
     body_tint::{self, BodyTint},
     butterfly::Butterfly,
+    camera_projection::{is_perspective, project},
     dance::Dance,
     dress::{self, Dress},
     eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
@@ -60,7 +61,7 @@ use super::{
 use crate::{
     EyeStyle,
     animation::{Animation, RigPose},
-    autobs::{Bounds, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS, SAIYAJIN_ORBIT_NS},
+    autobs::{Bounds, CameraLens, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS, SAIYAJIN_ORBIT_NS},
     cutout::Cutout,
     hair_body::{BodyBack, upper_body_pose},
     light,
@@ -70,6 +71,8 @@ use crate::{
     },
     short_hair::ShortHair,
     short_hair_texture,
+    speech_mouth::MouthShape,
+    speech_playback::SpeechPlayback,
 };
 
 const LIGHT_SIZE: usize = skin_study::SIZE;
@@ -229,11 +232,19 @@ impl Firefly {
         let xy = 2.0 * light.center / size - Vec2::ONE;
         let projection = Mat4::from_cols_array(&camera.view_projection);
         let inverse = Mat4::from_cols_array(&camera.inverse_view_projection);
-        let avatar_depth = projection.transform_point3(avatar_center).z;
         // The wings' clip depth is a layering value. Keep the projected light
         // just in front of the avatar and use recession for the distance fade.
-        let position = inverse.transform_point3(xy.extend(avatar_depth))
-            + back * (0.48 - 0.20 * light.recession);
+        let toward_camera = back * (0.48 - 0.20 * light.recession);
+        let position = if is_perspective(projection) {
+            let [x, y, z, near] = camera.position_near;
+            let front = avatar_center + toward_camera;
+            let depth = (Vec3::new(x, y, z) - front).dot(back);
+            let front = front - back * (near + 0.02 - depth).max(0.0);
+            inverse.project_point3(xy.extend(project(projection, front).z))
+        } else {
+            let avatar_depth = project(projection, avatar_center).z;
+            inverse.transform_point3(xy.extend(avatar_depth)) + toward_camera
+        };
         let distance = position.distance(avatar_center) + FIREFLY_DEPTH_TRAVEL * light.recession;
         let beyond = (distance - 0.65).max(0.0);
         let settle = (light.recession * 5.0).min(1.0);
@@ -577,7 +588,7 @@ pub(super) struct Preview<'a> {
     iris: EyeSprite,
     eyes: EyeMotion,
     mouth: MouthMotion,
-    talking: Option<crate::speech_playback::SpeechPlayback>,
+    speech: SpeechPlayback,
     expressions: FaceExpressions,
     pupil: pupil::Transition,
     hair_enabled: bool,
@@ -793,6 +804,7 @@ impl<'a> Preview<'a> {
             + light_sword::VERTEX_CAPACITY
             + window_light::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
+            + 8 // Cinematic aperture masks.
             + LIVE_VERTICES
             + skin_contours.iter().map(SkinContour::vertex_capacity).sum::<usize>();
         let transient_indices = floor::CONTACTS * 6
@@ -804,6 +816,7 @@ impl<'a> Preview<'a> {
             + light_sword::INDEX_CAPACITY
             + window_light::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
+            + 12 // Cinematic aperture masks.
             + LIVE_VERTICES
             + dress.indices().len()
             + dress.heart().indices().len()
@@ -986,7 +999,7 @@ impl<'a> Preview<'a> {
             iris,
             eyes,
             mouth,
-            talking: None,
+            speech: SpeechPlayback::new(),
             expressions,
             pupil: pupil::Transition::default(),
             hair_enabled: true,
@@ -1080,7 +1093,7 @@ impl<'a> Preview<'a> {
         self.clock.select(true, elapsed_ns);
         self.transition = None;
         self.previous_pose = None;
-        report(format_args!("avatar mode=light-sword source=key-8"));
+        report(format_args!("avatar mode=light-sword source=key-4"));
         true
     }
 
@@ -1281,44 +1294,8 @@ impl<'a> Preview<'a> {
         self.hair_texture_enabled
     }
 
-    pub(super) fn toggle_mouth(&mut self, now_ns: u64) {
-        if self.talking.is_some() {
-            return;
-        }
-        let open = self.mouth.toggle(now_ns);
-        report(format_args!("avatar mouth open={open}"));
-    }
-
-    pub(super) fn toggle_talking(&mut self, elapsed_ns: u64) {
-        if self.talking.is_some() {
-            self.stop_talking(elapsed_ns);
-        } else if !self.light_sword_active()
-            && !self.saiyajin_active()
-            && !self.butterfly_active()
-            && !self.plask_active()
-            && !self.displayed_pose.joints.is_empty()
-        {
-            self.blend_rig.blend_pose(
-                &self.displayed_pose,
-                &self.displayed_pose.joints,
-                self.displayed_pose.offset,
-                0.0,
-            );
-            self.clock.select(true, elapsed_ns);
-            self.transition = None;
-            self.previous_pose = None;
-            self.talking = Some(crate::speech_playback::SpeechPlayback::new());
-            report(format_args!("avatar mode=talking source=key-3"));
-        }
-    }
-
     pub(super) fn locomotion_active(&self) -> bool {
         self.locomotion_started_ns.is_some()
-    }
-
-    pub(super) fn locomotion_finished(&self, elapsed_ns: u64) -> bool {
-        self.locomotion_started_ns
-            .is_some_and(|start| elapsed_ns.saturating_sub(start) >= locomotion::DURATION_NS)
     }
 
     pub(super) fn start_locomotion(&mut self, elapsed_ns: u64) -> bool {
@@ -1330,11 +1307,10 @@ impl<'a> Preview<'a> {
         {
             return false;
         }
-        self.stop_talking(elapsed_ns);
         self.locomotion_started_ns = Some(elapsed_ns);
         self.clock.select(true, elapsed_ns);
         self.blend_from_displayed(elapsed_ns);
-        report(format_args!("avatar mode=locomotion source=key-4"));
+        report(format_args!("avatar mode=locomotion source=key-3"));
         true
     }
 
@@ -1343,14 +1319,6 @@ impl<'a> Preview<'a> {
             self.clock.select(self.dance_clue.is_some(), elapsed_ns);
             self.blend_from_displayed(elapsed_ns);
             report(format_args!("avatar mode=locomotion-exit"));
-        }
-    }
-
-    pub(super) fn stop_talking(&mut self, elapsed_ns: u64) {
-        if self.talking.take().is_some() {
-            self.clock.select(self.dance_clue.is_some(), elapsed_ns);
-            self.blend_from_displayed(elapsed_ns);
-            report(format_args!("avatar mode=talking-exit"));
         }
     }
 
@@ -1367,7 +1335,7 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn sync_motion(&mut self, elapsed_ns: u64, butterfly_requested: bool) -> Framing {
-        if self.talking.is_some() || self.locomotion_active() {
+        if self.locomotion_active() {
             return self.current_framing();
         }
         if self.light_sword.is_some() {
@@ -1519,10 +1487,6 @@ impl<'a> Preview<'a> {
             let tick = ((elapsed_ns - start) * u64::from(super::HZ) / SECOND_NS) as usize;
             let index = butterfly.frame(tick);
             (index, butterfly.phase(index))
-        } else if self.talking.is_some() {
-            let tick =
-                (self.clock.motion_time(elapsed_ns) * u64::from(super::HZ) / SECOND_NS) as usize;
-            (self.motion.frame(tick), "Talking")
         } else if let (Some((dance, _)), Some(snapshot)) = (&self.lico, &self.dance_clue) {
             let time = now_ns.saturating_sub(snapshot.started_ns);
             let tick = (time.saturating_mul(u64::from(super::HZ)) / SECOND_NS) as usize;
@@ -1538,7 +1502,8 @@ impl<'a> Preview<'a> {
     pub(super) fn submit(
         &mut self,
         surface: Ui4Surface,
-        sample_camera: impl FnOnce(Mat4, Option<HairFocus>) -> (ObserverPose, RetainedCamera),
+        lens: CameraLens,
+        sample_camera: impl FnOnce(Mat4, Option<HairFocus>) -> (ObserverPose, RetainedCamera, f32),
         hair_pan: Option<f32>,
         frame: usize,
         elapsed_ns: u64,
@@ -1551,6 +1516,7 @@ impl<'a> Preview<'a> {
         let stage_started = clock::monotonic_nanos();
         let mut phases = super::StageWork::default();
         let (extent, camera_pose, camera) = match self.stage(
+            lens,
             sample_camera,
             hair_pan,
             (info.width, info.height),
@@ -1590,7 +1556,8 @@ impl<'a> Preview<'a> {
 
     fn stage(
         &mut self,
-        sample_camera: impl FnOnce(Mat4, Option<HairFocus>) -> (ObserverPose, RetainedCamera),
+        lens: CameraLens,
+        sample_camera: impl FnOnce(Mat4, Option<HairFocus>) -> (ObserverPose, RetainedCamera, f32),
         hair_pan: Option<f32>,
         viewport: (u32, u32),
         frame: usize,
@@ -1622,13 +1589,11 @@ impl<'a> Preview<'a> {
             _ => &mut self.motion,
         };
         let frame_count = motion.frame_count();
-        let talking = self.talking.is_some();
         let locomotion = self.locomotion_started_ns;
         let opening = matches!(motion, Motion::Reel(reel) if reel.is_opening());
         let reel_knees = matches!(motion, Motion::Reel(reel) if reel.corrects_knees(frame));
         let dance_clue = self.dance_clue.as_ref().filter(|_| {
-            !talking
-                && locomotion.is_none()
+            locomotion.is_none()
                 && !plask_active
                 && !butterfly
                 && saiyajin.is_none()
@@ -1667,9 +1632,7 @@ impl<'a> Preview<'a> {
         let pose_started = clock::monotonic_nanos();
         let floor_center = light_sword::floor_center(SWORD_FLOOR_POINT);
         let mut sword_grip = None;
-        let sampled = if talking {
-            None
-        } else if let Some(start) = locomotion {
+        let sampled = if let Some(start) = locomotion {
             self.locomotion
                 .apply(&mut self.blend_rig, elapsed_ns.saturating_sub(start));
             if let Some((transition, from)) = &self.transition {
@@ -1712,8 +1675,7 @@ impl<'a> Preview<'a> {
                     .head_from_bind()
                     .context("missing Saiyajin hover head joint")?;
                 let camera = sample_camera.take().expect("sample ride camera once")(head, None);
-                let half_width = Mat4::from_cols_array(&camera.1.projection).x_axis.x.recip();
-                let sample = saiyajin_ride::sample(elapsed, half_width);
+                let sample = saiyajin_ride::sample(elapsed, camera.2);
                 self.saiyajin_pose.apply_cloud(
                     &mut self.blend_rig,
                     sample.support,
@@ -1804,7 +1766,6 @@ impl<'a> Preview<'a> {
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
             let loop_blend = if opening
-                || talking
                 || locomotion.is_some()
                 || plask_active
                 || dancing
@@ -1873,7 +1834,7 @@ impl<'a> Preview<'a> {
         phases.hair_ns = clock::monotonic_nanos() - hair_started;
 
         let camera_started = clock::monotonic_nanos();
-        let (camera_pose, camera) = ride_camera.unwrap_or_else(|| {
+        let (camera_pose, camera, _) = ride_camera.unwrap_or_else(|| {
             self.staged_portrait_target = portrait_focus(&pose, self.portrait_hips);
             sample_camera.expect("sample preview camera once")(pose.head_from_bind, hair_focus)
         });
@@ -1897,13 +1858,7 @@ impl<'a> Preview<'a> {
         );
         let aura_center = aura_visible.then(|| {
             let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
-            view_projection
-                .transform_point3(Vec3::new(
-                    hips.x,
-                    GROUND_Y + saiyajin_aura::CENTER_HEIGHT,
-                    hips.z,
-                ))
-                .truncate()
+            Vec3::new(hips.x, GROUND_Y + saiyajin_aura::CENTER_HEIGHT, hips.z)
         });
         for butterfly in &mut self.live_butterflies {
             butterfly.update_projection(view_projection, viewport, now_ns);
@@ -2159,8 +2114,9 @@ impl<'a> Preview<'a> {
         let lighting = Lighting::with_key(diffuse_direction, back);
         let skin = self.skin_materials.as_deref();
         let skin_started = clock::monotonic_nanos();
-        let mouth_opening = self.mouth.amount(now_ns);
-        let speech_shape = self.talking.as_mut().map(|speech| speech.sample());
+        let speech_shape = self.speech.sample(now_ns);
+        let mouth_override = f32::from(speech_shape.is_some());
+        let mouth_shape = speech_shape.unwrap_or(MouthShape::CLOSED);
         let position_at = |index| {
             let position = self.eyes.position(
                 index,
@@ -2174,10 +2130,7 @@ impl<'a> Preview<'a> {
                 pose.head_from_bind,
                 expression,
                 eyes.blink,
-                match speech_shape {
-                    Some(shape) => (1.0, self.mouth.speech_delta(index, shape)),
-                    None => (mouth_opening, self.mouth.delta(index, mouth_opening)),
-                },
+                (mouth_override, self.mouth.speech_delta(index, mouth_shape)),
             )
         };
         let hair_start = self.mesh.material_vertices[2].start;
@@ -2287,7 +2240,7 @@ impl<'a> Preview<'a> {
         self.vertices.clear();
         let output = &mut self.vertices;
         let mut append = |position: Vec3, uv: [f32; 2]| {
-            append_clip_vertex(output, view_projection.transform_point3(position), uv);
+            append_clip_vertex(output, project(view_projection, position), uv);
         };
         let hair_uv = |[x, y]: [f32; 2]| {
             [
@@ -2543,7 +2496,7 @@ impl<'a> Preview<'a> {
         self.socks.append(sock_uv, output, &mut self.indices);
         let mut next_vertex = (output.len() / VERTEX_BYTES) as u32;
         let project_nail =
-            |source| view_projection.transform_point3(Vec3::from_array(pose.positions[source]));
+            |source| project(view_projection, Vec3::from_array(pose.positions[source]));
         let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
         for (index, [center, rim @ ..]) in self.nail_outlines.iter().enumerate() {
             if index >= FINGERNAIL_COUNT && self.socks.covers(*center) {
@@ -2614,7 +2567,7 @@ impl<'a> Preview<'a> {
         }
         next_vertex = (output.len() / VERTEX_BYTES) as u32;
         let mut append = |position: Vec3, uv: [f32; 2]| {
-            append_clip_vertex(output, view_projection.transform_point3(position), uv);
+            append_clip_vertex(output, project(view_projection, position), uv);
         };
         if dress_visible {
             self.indices.extend(
@@ -2750,7 +2703,7 @@ impl<'a> Preview<'a> {
             });
         }
         if let Some((tip, _)) = spark {
-            let mut center = view_projection.transform_point3(tip);
+            let mut center = project(view_projection, tip);
             center.z = (center.z - 0.001).max(0.0);
             let pixel_to_clip = Vec2::new(2.0 / viewport.0 as f32, 2.0 / viewport.1 as f32);
             let t = frame as f32;
@@ -2784,7 +2737,8 @@ impl<'a> Preview<'a> {
         }
         if let Some(center) = aura_center {
             let projection = Mat4::from_cols_array(&camera.projection);
-            let scale = Vec2::new(projection.x_axis.x, projection.y_axis.y);
+            let clip_w = view_projection.row(3).dot(center.extend(1.0));
+            let scale = Vec2::new(projection.x_axis.x, projection.y_axis.y) / clip_w.max(1e-8);
             let [u0, v0] = palette.texel_uv(AURA_COLUMN, 0);
             let [u1, v1] = palette.texel_uv(
                 AURA_COLUMN + saiyajin_aura::WIDTH - 1,
@@ -2794,7 +2748,7 @@ impl<'a> Preview<'a> {
                 output,
                 &mut self.indices,
                 next_vertex,
-                saiyajin_aura::clip_corners(center, scale),
+                saiyajin_aura::clip_corners(project(view_projection, center).truncate(), scale),
                 [u0, v0],
                 [u1, v1],
             );
@@ -2824,7 +2778,15 @@ impl<'a> Preview<'a> {
                 [u0, v0],
                 [u1, v1],
             );
+            next_vertex += 4;
         }
+        append_camera_bars(
+            output,
+            &mut self.indices,
+            next_vertex,
+            lens.viewport_scale(viewport),
+            eye_black,
+        );
         Ok(([width, height], camera_pose, camera))
     }
 }
@@ -2863,6 +2825,37 @@ fn append_billboard(
             .into_iter()
             .flat_map(|corner| (base + corner).to_le_bytes()),
     );
+}
+
+fn append_camera_bars(
+    vertices: &mut Vec<u8>,
+    indices: &mut Vec<u8>,
+    base: u32,
+    [width, height]: [f32; 2],
+    black: [f32; 2],
+) {
+    let bounds = if height < 1.0 {
+        [[-1.0, -1.0, 1.0, -height], [-1.0, height, 1.0, 1.0]]
+    } else if width < 1.0 {
+        [[-1.0, -1.0, -width, 1.0], [width, -1.0, 1.0, 1.0]]
+    } else {
+        return;
+    };
+    for (index, [left, bottom, right, top]) in bounds.into_iter().enumerate() {
+        append_billboard(
+            vertices,
+            indices,
+            base + 4 * index as u32,
+            [
+                Vec3::new(left, bottom, 0.0),
+                Vec3::new(right, bottom, 0.0),
+                Vec3::new(left, top, 0.0),
+                Vec3::new(right, top, 0.0),
+            ],
+            black,
+            black,
+        );
+    }
 }
 
 fn paint_spark_tile(texture: &mut [u8], stride: usize, color: [u8; 4]) {

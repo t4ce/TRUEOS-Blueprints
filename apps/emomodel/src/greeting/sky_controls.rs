@@ -16,7 +16,7 @@ use crossterm::{
 use futures_core::Stream;
 use trueos::vshell::{self, TerminalLease};
 
-use crate::light::SkinTone;
+use crate::{autobs::CameraLens, light::SkinTone};
 
 use super::{
     FrameBudget,
@@ -58,6 +58,7 @@ const MSAA_CHOICES: &[(u8, &str)] = &[(1, "off"), (4, "4x")];
 const OUTLINE_LABEL: &str = "Outline ";
 const OUTLINE_WIDTH: u16 = OUTLINE_LABEL.len() as u16 + 2 * (MAX_LEVEL - MIN_LEVEL) as u16 + 1;
 const OUTLINE_OFF_LABEL: &str = "Off";
+const CAMERA_LABEL: &str = "Camera [c] ";
 const LIGHTING_LABELS: [&str; 5] = [
     "Face light [l]",
     "Hair shadow [b]",
@@ -71,13 +72,25 @@ const EVENTS_PER_FRAME: usize = 8;
 const FPS_WIDTH: u16 = 9;
 const FPS_MSAA_WIDTH: u16 = " | MSAA Off".len() as u16;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct LightingExperiments {
     pub(super) face_light: bool,
     pub(super) hair_shadow: bool,
     pub(super) moved_hair_shadow: bool,
     pub(super) window_light: bool,
     pub(super) face_texture: bool,
+}
+
+impl Default for LightingExperiments {
+    fn default() -> Self {
+        Self {
+            face_light: true,
+            hair_shadow: true,
+            moved_hair_shadow: false,
+            window_light: false,
+            face_texture: false,
+        }
+    }
 }
 
 pub(super) struct SkyControls {
@@ -93,6 +106,7 @@ pub(super) struct SkyControls {
     msaa: Option<Msaa>,
     outline_level: Option<u8>,
     outline_choice: Option<u8>,
+    camera_lens: Option<CameraLens>,
     lighting_experiments: Option<LightingExperiments>,
 }
 
@@ -107,7 +121,7 @@ impl SkyControls {
         let controls = Self {
             events: EventStream::new(),
             lease: Some(lease),
-            levels: Levels::default(),
+            levels: Levels::emomodel_defaults(0),
             kelvin: DEFAULT_KELVIN,
             presented_fps_tenths: None,
             presented_samples: None,
@@ -117,10 +131,16 @@ impl SkyControls {
             msaa: None,
             outline_level: None,
             outline_choice: None,
+            camera_lens: None,
             lighting_experiments: None,
         };
         controls.draw(true)?;
         Ok(controls)
+    }
+
+    pub(super) fn start_lighting(&mut self, now_ns: u64) -> Levels {
+        self.levels.live_started_ns = self.levels.live_started_ns.map(|_| now_ns);
+        self.levels
     }
 
     pub(super) fn enable_dress(&mut self) -> io::Result<()> {
@@ -240,6 +260,15 @@ impl SkyControls {
         self.outline_choice.take()
     }
 
+    pub(super) fn camera_lens(&self) -> CameraLens {
+        self.camera_lens.unwrap_or_default()
+    }
+
+    pub(super) fn enable_camera_lenses(&mut self) -> io::Result<()> {
+        self.camera_lens = Some(CameraLens::Default);
+        self.draw(false)
+    }
+
     pub(super) fn enable_lighting_experiments(&mut self) -> io::Result<()> {
         self.lighting_experiments = Some(LightingExperiments::default());
         self.draw(false)
@@ -268,6 +297,7 @@ impl SkyControls {
         let before_dress = self.dress;
         let before_hair = self.hair;
         let before_msaa = self.msaa_samples();
+        let before_camera = self.camera_lens;
         let before_experiments = self.lighting_experiments;
         let mut redraw = false;
         let mut reentered = false;
@@ -285,6 +315,9 @@ impl SkyControls {
                     if key.kind == KeyEventKind::Press && key.modifiers == KeyModifiers::NONE =>
                 {
                     match key.code {
+                        KeyCode::Char('c') => {
+                            self.camera_lens = self.camera_lens.map(CameraLens::next);
+                        }
                         KeyCode::Char('g') => self.toggle_live(),
                         KeyCode::Char('h') => self.hair = !self.hair,
                         KeyCode::Char('m') => {
@@ -338,6 +371,7 @@ impl SkyControls {
             || self.dress != before_dress
             || self.hair != before_hair
             || self.msaa_samples() != before_msaa
+            || self.camera_lens != before_camera
             || self.lighting_experiments != before_experiments
             || redraw
         {
@@ -413,6 +447,17 @@ impl SkyControls {
                 outline_choices().find(|(cells, _)| cells.end <= columns && cells.contains(&column))
         {
             self.outline_choice = Some(level);
+            return;
+        }
+        if self.camera_row(columns, rows) == Some(row) {
+            if camera_choices_fit(columns) {
+                if let Some((_, lens)) = camera_choices().find(|(cells, _)| cells.contains(&column))
+                {
+                    self.camera_lens = Some(lens);
+                }
+            } else if column < CAMERA_LABEL.len() as u16 + self.camera_lens().label().len() as u16 {
+                self.camera_lens = self.camera_lens.map(CameraLens::next);
+            }
             return;
         }
         let firefly = firefly_control(self.levels.key, columns, rows);
@@ -619,8 +664,19 @@ impl SkyControls {
                 }
             }
         }
+        if let Some(row) = self.camera_row(columns, rows) {
+            draw_label(&mut output, row, columns, CAMERA_LABEL)?;
+            if camera_choices_fit(columns) {
+                for (cells, lens) in camera_choices() {
+                    queue!(output, MoveTo(cells.start, row))?;
+                    draw_choice(&mut output, lens.label(), self.camera_lens() == lens)?;
+                }
+            } else {
+                draw_choice(&mut output, self.camera_lens().label(), true)?;
+            }
+        }
         if let Some(experiments) = self.lighting_experiments {
-            for row in self.after_outline(columns, rows)..self.frame_budget_row(columns, rows) {
+            for row in self.after_camera(columns, rows)..self.frame_budget_row(columns, rows) {
                 draw_label(&mut output, row, columns, "")?;
             }
             let controls = self.lighting_controls(columns, rows);
@@ -662,6 +718,22 @@ impl SkyControls {
             .map_or_else(|| self.controls_before_outline(), |row| row + 1)
     }
 
+    fn camera_row(&self, columns: u16, rows: u16) -> Option<u16> {
+        self.camera_lens?;
+        let row = self.after_outline(columns, rows);
+        let label_width = CAMERA_LABEL.len() as u16;
+        let lens_width = CameraLens::ALL
+            .into_iter()
+            .map(|lens| lens.label().len() as u16)
+            .max()
+            .unwrap_or_default();
+        (row < rows && columns >= label_width + lens_width).then_some(row)
+    }
+
+    fn after_camera(&self, columns: u16, rows: u16) -> u16 {
+        self.after_outline(columns, rows) + u16::from(self.camera_row(columns, rows).is_some())
+    }
+
     fn lighting_controls(
         &self,
         columns: u16,
@@ -670,7 +742,7 @@ impl SkyControls {
         if self.lighting_experiments.is_none() {
             return [None; LIGHTING_LABELS.len()];
         }
-        let mut row = self.after_outline(columns, rows);
+        let mut row = self.after_camera(columns, rows);
         let mut column = 0;
         LIGHTING_LABELS.map(|label| {
             let width = label.len() as u16;
@@ -692,7 +764,7 @@ impl SkyControls {
             .into_iter()
             .flatten()
             .fold(
-                self.after_outline(columns, rows),
+                self.after_camera(columns, rows),
                 |start, control| match control {
                     ToggleControl::Inline { row, .. } => start.max(row + 1),
                     ToggleControl::Row(_) => start,
@@ -899,6 +971,21 @@ fn skin_choices() -> impl Iterator<Item = (Range<u16>, &'static str, SkinTone)> 
         start = cells.end + 1;
         (cells, label, tone)
     })
+}
+
+fn camera_choices() -> impl Iterator<Item = (Range<u16>, CameraLens)> {
+    let mut start = CAMERA_LABEL.len() as u16;
+    CameraLens::ALL.into_iter().map(move |lens| {
+        let cells = start..start + lens.label().len() as u16;
+        start = cells.end + 1;
+        (cells, lens)
+    })
+}
+
+fn camera_choices_fit(columns: u16) -> bool {
+    camera_choices()
+        .last()
+        .is_some_and(|(cells, _)| cells.end <= columns)
 }
 
 fn live_control(columns: u16, rows: u16) -> Option<ToggleControl> {

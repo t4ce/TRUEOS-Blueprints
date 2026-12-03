@@ -7,14 +7,10 @@ use crate::speech_mouth::MouthShape;
 
 const DELTAS: &[u8] = include_bytes!("../../assets/AvatarSample_B-mouth.bin");
 const VOWELS: &[u8] = include_bytes!("../../assets/AvatarSample_B-vowels.bin");
-const TRANSITION_NS: u64 = 220_000_000;
 
 pub(super) struct MouthMotion {
     deltas: Vec<[Vec3; 6]>,
     oral: Range<usize>,
-    start_ns: u64,
-    from: f32,
-    open: bool,
 }
 
 impl MouthMotion {
@@ -73,35 +69,7 @@ impl MouthMotion {
             }
             previous = Some(index);
         }
-        Ok(Self {
-            deltas,
-            oral,
-            start_ns: 0,
-            from: 0.0,
-            open: false,
-        })
-    }
-
-    pub(super) fn toggle(&mut self, now_ns: u64) -> bool {
-        self.from = self.amount(now_ns);
-        self.start_ns = now_ns;
-        self.open = !self.open;
-        self.open
-    }
-
-    pub(super) fn amount(&self, now_ns: u64) -> f32 {
-        let elapsed = now_ns.saturating_sub(self.start_ns).min(TRANSITION_NS);
-        let t = elapsed as f32 / TRANSITION_NS as f32;
-        let eased = t * t * (3.0 - 2.0 * t);
-        let target = if self.open { 1.0 } else { 0.0 };
-        self.from + (target - self.from) * eased
-    }
-
-    pub(super) fn delta(&self, index: usize, amount: f32) -> Vec3 {
-        let Some([closed, open, ..]) = self.poses(index) else {
-            return Vec3::ZERO;
-        };
-        closed.lerp(*open, amount)
+        Ok(Self { deltas, oral })
     }
 
     pub(super) fn speech_delta(&self, index: usize, shape: MouthShape) -> Vec3 {
@@ -141,20 +109,6 @@ mod tests {
     }
 
     #[test]
-    fn reverses_opening_without_jumping() {
-        let mut motion = motion();
-        assert_eq!(motion.amount(100), 0.0);
-        assert!(motion.toggle(100));
-        let halfway = 100 + TRANSITION_NS / 2;
-        assert_eq!(motion.amount(halfway), 0.5);
-        assert!(!motion.toggle(halfway));
-        assert_eq!(motion.amount(halfway), 0.5);
-        assert_eq!(motion.amount(halfway + TRANSITION_NS), 0.0);
-        assert!(motion.toggle(halfway + TRANSITION_NS));
-        assert_eq!(motion.amount(halfway + 2 * TRANSITION_NS), 1.0);
-    }
-
-    #[test]
     fn moves_the_oral_mesh_and_leaves_old_eye_whites_still() {
         let motion = motion();
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
@@ -183,9 +137,12 @@ mod tests {
             .unwrap();
         let [closed, open, ..] = motion.deltas[index];
         assert!(open.y - closed.y < -0.005);
+        let vowel_a = MouthShape {
+            weights: [1.0, 0.0, 0.0, 0.0, 0.0],
+        };
         assert!(
             motion
-                .delta(motion.oral.start + index, 1.0)
+                .speech_delta(motion.oral.start + index, vowel_a)
                 .abs_diff_eq(open, 1e-6)
         );
     }
@@ -221,9 +178,6 @@ mod tests {
                         .speech_delta(at, mixed)
                         .abs_diff_eq(closed.lerp(opened, 0.5), 1e-6)
                 );
-                if vowel_index == 0 {
-                    assert!(opened.abs_diff_eq(motion.delta(at, 1.0), 1e-6));
-                }
             }
         }
     }

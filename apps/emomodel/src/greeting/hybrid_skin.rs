@@ -144,6 +144,7 @@ mod tests {
             reel::Reel,
             short_hair_cutout::ShortHairCutout,
         };
+        use crate::speech_mouth::MouthShape;
 
         let root = PathBuf::from(
             std::env::var_os("EMOMODEL_MOTION_ROOT").expect("set EMOMODEL_MOTION_ROOT"),
@@ -173,6 +174,9 @@ mod tests {
         let expressions =
             FaceExpressions::new(face.clone(), oral.clone(), binding.bind_positions(0), 1)?;
         let mouth = MouthMotion::new(face.clone(), oral.clone())?;
+        let vowel_a = MouthShape {
+            weights: [1.0, 0.0, 0.0, 0.0, 0.0],
+        };
         let face_or_oral = |source| face.contains(&source) || oral.contains(&source);
         let rigid = |source| {
             body.contains(&source)
@@ -239,7 +243,7 @@ mod tests {
                     Mat4::IDENTITY,
                     ExpressionPose::NEUTRAL,
                     1.0,
-                    (1.0, mouth.delta(source, 1.0)),
+                    (1.0, mouth.speech_delta(source, vowel_a)),
                 ),
                 position
             );

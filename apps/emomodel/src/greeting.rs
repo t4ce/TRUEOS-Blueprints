@@ -48,6 +48,7 @@ mod base_color;
 mod belly_detail;
 mod body_tint;
 mod butterfly;
+mod camera_projection;
 mod dance;
 mod dress;
 mod ear_detail;
@@ -140,14 +141,12 @@ const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
 // USB HID keyboard-page usages.
-const KEY_J: u16 = 0x0d;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const TOP_ROW_4: u16 = 0x21;
 const TOP_ROW_6: u16 = 0x23;
 const TOP_ROW_7: u16 = 0x24;
-const TOP_ROW_8: u16 = 0x25;
 const TAB: u16 = 0x2b;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
@@ -224,7 +223,7 @@ pub(super) async fn show(
             }
         }
     };
-    let levels = Levels::default();
+    let levels = Levels::emomodel_defaults(0);
     let (x, y, width, height) = window_placement()?;
     let hair_cutout = ShortHairCutout::load(glb)?;
     let mesh = mesh::prepare_materials(glb, width, height, &MATERIALS, true, &hair_cutout.omitted)?;
@@ -248,7 +247,7 @@ pub(super) async fn show(
             None
         };
         let (mut playback, framing) = if let Some(motion) = motion {
-            let preview = reel_preview::Preview::new(
+            let mut preview = reel_preview::Preview::new(
                 device,
                 &mesh,
                 motion,
@@ -258,6 +257,9 @@ pub(super) async fn show(
                 hair_cutout.geometry,
             )
             .await?;
+            preview
+                .set_lighting_experiments(LightingExperiments::default())
+                .await;
             let framing = preview.framing();
             (Playback::Reel(preview), framing)
         } else {
@@ -308,6 +310,7 @@ pub(super) async fn show(
             && let Some(terminal) = &mut controls
             && let Err(error) = terminal
                 .enable_dress()
+                .and_then(|()| terminal.enable_camera_lenses())
                 .and_then(|()| terminal.enable_lighting_experiments())
         {
             report(format_args!("avatar reel controls unavailable: {error}"));
@@ -1483,7 +1486,11 @@ async fn play(
     let mut previous_phase = None;
     let mut display_backdrop = None::<(DisplayBackdrop, [u8; 3])>;
     let mut saiyajin_blue_cue = None;
-    let mut levels = Levels::default();
+    let started = clock::monotonic_nanos();
+    let mut levels = controls.as_mut().map_or_else(
+        || Levels::emomodel_defaults(started),
+        |terminal| terminal.start_lighting(started),
+    );
     let mut lighting_experiments = LightingExperiments::default();
     let outline_available = matches!(playback, Playback::Reel(_));
     let mut outline_levels = OutlineLevels::default();
@@ -1519,7 +1526,6 @@ async fn play(
     let mut pointer_sample = None;
     let mut butterfly_requested = false;
     let mut saiyajin_requested = false;
-    let mut talking_requested = false;
     let mut locomotion_requested = false;
     let mut plask_requested = false;
     let mut light_sword_requested = false;
@@ -1558,6 +1564,10 @@ async fn play(
                 if let Some(selected) = terminal.poll()? {
                     levels = selected;
                 }
+                let lens_changed = observer.select_lens(terminal.camera_lens());
+                if lens_changed {
+                    report(format_args!("autobs lens={}", observer.lens().label()));
+                }
                 if let Some(selected) = terminal.take_outline_choice() {
                     outline_levels.select(outline_scene, selected);
                 }
@@ -1590,7 +1600,7 @@ async fn play(
                         ));
                     }
                 }
-                if hair_changed || lighting_changed || lighting_selected {
+                if hair_changed || lighting_changed || lighting_selected || lens_changed {
                     stats = Timing::default();
                     receipts.clear();
                     fps = PresentedFps::default();
@@ -1640,17 +1650,11 @@ async fn play(
                             && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0 =>
                     {
                         match event.key_code {
-                            KEY_J => {
-                                if let Playback::Reel(preview) = &mut *playback {
-                                    preview.toggle_mouth(clock::monotonic_nanos());
-                                }
-                            }
                             TOP_ROW_1 => butterfly_requested = true,
                             TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
-                            TOP_ROW_3 => talking_requested = !talking_requested,
-                            TOP_ROW_4 => locomotion_requested = !locomotion_requested,
+                            TOP_ROW_3 => locomotion_requested = !locomotion_requested,
+                            TOP_ROW_4 => light_sword_requested = !light_sword_requested,
                             TOP_ROW_6 => plask_requested = !plask_requested,
-                            TOP_ROW_8 => light_sword_requested = !light_sword_requested,
                             TOP_ROW_7 => {
                                 if let Playback::Reel(preview) = &mut *playback {
                                     let enabled = preview.toggle_hair_texture();
@@ -1755,25 +1759,16 @@ async fn play(
                 let other_gesture_requested = butterfly_requested || saiyajin_requested;
                 let other_mode_requested =
                     other_gesture_requested || plask_toggle || light_sword_toggle;
-                let talking_toggle = std::mem::take(&mut talking_requested);
                 let locomotion_toggle = std::mem::take(&mut locomotion_requested);
                 let locomotion_active = preview.locomotion_active();
-                if locomotion_active
-                    && (locomotion_toggle
-                        || talking_toggle
-                        || other_mode_requested
-                        || preview.locomotion_finished(elapsed))
-                {
+                if locomotion_active && (locomotion_toggle || other_mode_requested) {
                     preview.stop_locomotion(elapsed);
                     if let Some(preset) = camera_before_locomotion.take() {
                         observer.select_preset(preset, now);
                     }
                 }
-                if other_mode_requested {
-                    preview.stop_talking(elapsed);
-                } else if talking_toggle {
-                    preview.toggle_talking(elapsed);
-                } else if locomotion_toggle
+                if !other_mode_requested
+                    && locomotion_toggle
                     && !locomotion_active
                     && preview.start_locomotion(elapsed)
                 {
@@ -1993,13 +1988,15 @@ async fn play(
                 submit_started = clock::monotonic_nanos();
                 preview.submit(
                     surface,
+                    observer.lens(),
                     |head_from_bind, hair| {
                         observer.track_face(head_from_bind, admitted);
                         if let Some(hair) = hair {
                             let [top, bottom] = hair.span;
                             observer.track_hair(top, bottom, hair.rear, hair_pan, admitted);
                         }
-                        sample_camera(observer)
+                        let (pose, camera) = sample_camera(observer);
+                        (pose, camera, observer.focus_half_width(pose, extent))
                     },
                     hair_pan,
                     pose,

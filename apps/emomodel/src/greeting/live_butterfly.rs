@@ -2,6 +2,8 @@ use std::f32::consts::TAU;
 
 use glam::{Mat4, Vec2, Vec3};
 
+use super::camera_projection::{is_perspective, project as project_to_ndc, units_per_ndc_y};
+
 // Snapshot of bfly::geometry::LAYERED_VERTEX_BYTES, with each position
 // stored as little-endian [x, y, path_tag]. F5 uses the fill patches first.
 const CONTROL_BYTES: &[u8; 960] = include_bytes!("../../assets/bfly-layered-controls.bin");
@@ -98,6 +100,7 @@ pub(super) struct LiveButterfly {
     started_ns: u64,
     release_ns: u64,
     birth: Birth,
+    perspective_depths: Option<[(f32, f32); 2]>,
     takeoff_pixels_per_unit: Option<f32>,
     flight_focal_length: f32,
     lane: usize,
@@ -166,6 +169,7 @@ impl LiveButterfly {
             started_ns,
             release_ns,
             birth,
+            perspective_depths: None,
             takeoff_pixels_per_unit: None,
             flight_focal_length: FOCAL_LENGTH,
             lane,
@@ -206,17 +210,37 @@ impl LiveButterfly {
             return;
         }
         let half_width = 0.5 * extent.0 as f32;
-        // The length of the orthographic view-projection's first row gives
-        // the zoom independently of the observer's yaw.
-        let pixels_per_unit = view_projection.row(0).truncate().length() * half_width;
+        let anchor = self.birth.anchor;
+        let perspective = is_perspective(view_projection);
+        if !perspective && self.perspective_depths.is_some() {
+            self.birth.depth = project_to_ndc(view_projection, anchor.center).z;
+        }
+        self.perspective_depths =
+            perspective.then(|| perspective_flight_depths(view_projection, anchor.center));
+        let pixels_per_unit = if perspective {
+            0.5 * extent.1 as f32 / units_per_ndc_y(view_projection, anchor.center)
+        } else {
+            view_projection.row(0).truncate().length() * half_width
+        };
         if let Some(takeoff_scale) = self.takeoff_pixels_per_unit {
             // Keep the takeoff perspective and scale its projected wing offsets.
             self.flight_focal_length = FOCAL_LENGTH * (pixels_per_unit / takeoff_scale);
             return;
         }
-        let anchor = self.birth.anchor;
-        let center = view_projection.project_point3(anchor.center);
-        let width = view_projection.transform_vector3(anchor.width).x.abs();
+        let (center, width) = if perspective {
+            let half_span = anchor.width * 0.5;
+            let left = project_to_ndc(view_projection, anchor.center - half_span);
+            let right = project_to_ndc(view_projection, anchor.center + half_span);
+            (
+                project_to_ndc(view_projection, anchor.center),
+                (right.x - left.x).abs(),
+            )
+        } else {
+            (
+                view_projection.project_point3(anchor.center),
+                view_projection.transform_vector3(anchor.width).x.abs(),
+            )
+        };
         self.birth.draw_to_clip = view_projection * anchor.draw_to_world;
         self.birth.center = center.truncate() * 0.5 + Vec2::splat(0.5);
         self.birth.depth = center.z;
@@ -312,14 +336,16 @@ impl LiveButterfly {
             launch_flap + (closed - launch_flap) * orbit_weight
         });
         let approach = self.birth.depth * 0.78;
-        let clip_depths = [
-            (approach + BIRTH_DEPTH_BIAS, FILL_DEPTH),
-            (approach - BIRTH_DEPTH_BIAS, OUTLINE_DEPTH),
-        ]
-        .map(|(front, distant)| {
-            let front = front.clamp(0.0, 1.0);
-            front + (distant - front) * progress
-        });
+        let clip_depths = self
+            .perspective_depths
+            .unwrap_or([
+                (approach + BIRTH_DEPTH_BIAS, FILL_DEPTH),
+                (approach - BIRTH_DEPTH_BIAS, OUTLINE_DEPTH),
+            ])
+            .map(|(front, distant)| {
+                let front = front.clamp(0.0, 1.0);
+                front + (distant - front) * progress
+            });
         FlightSample {
             center,
             depth,
@@ -397,8 +423,11 @@ impl LiveButterfly {
             }
             emit(clip, outline);
         };
+        let draw_to_clip = self.birth.draw_to_clip;
+        let perspective = is_perspective(draw_to_clip);
         for (side, flap) in [1.0, -1.0].into_iter().zip(flaps) {
             let (sin, cos) = flap.sin_cos();
+            let draw_point = |point: Vec2| Vec3::new(side * point.x, point.y, 0.0);
             let project = |point: Vec2, outline: bool| {
                 let wing = Vec2::new(side * cos * point.x, point.y - midpoint);
                 let offset = bank.rotate(wing) * self.flight_focal_length / (depth - point.x * sin);
@@ -406,11 +435,7 @@ impl LiveButterfly {
                 if takeoff == 1.0 {
                     return (center + offset).extend(layer_depth);
                 }
-                let source = self.birth.draw_to_clip.transform_point3(Vec3::new(
-                    side * point.x,
-                    point.y,
-                    0.0,
-                ));
+                let source = project_to_ndc(draw_to_clip, draw_point(point));
                 let birth_offset = ((source.truncate() + 1.0) * 0.5 - self.birth.center) * size;
                 let bias = if outline {
                     -BIRTH_DEPTH_BIAS
@@ -450,8 +475,15 @@ impl LiveButterfly {
                             let delta = point - previous;
                             let direction = Vec2::new(side * delta.x, delta.y);
                             let normal = direction.normalize_or_zero().perp();
-                            let local = normal * (self.birth.stroke_width * 0.5);
-                            let clip = self.birth.draw_to_clip.transform_vector3(local.extend(0.0));
+                            let local = (normal * (self.birth.stroke_width * 0.5)).extend(0.0);
+                            let clip = if perspective {
+                                let middle = draw_point(previous.lerp(point, 0.5));
+                                (project_to_ndc(draw_to_clip, middle + local)
+                                    - project_to_ndc(draw_to_clip, middle - local))
+                                    * 0.5
+                            } else {
+                                draw_to_clip.transform_vector3(local)
+                            };
                             let mut drawn_offset =
                                 (clip.truncate() * 0.5 * size).extend(clip.z * (1.0 - clearance));
                             if drawn_offset.truncate().dot(live_offset.truncate()) < 0.0 {
@@ -474,6 +506,28 @@ impl LiveButterfly {
             }
         }
     }
+}
+
+fn perspective_flight_depths(matrix: Mat4, world: Vec3) -> [(f32, f32); 2] {
+    // Recover the camera depth mapping z/w = slope + intercept/w.
+    let clip = matrix * world.extend(1.0);
+    let forward = matrix.row(3).truncate();
+    let slope = matrix.row(2).truncate().dot(forward) / forward.length_squared();
+    let intercept = clip.z - slope * clip.w;
+    let near = -intercept / slope;
+    let far = -intercept / (slope - 1.0);
+    let range = far - near;
+    let to_ndc = |depth: f32| slope + intercept / depth;
+    // The flight's layers were authored in linear camera depth.
+    let approach = near + (clip.w - near) * 0.78;
+    let bias = BIRTH_DEPTH_BIAS * range;
+    [
+        (to_ndc(approach + bias), to_ndc(near + FILL_DEPTH * range)),
+        (
+            to_ndc((approach - bias).max(near)),
+            to_ndc(near + OUTLINE_DEPTH * range),
+        ),
+    ]
 }
 
 fn smoothstep(t: f32) -> f32 {
@@ -619,7 +673,7 @@ fn detail(span: f32) -> (usize, usize, f32) {
 
 #[cfg(test)]
 mod tests {
-    use glam::Vec4;
+    use glam::{Vec4, camera::rh::proj::directx::perspective};
 
     use super::*;
 
@@ -648,6 +702,57 @@ mod tests {
             2.0 * pixels_per_unit / height as f32,
             1.0,
         ))
+    }
+
+    #[test]
+    fn perspective_birth_follows_the_drawn_plane() {
+        let viewport = (1024, 720);
+        let view_projection = perspective(0.9, 1024.0 / 720.0, 0.05, 16.0)
+            * Mat4::from_translation(Vec3::NEG_Z * 3.0);
+        let anchor = TEST_BIRTH.anchor;
+        let mut butterfly = LiveButterfly::new(0, 0, TEST_BIRTH, 0);
+        butterfly.update_projection(view_projection, viewport, 0);
+
+        let center = view_projection.project_point3(anchor.center);
+        let [left, right] = [-0.5, 0.5]
+            .map(|side| view_projection.project_point3(anchor.center + anchor.width * side));
+        assert!(
+            butterfly
+                .birth
+                .center
+                .abs_diff_eq(center.truncate() * 0.5 + 0.5, 1.0e-6)
+        );
+        assert!((butterfly.birth.depth - center.z).abs() < 1.0e-6);
+        assert!((butterfly.birth.width_pixels - (right.x - left.x).abs() * 512.0).abs() < 1.0e-4);
+
+        let inverse = butterfly.birth.draw_to_clip.inverse();
+        let mut outline_triangles = 0;
+        butterfly.triangles(viewport, 0, |triangle, outline| {
+            if outline {
+                outline_triangles += 1;
+                for vertex in triangle {
+                    let local = inverse.project_point3(vertex + Vec3::Z * BIRTH_DEPTH_BIAS);
+                    assert!(local.z.abs() < 1.0e-3, "{local:?}");
+                }
+            }
+        });
+        assert!(outline_triangles > 0);
+
+        let size = Vec2::new(1024.0, 720.0);
+        let takeoff = butterfly.release_ns + TAKEOFF_NS;
+        let departure = butterfly.duration_ns;
+        butterfly.update_projection(view_projection, viewport, takeoff);
+        let approach = butterfly.flight(size, takeoff).clip_depths;
+        let distant = butterfly.flight(size, departure).clip_depths;
+        assert!(approach[1] < approach[0] && approach[0] < center.z);
+        assert!(center.z < distant[1] && distant[1] < distant[0] && distant[0] < 1.0);
+
+        butterfly.update_projection(Mat4::IDENTITY, viewport, takeoff + 1);
+        let approach = butterfly.flight(size, takeoff + 1).clip_depths;
+        let distant = butterfly.flight(size, departure).clip_depths;
+        assert!(approach[0] < anchor.center.z);
+        assert!((distant[0] - FILL_DEPTH).abs() < 1.0e-6);
+        assert!((distant[1] - OUTLINE_DEPTH).abs() < 1.0e-6);
     }
 
     #[test]
