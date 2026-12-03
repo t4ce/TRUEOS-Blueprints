@@ -16,6 +16,7 @@ from build_eye_blink import (
     float_vector,
     interpolate,
     lid_transfer,
+    stock_nose_positions,
 )
 from build_mouth_motion import (
     MOUTH_CORNER_ROWS,
@@ -115,7 +116,8 @@ def stock_presets(source):
 def face_expressions(source, target):
     prefix, moved, added = lid_transfer(target)
     skin, oral = face_regions(source, target, prefix)
-    positions = [moved.get(index, point) for index, point in enumerate(target.positions[:prefix])]
+    reference = moved | stock_nose_positions(target)
+    positions = [reference.get(index, point) for index, point in enumerate(target.positions[:prefix])]
     verify_face_bind(source, positions, skin)
     indices = sorted(skin | oral)
 

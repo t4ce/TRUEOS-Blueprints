@@ -9,27 +9,73 @@
   main { width: min(100% - 2rem, 52rem); }
   h1 { margin: .75rem 0; font-size: 1.2rem; font-weight: 600; }
   canvas { display: block; width: 100%; height: min(72dvh, 48rem); background: #21273b; border-radius: .6rem; }
+  .hips-inspection canvas {
+    height: min(68dvh, 39rem, calc((100vw - 2rem) * .85));
+    cursor: grab;
+    touch-action: pan-y;
+  }
+  .hips-inspection canvas:active { cursor: grabbing; }
   .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; margin: .75rem 0; }
   button, select { padding: .4rem .6rem; font: inherit; color: inherit; background: #252c40; border: 1px solid #424b66; border-radius: .3rem; }
+  button[aria-pressed="true"] { background: #423a66; border-color: #b9adeb; }
   input { flex: 1; min-width: 8rem; accent-color: #b9adeb; }
   output { display: block; min-height: 1.5em; color: #c5cbdd; font-variant-numeric: tabular-nums; }
+  #hip-corrections { min-inline-size: 0; margin: .75rem 0; padding: .5rem .75rem .75rem; border: 1px solid #424b66; border-radius: .3rem; }
+  #hip-corrections legend { padding: 0 .25rem; }
+  .correction-controls { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem 1.25rem; }
+  .correction-slider:not([hidden]) { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: .2rem .65rem; }
+  .correction-slider input { grid-column: 1 / -1; width: 100%; min-width: 0; margin: 0; }
+  .correction-value { color: #c5cbdd; font-variant-numeric: tabular-nums; }
 </style>
 <main>
   <h1>EmoModel animation preview</h1>
   <canvas aria-label="Shader-animated EmoModel"></canvas>
   <div class="controls">
-    <select aria-label="Animation" disabled></select>
-    <button disabled>Pause</button>
-    <input type="range" min="0" value="0" aria-label="Pose" disabled>
+    <select id="animation" aria-label="Animation" disabled></select>
+    <button id="play" type="button" disabled>Pause</button>
+    <button id="previous-frame" type="button" hidden>Previous frame</button>
+    <button id="next-frame" type="button" hidden>Next frame</button>
+    <button id="lowest" type="button" hidden>Lowest</button>
+    <button id="front-view" type="button" hidden>Front view</button>
+    <button id="full-body" type="button" aria-pressed="false" hidden>Full body</button>
+    <button id="mesh-edges" type="button" aria-pressed="false" hidden>Mesh edges</button>
+    <input id="pose" type="range" min="0" value="0" aria-label="Pose" disabled>
+    <datalist id="low-pose-marks"></datalist>
   </div>
   <output>Loading poses…</output>
+  <fieldset id="hip-corrections" hidden>
+    <legend>Hip corrections</legend>
+    <div class="correction-controls">
+      <label class="correction-slider">
+        <span>Hip fold</span>
+        <span id="hip-fold-value" class="correction-value" aria-hidden="true">0%</span>
+        <input id="hip-fold" type="range" min="0" max="100" value="0" aria-valuetext="0%" title="Hip fold correction strength">
+      </label>
+      <label class="correction-slider">
+        <span>Center length</span>
+        <span id="center-length-value" class="correction-value" aria-hidden="true">100%</span>
+        <input id="center-length" type="range" min="0" max="100" value="100" aria-valuetext="100%" title="Higher values compact the center more">
+      </label>
+      <button id="hip-reference" type="button"></button>
+      <label class="correction-slider" hidden>
+        <span>Rear spread</span>
+        <span id="rear-spread-value" class="correction-value" aria-hidden="true">35%</span>
+        <input id="rear-spread" type="range" min="0" max="100" value="35" aria-valuetext="35%" title="Widen from the center toward the sides. The selection is shown in blue while adjusting.">
+      </label>
+      <label class="correction-slider" hidden>
+        <span>Rear curve</span>
+        <span id="rear-curve-value" class="correction-value" aria-hidden="true">0%</span>
+        <input id="rear-curve" type="range" min="0" max="100" value="0" aria-valuetext="0%" title="Strength of the outward rear shaping">
+      </label>
+    </div>
+  </fieldset>
 </main>
 <script type="application/json" id="payload"><!-- EMOMODEL_PALETTE --></script>
 <script type="module">
   const canvas = document.querySelector("canvas");
-  const options = document.querySelector("select");
-  const button = document.querySelector("button");
-  const scrub = document.querySelector("input");
+  const options = document.querySelector("#animation");
+  const button = document.querySelector("#play");
+  const scrub = document.querySelector("#pose");
   const status = document.querySelector("output");
 
   async function decode(base64, Type) {
@@ -62,11 +108,13 @@
 
   const projection = `
     uniform vec3 uScale;
+    uniform vec3 uCenter;
     uniform float uYaw;
     vec4 project(vec3 p) {
+      p -= uCenter;
       float c = cos(uYaw);
       float s = sin(uYaw);
-      return vec4(vec3(c * p.x + s * p.z, p.y - 0.94, c * p.z - s * p.x) * uScale, 1.0);
+      return vec4(vec3(c * p.x + s * p.z, p.y, c * p.z - s * p.x) * uScale, 1.0);
     }`;
 
   const bodyVertex = `#version 300 es
@@ -76,14 +124,21 @@
     layout(location = 1) in vec3 aNormal;
     layout(location = 2) in uvec4 aJoints;
     layout(location = 3) in vec4 aWeights;
+    layout(location = 4) in uint aHipPoint;
     uniform highp sampler2D uPalette;
+    uniform highp sampler2D uHipCorrections;
     uniform int uJointWidth;
     uniform int uColumns;
     uniform ivec2 uFrames;
+    uniform int uHipFrames;
+    uniform int uRearProfiles;
+    uniform bool uShowRearSelection;
+    uniform vec4 uHipAmounts;
     uniform float uBlend;
     uniform float uLift;
     uniform ivec2 uHairRange;
     out vec3 vNormal;
+    out float vRearSelection;
     flat out int vHair;
     ${projection}
     vec4 rowOf(int frame, int row) {
@@ -109,6 +164,35 @@
         p += vec3(dot(x, bind), dot(y, bind), dot(z, bind)) * weight;
         n += vec3(dot(x.xyz, aNormal), dot(y.xyz, aNormal), dot(z.xyz, aNormal)) * weight;
       }
+      vRearSelection = 0.0;
+      if (uFrames.x < uHipFrames && aHipPoint != 65535u) {
+        int texelsPerFrame = 4 + 2 * uRearProfiles;
+        ivec2 delta = ivec2(uFrames.x * texelsPerFrame, int(aHipPoint));
+        if (uHipAmounts.x > 0.0) {
+          p += texelFetch(uHipCorrections, delta, 0).xyz * uHipAmounts.x;
+          n += texelFetch(uHipCorrections, delta + ivec2(1, 0), 0).xyz * uHipAmounts.x;
+        }
+        if (uHipAmounts.y > 0.0) {
+          p += texelFetch(uHipCorrections, delta + ivec2(2, 0), 0).xyz * uHipAmounts.y;
+          n += texelFetch(uHipCorrections, delta + ivec2(3, 0), 0).xyz * uHipAmounts.y;
+        }
+        if (uRearProfiles > 0 && (uHipAmounts.z > 0.0 || uShowRearSelection)) {
+          int low = int(uHipAmounts.w);
+          int high = min(low + 1, uRearProfiles - 1);
+          ivec2 first = delta + ivec2(4 + 2 * low, 0);
+          ivec2 second = delta + ivec2(4 + 2 * high, 0);
+          float blend = fract(uHipAmounts.w);
+          vec4 rear = mix(texelFetch(uHipCorrections, first, 0),
+                          texelFetch(uHipCorrections, second, 0), blend);
+          if (uHipAmounts.z > 0.0) {
+            ivec2 normal = ivec2(1, 0);
+            p += rear.xyz * uHipAmounts.z;
+            n += mix(texelFetch(uHipCorrections, first + normal, 0).xyz,
+                     texelFetch(uHipCorrections, second + normal, 0).xyz, blend) * uHipAmounts.z;
+          }
+          if (uShowRearSelection) vRearSelection = rear.w;
+        }
+      }
       float c = cos(uYaw);
       float s = sin(uYaw);
       vNormal = vec3(c * n.x + s * n.z, n.y, c * n.z - s * n.x);
@@ -119,13 +203,20 @@
     precision highp float;
     precision highp int;
     in vec3 vNormal;
+    in float vRearSelection;
     flat in int vHair;
     uniform vec3 uHair;
+    uniform bool uEdges;
     out vec4 color;
     void main() {
+      if (uEdges) {
+        color = vec4(0.10, 0.11, 0.19, 0.65);
+        return;
+      }
       vec3 tint = vHair == 1 ? uHair : vec3(0.74, 0.68, 0.86);
       float key = max(0.0, dot(normalize(vNormal), normalize(vec3(-0.35, 0.55, -0.9))));
-      color = vec4(tint * (0.56 + 0.44 * key), 1.0);
+      vec3 lit = tint * (0.56 + 0.44 * key);
+      color = vec4(mix(lit, vec3(0.33, 0.71, 0.97), 0.75 * vRearSelection), 1.0);
     }`;
   const strokeVertex = `#version 300 es
     layout(location = 0) in vec3 aPosition;
@@ -139,6 +230,10 @@
   async function start() {
     const { fps, joints, frames, materialEnds, clips, buffers } =
       JSON.parse(document.querySelector("#payload").textContent);
+    const hipsView = clips.length === 1 ? clips[0].hipsView : undefined;
+    const hipCorrections = hipsView && buffers.hipCorrections;
+    const rearProfiles = hipCorrections?.rear ?? 0;
+    const rearSlider = document.querySelector("#rear-spread");
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
     if (!gl) throw new Error("WebGL 2 is unavailable.");
     const limit = gl.getParameter(gl.MAX_TEXTURE_SIZE);
@@ -154,8 +249,11 @@
       decode(buffers.weights, Float32Array),
       decode(buffers.indices, Uint16Array),
       decode(buffers.palette, Float32Array),
+      hipsView && buffers.bodyEdges ? decode(buffers.bodyEdges, Uint16Array) : undefined,
+      hipCorrections ? decode(hipCorrections.lookup, Uint16Array) : undefined,
+      hipCorrections ? decode(hipCorrections.data, Float32Array) : undefined,
     ]);
-    const [positions, normals, jointIndices, weights, indices, packed] = values;
+    const [positions, normals, jointIndices, weights, indices, packed, edges, hipLookup, hipData] = values;
     if (packed.length !== frames * joints * 12) throw new Error("The joint palette has an invalid size.");
     const palette = gl.createTexture();
     gl.bindTexture(gl.TEXTURE_2D, palette);
@@ -164,6 +262,20 @@
     const padded = width * height * 4 === packed.length ? packed : new Float32Array(width * height * 4);
     if (padded !== packed) padded.set(packed);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, padded);
+    if (hipCorrections) {
+      const hipWidth = hipCorrections.frames * (4 + 2 * rearProfiles);
+      const hipHeight = hipCorrections.vertices;
+      if (hipWidth > limit || hipHeight > limit || hipData.length !== hipWidth * hipHeight * 4
+          || hipLookup.length * 3 !== positions.length) {
+        throw new Error("The hip correction data has an invalid size.");
+      }
+      gl.activeTexture(gl.TEXTURE1);
+      gl.bindTexture(gl.TEXTURE_2D, gl.createTexture());
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, hipWidth, hipHeight, 0, gl.RGBA, gl.FLOAT, hipData);
+      gl.activeTexture(gl.TEXTURE0);
+    }
 
     function vertexArray(attributes, elements) {
       const vao = gl.createVertexArray();
@@ -182,10 +294,20 @@
       return vao;
     }
 
-    const avatar = vertexArray([
+    const attributes = [
       [0, positions, 3, false], [1, normals, 3, false],
       [2, jointIndices, 4, true], [3, weights, 4, false],
-    ], indices);
+    ];
+    if (hipLookup) attributes.push([4, hipLookup, 1, true]);
+    else gl.vertexAttribI4ui(4, 65535, 0, 0, 1);
+    const avatar = vertexArray(attributes, indices);
+    const triangles = gl.getParameter(gl.ELEMENT_ARRAY_BUFFER_BINDING);
+    const bodyEdges = edges?.length ? gl.createBuffer() : null;
+    if (bodyEdges) {
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bodyEdges);
+      gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, edges, gl.STATIC_DRAW);
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triangles);
+    }
     for (const clip of clips) {
       clip.ribbons = (await Promise.all((clip.strokes ?? []).map(bytes => decode(bytes, Float32Array))))
         .map(points => vertexArray([[0, points, 3, false]]));
@@ -193,13 +315,18 @@
     const body = program(gl, bodyVertex, bodyFragment);
     body.use();
     gl.uniform1i(body.uniform("uPalette"), 0);
+    gl.uniform1i(body.uniform("uHipCorrections"), hipCorrections ? 1 : 0);
+    gl.uniform1i(body.uniform("uHipFrames"), hipCorrections?.frames ?? 0);
+    gl.uniform1i(body.uniform("uRearProfiles"), rearProfiles);
+    const uHipAmounts = body.uniform("uHipAmounts");
+    const uShowRearSelection = body.uniform("uShowRearSelection");
     gl.uniform1i(body.uniform("uJointWidth"), row);
     gl.uniform1i(body.uniform("uColumns"), columns);
     gl.uniform2i(body.uniform("uHairRange"), materialEnds[1], materialEnds[2]);
-    const bodyUniforms = ["uScale", "uYaw", "uFrames", "uBlend", "uLift", "uHair"]
+    const bodyUniforms = ["uScale", "uYaw", "uFrames", "uBlend", "uLift", "uHair", "uCenter", "uEdges"]
       .map(name => body.uniform(name));
     const stroke = program(gl, strokeVertex, strokeFragment);
-    const strokeUniforms = ["uScale", "uYaw"].map(name => stroke.uniform(name));
+    const strokeUniforms = ["uScale", "uYaw", "uCenter"].map(name => stroke.uniform(name));
     gl.enable(gl.DEPTH_TEST);
     if (gl.getError() !== gl.NO_ERROR) throw new Error("Unable to allocate the WebGL animation resources.");
 
@@ -211,6 +338,15 @@
     let reelTime = 0;
     let lastPose = 0;
     let lastDraw;
+    let inspectedFrame = hipsView?.lowest ?? 0;
+    let frameProgress = 0;
+    let fullBody = false;
+    let orbitYaw = 0;
+    let showEdges = false;
+    let hipFold = 0;
+    let centerLength = 0;
+    let rearSpread = 0.35;
+    let rearCurve = 0;
     for (const [index, clip] of clips.entries()) options.add(new Option(clip.title, index));
     for (const control of [options, button, scrub]) control.disabled = false;
 
@@ -230,18 +366,119 @@
       button.textContent = play ? "Pause" : "Play";
     }
 
+    function seekInspection(frame) {
+      const last = clips[0].frames - 1;
+      inspectedFrame = Math.min(last, Math.max(0, frame));
+      frameProgress = 0;
+      setPlaying(false);
+    }
+
     selectClip(0);
     options.onchange = () => selectClip(Number(options.value));
-    button.onclick = () => setPlaying(!play);
+    button.onclick = () => {
+      if (hipsView && !play && inspectedFrame === clips[0].frames - 1) seekInspection(0);
+      setPlaying(!play);
+    };
     scrub.oninput = () => {
+      if (hipsView) {
+        seekInspection(Number(scrub.value));
+        return;
+      }
       setPlaying(false);
       at = Number(scrub.value) / fps;
       trigger = undefined;
     };
+    const previousFrame = document.querySelector("#previous-frame");
+    const nextFrame = document.querySelector("#next-frame");
+    if (hipsView) {
+      document.title = "Opening hips · EmoModel";
+      document.querySelector("main").classList.add("hips-inspection");
+      document.querySelector("h1").textContent = "Opening hips";
+      canvas.setAttribute("aria-label", "Opening pose. Drag left or right to rotate the view.");
+      options.hidden = true;
+      scrub.setAttribute("aria-label", "Opening frame");
+      scrub.setAttribute("list", "low-pose-marks");
+      const marks = document.querySelector("#low-pose-marks");
+      const [start, end] = hipsView.window;
+      for (const frame of new Set([start, hipsView.lowest, end])) {
+        marks.append(new Option(frame === hipsView.lowest ? "Lowest" : "Near lowest", frame));
+      }
+      const lowest = document.querySelector("#lowest");
+      const front = document.querySelector("#front-view");
+      const full = document.querySelector("#full-body");
+      const wire = document.querySelector("#mesh-edges");
+      for (const control of [previousFrame, nextFrame, lowest, front, full]) control.hidden = false;
+      previousFrame.onclick = () => seekInspection(inspectedFrame - 1);
+      nextFrame.onclick = () => seekInspection(inspectedFrame + 1);
+      lowest.onclick = () => seekInspection(hipsView.lowest);
+      front.onclick = () => { orbitYaw = 0; };
+      let dragPointer = null;
+      let dragX;
+      canvas.onpointerdown = event => {
+        if (!event.isPrimary || event.button !== 0 || dragPointer !== null) return;
+        canvas.setPointerCapture(event.pointerId);
+        dragPointer = event.pointerId;
+        dragX = event.clientX;
+        setPlaying(false);
+      };
+      canvas.onpointermove = event => {
+        if (event.pointerId !== dragPointer) return;
+        const turn = 2 * Math.PI;
+        const delta = turn * (event.clientX - dragX) / Math.max(1, canvas.clientWidth);
+        orbitYaw = (orbitYaw + delta) % turn;
+        dragX = event.clientX;
+      };
+      canvas.onlostpointercapture = event => {
+        if (event.pointerId === dragPointer) dragPointer = null;
+      };
+      full.onclick = () => {
+        fullBody = !fullBody;
+        full.setAttribute("aria-pressed", fullBody);
+      };
+      if (bodyEdges) {
+        wire.hidden = false;
+        wire.onclick = () => {
+          showEdges = !showEdges;
+          wire.setAttribute("aria-pressed", showEdges);
+        };
+      }
+      if (hipCorrections) {
+        const sliders = [
+          ["hip-fold", strength => { hipFold = strength; }],
+          ["center-length", strength => { centerLength = strength; }],
+        ];
+        if (hipCorrections.rear) {
+          sliders.push(
+            ["rear-spread", strength => { rearSpread = strength; }],
+            ["rear-curve", strength => { rearCurve = strength; }],
+          );
+        }
+        for (const [id, setStrength] of sliders) {
+          const slider = document.getElementById(id);
+          const readout = document.getElementById(`${id}-value`);
+          slider.value = slider.defaultValue;
+          slider.closest(".correction-slider").hidden = false;
+          const update = () => {
+            const percent = `${slider.value}%`;
+            readout.textContent = percent;
+            slider.setAttribute("aria-valuetext", percent);
+            setStrength(slider.valueAsNumber / 100);
+          };
+          slider.oninput = update;
+          update();
+        }
+        const reference = document.querySelector("#hip-reference");
+        reference.textContent = `Frame ${hipCorrections.frames}`;
+        reference.title = "Jump to the reference frame";
+        reference.onclick = () => seekInspection(hipCorrections.frames);
+        document.querySelector("#hip-corrections").hidden = false;
+      }
+      setPlaying(false);
+    }
     document.addEventListener("keydown", event => {
       if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
-      if (event.code === "Digit3") selectClip(1 + Math.floor(Math.random() * 2), true);
-      else if (event.code === "Digit5") selectClip(current === 3 ? 0 : 3, true);
+      if (event.code === "Digit3" && clips.length >= 3) selectClip(1 + Math.floor(Math.random() * 2), true);
+      else if (event.code === "Digit5" && clips.length >= 4) selectClip(current === 3 ? 0 : 3, true);
       else return;
       setPlaying(true);
     });
@@ -251,19 +488,34 @@
       return t * t * (3 - 2 * t);
     };
     function draw(now) {
-      if (previous !== undefined && play) at += (now - previous) / 1000;
+      if (previous !== undefined && play) {
+        const elapsed = (now - previous) / 1000;
+        if (hipsView) {
+          frameProgress += elapsed * fps;
+          const wholeFrames = Math.floor(frameProgress);
+          frameProgress -= wholeFrames;
+          const last = clips[0].frames - 1;
+          inspectedFrame = Math.min(last, inspectedFrame + wholeFrames);
+          if (inspectedFrame === last) setPlaying(false);
+        } else {
+          at += elapsed;
+        }
+      }
       previous = now;
       if (trigger !== undefined && clips[current].ribbons.length && at >= clips[current].frames / fps + 0.8) {
         selectClip(0, true);
       }
       const clip = clips[current];
+      if (hipsView) at = inspectedFrame / fps;
       const orbit = clip.orbitSeconds ?? 0;
       const seconds = at - orbit;
       const segment = Math.max(0, Math.floor(seconds * fps));
-      const frame = clip.loop ? segment % clip.frames : Math.min(segment, clip.frames - 1);
+      const frame = hipsView ? inspectedFrame : clip.loop ? segment % clip.frames : Math.min(segment, clip.frames - 1);
       const end = (clip.frames - 1) / fps;
       let phase = clip.phases.findLast(([start]) => start <= frame)[1];
-      let yaw = clip.ribbons.length ? 0 : -0.36;
+      const hips = hipsView?.poses[frame];
+      const crop = hips && !fullBody;
+      let yaw = hips ? hips[3] + orbitYaw : clip.ribbons.length ? 0 : -0.36;
       let lift = 0;
       if (orbit) {
         yaw = -0.36 + 2 * Math.PI * ease(at / orbit) + 0.36 * ease((at - orbit) / 1.8);
@@ -278,41 +530,81 @@
       const duration = orbit ? 1.8 : 0.30;
       const blend = trigger === undefined ? 1 : ease(at / duration);
       lastPose = clip.start + frame;
-      const currentFrame = Math.min(Math.floor(at * fps), Number(scrub.max));
-      if (Number(scrub.value) !== currentFrame || clip.loop) scrub.value = clip.loop ? frame : currentFrame;
-      status.textContent = `${phase} · ${at.toFixed(2)} s`;
+      if (hips) {
+        if (status.dataset.pose !== String(frame)) {
+          const time = at.toFixed(3);
+          const lowest = frame === hipsView.lowest ? " · Lowest" : "";
+          scrub.value = frame;
+          scrub.setAttribute("aria-valuetext", `Frame ${frame}, ${time} seconds`);
+          previousFrame.disabled = frame === 0;
+          nextFrame.disabled = frame === clip.frames - 1;
+          status.textContent = `${phase} · Frame ${frame} · ${time} s · Pelvis ${(hips[1] * 100).toFixed(2)} cm${lowest}`;
+        }
+        status.dataset.view = crop ? "hips" : "full";
+        status.dataset.edges = showEdges;
+      } else {
+        const currentFrame = Math.min(Math.floor(at * fps), Number(scrub.max));
+        if (Number(scrub.value) !== currentFrame || clip.loop) scrub.value = clip.loop ? frame : currentFrame;
+        status.textContent = `${phase} · ${at.toFixed(2)} s`;
+      }
       status.dataset.phase = phase;
       status.dataset.pose = frame;
 
       const w = Math.max(1, Math.round(canvas.clientWidth * devicePixelRatio));
       const h = Math.max(1, Math.round(canvas.clientHeight * devicePixelRatio));
-      const state = [current, frame, w, h, blend, yaw, lift].join(",");
+      const showRearSelection = rearProfiles > 0 && rearSlider.matches(":active, :focus-visible");
+      const state = [
+        current, frame, w, h, blend, yaw, lift, fullBody, showEdges, hipFold, centerLength,
+        rearSpread, rearCurve, showRearSelection,
+      ].join(",");
       if (lastDraw !== state) {
         lastDraw = state;
         if (canvas.width !== w || canvas.height !== h) {
           canvas.width = w;
           canvas.height = h;
         }
-        const fit = Math.min(w, h);
-        const scale = [-0.90 * fit / w, 0.90 * fit / h, 0.25];
+        const fit = crop ? 2 * Math.min(w, h) / 0.72 : 0.90 * Math.min(w, h);
+        const scale = [-fit / w, fit / h, 0.25];
+        const center = hips ? [hips[0], crop ? hips[1] + 0.09 : 0.94, hips[2]] : [0, 0.94, 0];
         const sky = orbit ? ease((at - 4.5) / 2.5) : 0;
         gl.viewport(0, 0, w, h);
         gl.clearColor(0.129 + 0.078 * sky, 0.153 + 0.396 * sky, 0.231 + 0.592 * sky, 1);
         gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
-        const [uScale, uYaw, uFrames, uBlend, uLift, uHair] = bodyUniforms;
+        const [uScale, uYaw, uFrames, uBlend, uLift, uHair, uCenter, uEdges] = bodyUniforms;
         body.use();
         gl.uniform3fv(uScale, scale);
+        gl.uniform3fv(uCenter, center);
         gl.uniform1f(uYaw, yaw);
         gl.uniform2i(uFrames, blend === 1 ? lastPose : trigger, lastPose);
         gl.uniform1f(uBlend, blend === 1 ? 0 : blend);
         gl.uniform1f(uLift, lift);
+        gl.uniform4f(uHipAmounts, hipFold, centerLength, rearCurve, rearSpread * Math.max(0, rearProfiles - 1));
+        gl.uniform1i(uShowRearSelection, showRearSelection ? 1 : 0);
         gl.uniform3fv(uHair, seconds > 0 && orbit ? [0.91, 0.74, 0.25] : [0.31, 0.22, 0.43]);
+        gl.uniform1i(uEdges, 0);
         gl.bindVertexArray(avatar);
+        if (showEdges) {
+          gl.enable(gl.POLYGON_OFFSET_FILL);
+          gl.polygonOffset(1, 1);
+        }
         gl.drawElements(gl.TRIANGLES, indices.length, gl.UNSIGNED_SHORT, 0);
+        if (showEdges) {
+          gl.disable(gl.POLYGON_OFFSET_FILL);
+          gl.enable(gl.BLEND);
+          gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+          gl.depthMask(false);
+          gl.uniform1i(uEdges, 1);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, bodyEdges);
+          gl.drawElements(gl.LINES, edges.length, gl.UNSIGNED_SHORT, 0);
+          gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, triangles);
+          gl.depthMask(true);
+          gl.disable(gl.BLEND);
+        }
         if (clip.ribbons.length) {
           stroke.use();
           gl.uniform3fv(strokeUniforms[0], scale);
           gl.uniform1f(strokeUniforms[1], yaw);
+          gl.uniform3fv(strokeUniforms[2], center);
           for (const [index, count] of clip.overlays[frame].entries()) {
             if (!count) continue;
             gl.bindVertexArray(clip.ribbons[index]);

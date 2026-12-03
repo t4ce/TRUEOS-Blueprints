@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from build_eye_blink import ASSETS, BLINK_VERTEX, Face, lid_transfer
+from build_eye_blink import ASSETS, BLINK_VERTEX, Face, lid_transfer, stock_nose_positions
 
 
 ORAL_TRIANGLES = 1_696
@@ -67,6 +67,7 @@ def stock_deltas(source):
 
 def mouth_motion(source, target, blink_indices):
     prefix, _, _ = lid_transfer(target)
+    reference = stock_nose_positions(target)
     if len(source.positions) != prefix:
         raise ValueError("stock and native face vertex layout sizes differ")
     source.indices("FaceMouth")  # Check the face and oral primitives share attributes.
@@ -103,9 +104,9 @@ def mouth_motion(source, target, blink_indices):
         raise ValueError("mouth motion would affect eye geometry or blink offsets")
     for index, delta in records.items():
         # Keep the native bind position and use the relative stock motion.
-        # The two sculpted mouth corners are the only allowed bind edits.
+        bind = reference.get(index, target.positions[index])
         tolerance = MOUTH_CORNER_TOLERANCE if index in MOUTH_CORNER_ROWS else 0.0
-        if not math.dist(source.positions[index], target.positions[index]) <= tolerance:
+        if not math.dist(source.positions[index], bind) <= tolerance:
             raise ValueError(f"incompatible mouth bind position at vertex {index}")
         if not (math.hypot(*delta[:3]) < 0.02 and math.hypot(*delta[3:]) < 0.02):
             raise ValueError(f"invalid mouth delta at vertex {index}")

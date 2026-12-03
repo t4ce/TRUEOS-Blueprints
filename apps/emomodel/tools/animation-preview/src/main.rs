@@ -1,6 +1,6 @@
 #![allow(dead_code)]
 
-use std::{fs, io::Write, path::PathBuf};
+use std::{collections::BTreeSet, fs, io::Write, path::PathBuf};
 
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
@@ -92,6 +92,23 @@ impl IndexedMesh {
         }
         Ok(mesh)
     }
+
+    fn body_edges(&self) -> impl Iterator<Item = u16> {
+        let body = self.ends[0]..self.ends[1];
+        let edges: BTreeSet<_> = self
+            .indices
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|triangle| body.contains(&usize::from(triangle[0])))
+            .flat_map(|&[a, b, c]| [[a, b], [b, c], [c, a]])
+            .map(|mut edge| {
+                edge.sort_unstable();
+                edge
+            })
+            .collect();
+        edges.into_iter().flatten()
+    }
 }
 
 struct Bake<'a> {
@@ -175,12 +192,17 @@ fn pack_u16(values: impl IntoIterator<Item = u16>) -> Result<String> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let missing =
-        "usage: emomodel-animation-preview <motion-directory | --hammer-curl> <output.html>";
-    let root = PathBuf::from(args.next().context(missing)?);
+    let missing = "usage: emomodel-animation-preview [--opening-hips] <motion-directory> <output.html>\n       emomodel-animation-preview --hammer-curl <output.html>";
+    let first = args.next().context(missing)?;
+    let opening_hips = first == "--opening-hips";
+    let root = PathBuf::from(if opening_hips {
+        args.next().context(missing)?
+    } else {
+        first
+    });
     let output = PathBuf::from(args.next().context(missing)?);
     ensure!(args.next().is_none(), "{missing}");
-    if root.as_os_str() == "--hammer-curl" {
+    if !opening_hips && root.as_os_str() == "--hammer-curl" {
         return hammer_curl::write(&output);
     }
     let mesh = IndexedMesh::load()?;
@@ -194,9 +216,14 @@ fn main() -> Result<()> {
         max_position_error: 0.0,
         max_normal_error: 0.0,
     };
-    let clips = greeting::bake_clips(&root, &mut bake)?;
+    let (clips, hip_corrections) = if opening_hips {
+        let (clip, corrections) = greeting::bake_opening(&root, &mut bake)?;
+        (json!([clip]), corrections)
+    } else {
+        (json!(greeting::bake_clips(&root, &mut bake)?), None)
+    };
     let skin = &bake.skin;
-    let buffers = json!({
+    let mut buffers = json!({
         "positions": pack_f32(mesh.originals.iter().flat_map(|&i| skin.positions[i]))?,
         "normals": pack_f32(mesh.originals.iter().flat_map(|&i| skin.normals[i]))?,
         "joints": pack_u16(mesh.originals.iter().flat_map(|&i| skin.joints[i]))?,
@@ -204,6 +231,12 @@ fn main() -> Result<()> {
         "indices": pack_u16(mesh.indices.iter().copied())?,
         "palette": pack_f32(bake.rows.iter().copied())?,
     });
+    if opening_hips {
+        buffers["bodyEdges"] = json!(pack_u16(mesh.body_edges())?);
+    }
+    if let Some(corrections) = hip_corrections {
+        buffers["hipCorrections"] = corrections;
+    }
     let payload = json!({
         "fps": SAMPLE_HZ, "joints": skin.joint_count(), "frames": bake.frames(),
         "materialEnds": mesh.ends, "clips": clips, "buffers": buffers,

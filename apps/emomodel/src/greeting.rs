@@ -21,8 +21,8 @@ use crate::{
     EyeStyle,
     animation::{ARM_RECOVERY_SECONDS, Animation, SAMPLE_HZ as HZ},
     autobs::{
-        Autobs, BASE_YAW, Bounds, CameraPreset, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS,
-        SAIYAJIN_ORBIT_NS,
+        Autobs, BASE_YAW, Bounds, CameraLens, CameraPreset, Framing, ObserverPose,
+        SAIYAJIN_BACKDROP_CUE_NS, SAIYAJIN_ORBIT_NS,
     },
     cutout::Cutout,
     greeting_motion::{MotionPhase, MotionSample, Timeline},
@@ -306,22 +306,25 @@ pub(super) async fn show(
             let framing = renderer.framing;
             (Playback::Retained(renderer, skin), framing)
         };
-        if matches!(playback, Playback::Reel(_))
-            && let Some(terminal) = &mut controls
-            && let Err(error) = terminal
-                .enable_dress()
-                .and_then(|()| terminal.enable_camera_lenses())
-                .and_then(|()| terminal.enable_lighting_experiments())
-        {
-            report(format_args!("avatar reel controls unavailable: {error}"));
-            controls = None;
-        }
-        let preset = if matches!(playback, Playback::Reel(_)) && !drawing_butterfly {
+        let live_reel = matches!(playback, Playback::Reel(_));
+        let preset = if live_reel && !drawing_butterfly {
             CameraPreset::Face
         } else {
             CameraPreset::FullPose
         };
         let mut observer = Autobs::new((width, height), framing, mesh.pixels_per_unit, preset);
+        if live_reel {
+            observer.select_lens(CameraLens::VRoid);
+            if let Some(terminal) = &mut controls
+                && let Err(error) = terminal
+                    .enable_dress()
+                    .and_then(|()| terminal.enable_camera_lenses(observer.lens()))
+                    .and_then(|()| terminal.enable_lighting_experiments())
+            {
+                report(format_args!("avatar reel controls unavailable: {error}"));
+                controls = None;
+            }
+        }
         let mut frame = Frame::open_streaming(x, y, width, height).map_err(ui_error)?;
         if let Playback::Reel(preview) = &mut playback {
             frame.set_primary_activation(true).map_err(ui_error)?;

@@ -8,7 +8,7 @@ from pathlib import Path
 
 sys.dont_write_bytecode = True
 
-from build_eye_blink import native_axes
+from build_eye_blink import native_axes, stock_nose_positions
 from build_mouth_motion import (
     ASSETS,
     MOUTH_CORNER_ROWS,
@@ -52,6 +52,7 @@ def stock_shapes(source):
 
 def transfer_vowels(source, target, closed_a):
     closed, opened, *vowels = stock_shapes(source)
+    reference = stock_nose_positions(target)
     positions = [native_axes(point) for point in source.positions]
     mouth_indices = target.read(target.primitives["FaceMouth"]["indices"])
     oral_end = ORAL_TRIANGLES * 3
@@ -67,7 +68,7 @@ def transfer_vowels(source, target, closed_a):
     for region, indices in (("Face", skin), ("FaceMouth", oral)):
         source_indices = source.indices(region)
         for index in indices:
-            point = target.positions[index]
+            point = reference.get(index, target.positions[index])
             tolerance = (MOUTH_CORNER_TOLERANCE if index in MOUTH_CORNER_ROWS
                          else POSITION_TOLERANCE)
             old_closed, old_a = closed_a.get(index, (ZERO, ZERO))

@@ -123,6 +123,23 @@ def lid_transfer(target):
     return LEGACY_FACE_VERTICES, moved, added
 
 
+def stock_nose_positions(target):
+    """Recover stock correspondence for the sculpted nose and philtrum."""
+    if len(target.positions) != AUTHORED_FACE_VERTICES:
+        return {}
+    metadata = json.loads(Path(__file__).with_name("face_nose_transfer.json").read_text())
+    previous = {int(row): tuple(stock) for row, (stock, _) in metadata.items()}
+    if all(target.positions[index] == point for index, point in previous.items()):
+        return {}
+
+    skin = set(target.indices("Face"))
+    for row, (_, current) in metadata.items():
+        index = int(row)
+        if index not in skin or target.positions[index] != tuple(current):
+            raise ValueError(f"unexpected authored nose bind position at vertex {index}")
+    return previous
+
+
 def float_vector(point):
     return FLOAT_VECTOR.unpack(FLOAT_VECTOR.pack(*point))
 
@@ -218,7 +235,7 @@ def main():
     target = Face(args.avatar)
     prefix, moved, added = lid_transfer(target)
     points = {index: point for index, point in target.positions_for("Face").items() if index < prefix}
-    skin = transfer_lids(source, points | moved)
+    skin = transfer_lids(source, points | moved | stock_nose_positions(target))
     whites = transfer_skin(source, target.positions_for("FaceMouth"), "EyeWhite")
     records = skin | whites
     if len(records) != len(skin) + len(whites) or records.keys() & set(target.indices("EyeIris")):

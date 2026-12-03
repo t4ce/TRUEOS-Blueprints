@@ -264,8 +264,8 @@ impl SkyControls {
         self.camera_lens.unwrap_or_default()
     }
 
-    pub(super) fn enable_camera_lenses(&mut self) -> io::Result<()> {
-        self.camera_lens = Some(CameraLens::Default);
+    pub(super) fn enable_camera_lenses(&mut self, lens: CameraLens) -> io::Result<()> {
+        self.camera_lens = Some(lens);
         self.draw(false)
     }
 

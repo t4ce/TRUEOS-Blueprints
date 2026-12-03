@@ -86,12 +86,12 @@ The eight side curls, four hairband ribbons, and front locks `shc1–shc7` and
 `hc1–hc8` flex with that airflow and lag slightly behind the animated head.
 The front locks bend independently, with 33% more left–right flex and pinned
 joins to static hair. The dangling star moves with its ribbon.
-Short hair, including the cap, curls, and front locks, starts with the purple
-hair-root color under the scene lights. The hairband starts with its dark
-fabric color under those same lights. Press top-row `7` in the avatar window
-to switch both to their authored textures and back. The textured hairband
-shows its painted pattern and clasp. The hair texture includes the projected
-crown and the original source texels for the curls and front locks.
+In palette mode, the cap, front locks, and even-numbered curls use the purple
+hair-root color. Curl1, Curl3, Curl5, and Curl7 use the lighter procedural-hair
+shade. The hairband starts with its dark fabric color. Press top-row `7` in the
+avatar window to switch both to their authored textures and back. The textured
+hairband shows its painted pattern and clasp. The hair texture includes the
+projected crown and the original source texels for the curls and front locks.
 The top-right FPS readout counts frames presented by UI4 over roughly one
 second and starts a fresh sample when Hair, the hair texture, or active MSAA
 changes.
@@ -185,10 +185,10 @@ normals under a fixed light and a moved light in the rest pose.
 python3 apps/emomodel/tools/lighting-opencl/preview.py /tmp/emomodel-face-light.png
 ```
 
-The animated avatar uses the Combined selective contour at level 2 by
-default. In Shell3's **Outline** row, choose **Off** to hide the contour across
-scenes, or choose a level from 2 through 5 to re-enable it. Firefly lighting
-defaults to level 4 and Saiyajin defaults to level 5.
+The Combined selective contour defaults to level 4 for the normal scene and
+firefly lighting, and level 5 for Saiyajin. In Shell3's **Outline** row, choose
+**Off** to hide the contour across scenes, or choose a level from 2 through 5
+to re-enable it.
 
 The native motion reel starts with single-sample rendering.
 In the Shell3 TUI, click **Off** or **4x**, or press `m` to switch between them.
@@ -433,11 +433,12 @@ continues.
 - Rear hair close-up follows the back hair at the same scale as the face close-up.
   Move the pointer up or down within the avatar window to inspect from roots to tips.
 
-Use **Camera [c]** in the Shell3 terminal to compare lenses while keeping the
-current view and focus target. Press `c` to cycle, or click a preset name on a
-wide terminal. On a narrow terminal, click the active preset to cycle. The
-perspective presets adjust camera distance to keep the focus plane similarly
-framed, within the close-up and far-distance limits.
+The live avatar starts with the **VRoid** lens. Use **Camera [c]** in the Shell3
+terminal to compare lenses while keeping the current view and focus target.
+Press `c` to cycle, or click a preset name on a wide terminal. On a narrow
+terminal, click the active preset to cycle. The perspective presets adjust
+camera distance to keep the focus plane similarly framed, within the close-up
+and far-distance limits.
 
 | Preset | Projection |
 | --- | --- |
@@ -578,6 +579,26 @@ The preview loops the reel, shows both drawing variants, and plays Saiyajin's
 orbit, power-up, and hover. The bake compares every pose with the app's CPU
 skinning. The generated HTML contains the motion data and stays local.
 TRUEOS uses the existing native playback renderer for these modes.
+
+For the seated jump at the start of Greeting, generate the hip inspection
+preview from the same motion directory. It only needs `02.glb`.
+
+```sh
+cargo run --release --manifest-path apps/emomodel/tools/animation-preview/Cargo.toml -- --opening-hips /path/to/motions /tmp/emomodel-opening-hips.html
+```
+
+The preview opens paused at the lowest pelvis position. Drag the preview left
+or right to circle the hips, and choose **Front view** to reset the angle.
+Scrub or step through the 45 Hz samples and turn on **Mesh edges** to inspect
+the waist, hip crease, and upper legs. The marked low frames are the
+contiguous samples within 1 mm of the lowest pelvis height.
+
+In the bundled Greeting, **Hip fold** rounds the hip-to-thigh transition based
+on each leg's bend. **Center length** shortens the central projection as the
+pelvis lowers. **Rear curve** rounds out the underside of the rear pelvis and
+upper thighs. **Rear spread** widens this area from the center seam and
+highlights it in blue while adjusting. **Frame 86** jumps to the reference pose,
+where all correction strengths have zero effect.
 
 ## Host verification
 

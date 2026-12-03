@@ -1,11 +1,15 @@
 #[path = "../../../src/greeting/butterfly.rs"]
 pub(super) mod butterfly;
+#[path = "../../../src/greeting/camera_projection.rs"]
+mod camera_projection;
 #[path = "../../../src/greeting/foot_contact.rs"]
 mod foot_contact;
 #[path = "../../../src/greeting/hand_contact.rs"]
 mod hand_contact;
 #[path = "../../../src/greeting/heart_arm.rs"]
 mod heart_arm;
+#[path = "hip_corrections.rs"]
+mod hip_corrections;
 #[path = "../../../src/greeting/live_butterfly.rs"]
 mod live_butterfly;
 #[path = "../../../src/greeting/reel.rs"]
@@ -21,6 +25,7 @@ use serde_json::{Value, json};
 
 use self::{
     butterfly::Butterfly,
+    hip_corrections::HipCorrections,
     reel::Reel,
     saiyajin_pose::{
         HOVER_BOB_AMPLITUDE, HOVER_BOB_RATE, HOVER_BOB_START, POWER_UP_SECONDS, SaiyajinPose,
@@ -36,16 +41,29 @@ pub(super) fn bake_clips(root: &Path, bake: &mut Bake<'_>) -> Result<[Value; 4]>
     let mut reel = Reel::load(root, HUMANOID_GLB, &MATERIALS, bake.mesh.body_start)?
         .context("motion directory is missing")?;
     Ok([
-        bake_reel(bake, &mut reel)?,
+        bake_reel(bake, &mut reel, None)?,
         bake_drawing(bake, 0)?,
         bake_drawing(bake, 1)?,
         bake_saiyajin(bake)?,
     ])
 }
 
-fn bake_reel(bake: &mut Bake<'_>, reel: &mut Reel) -> Result<Value> {
+pub(super) fn bake_opening(root: &Path, bake: &mut Bake<'_>) -> Result<(Value, Option<Value>)> {
+    let mut reel = Reel::load_opening(root, HUMANOID_GLB, &MATERIALS, bake.mesh.body_start)?;
+    let mut corrections = HipCorrections::new(HUMANOID_GLB, bake.mesh, &bake.skin)?;
+    let clip = bake_reel(bake, &mut reel, Some(&mut corrections))?;
+    Ok((clip, corrections.pack()?))
+}
+
+fn bake_reel(
+    bake: &mut Bake<'_>,
+    reel: &mut Reel,
+    mut inspection: Option<&mut HipCorrections>,
+) -> Result<Value> {
     let start = bake.frames();
     let frames = reel.frame_count();
+    let opening = reel.is_opening();
+    let mut hips_poses = Vec::new();
     let mut phases = Vec::new();
     let mut previous = None;
     for frame in 0..frames {
@@ -56,6 +74,9 @@ fn bake_reel(bake: &mut Bake<'_>, reel: &mut Reel) -> Result<Value> {
         }
         let corrected = reel.corrects_knees(frame);
         let pose = reel.sample(frame)?;
+        if let Some(corrections) = &mut inspection {
+            hips_poses.push(corrections.sample(frame, &pose));
+        }
         bake.push(
             pose.joint_world,
             pose.world_offset,
@@ -65,9 +86,32 @@ fn bake_reel(bake: &mut Bake<'_>, reel: &mut Reel) -> Result<Value> {
             Vec3::ZERO,
         )?;
     }
-    Ok(
-        json!({"title": "Motion reel", "start": start, "frames": frames, "loop": true, "phases": phases}),
-    )
+    let mut clip = json!({
+        "title": if opening { "Opening Greeting" } else { "Motion reel" },
+        "start": start, "frames": frames, "loop": !opening, "phases": phases,
+    });
+    if opening {
+        let (lowest, bottom) = hips_poses
+            .iter()
+            .enumerate()
+            .min_by(|(_, a), (_, b)| a[1].total_cmp(&b[1]))
+            .context("opening has no poses to inspect")?;
+        // Keep the contiguous poses within 1 mm of the lowest pelvis.
+        let near_bottom = |pose: &&[f32; 4]| pose[1] <= bottom[1] + 0.001;
+        let before = hips_poses[..lowest]
+            .iter()
+            .rev()
+            .take_while(near_bottom)
+            .count();
+        let after = hips_poses[lowest + 1..]
+            .iter()
+            .take_while(near_bottom)
+            .count();
+        clip["hipsView"] = json!({
+            "poses": hips_poses, "lowest": lowest, "window": [lowest - before, lowest + after],
+        });
+    }
+    Ok(clip)
 }
 
 fn bake_drawing(bake: &mut Bake<'_>, artwork: usize) -> Result<Value> {

@@ -27,6 +27,7 @@ pub(super) struct ShortHair {
     motion: ShortHairFlex,
     vertices: Vec<FlexVertex>,
     texture_texels: Vec<Option<[f32; 2]>>,
+    accent_curls: Vec<bool>,
     positions: Vec<[f32; 3]>,
     normals: Vec<[f32; 3]>,
     last_frame_ns: Option<u64>,
@@ -134,6 +135,11 @@ impl ShortHair {
                 .all(|index| texture_texels[index].is_some()),
             "csurface texture coordinates do not cover the shell"
         );
+        // The first eight authored group labels are numbered Curl1 through Curl8.
+        let accent_curls = group_at
+            .iter()
+            .map(|&group| group.is_some_and(|group| group <= CURL_COUNT && group % 2 == 1))
+            .collect();
         let vertices = group_at
             .into_iter()
             .enumerate()
@@ -153,6 +159,7 @@ impl ShortHair {
             motion,
             vertices,
             texture_texels,
+            accent_curls,
             positions: vec![[0.0; 3]; count],
             normals: vec![[0.0; 3]; count],
             last_frame_ns: None,
@@ -228,6 +235,12 @@ impl ShortHair {
     pub(super) fn texture_texel_at(&self, index: usize) -> Option<[f32; 2]> {
         self.texture_texels[index - self.range.start]
     }
+
+    pub(super) fn is_accent_curl(&self, index: usize) -> bool {
+        self.accent_curls
+            .get(index.wrapping_sub(self.range.start))
+            .is_some_and(|&accent| accent)
+    }
 }
 
 fn position_key(position: Vec3) -> [i32; 3] {
@@ -247,14 +260,20 @@ mod tests {
         let start = rig.bind_positions(0).len() + rig.bind_positions(1).len();
         let range = start..start + rig.bind_positions(2).len();
         let mut hair = ShortHair::new(HUMANOID_GLB, range.clone()).unwrap();
-        let mut shell_texels = hair.texture_texels[SHELL_BIND_VERTICES]
-            .iter()
-            .copied()
-            .flatten();
+        let mut shell = SHELL_BIND_VERTICES;
+        let mut shell_texels = hair.texture_texels[shell.clone()].iter().copied().flatten();
         assert_eq!(shell_texels.clone().count(), 139);
         assert!(shell_texels.all(short_hair_texture::csurface_contains_texel));
+        assert!(shell.all(|index| !hair.is_accent_curl(start + index)));
+        assert!(!hair.is_accent_curl(start - 1));
+        assert!(!hair.is_accent_curl(range.end));
         for vertex in &hair.vertices {
             let group = vertex.group + 1;
+            assert_eq!(
+                hair.is_accent_curl(start + vertex.index),
+                matches!(group, 1 | 3 | 5 | 7),
+                "flex group {group}"
+            );
             let uses_texture = group <= usize::from(CURL_COUNT) || group > usize::from(RIBBON_END);
             let texel = hair.texture_texel_at(start + vertex.index);
             assert_eq!(texel.is_some(), uses_texture, "flex group {group}");

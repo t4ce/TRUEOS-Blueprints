@@ -27,7 +27,7 @@ pub(super) struct OutlineLevels {
 impl Default for OutlineLevels {
     fn default() -> Self {
         Self {
-            levels: [MIN_LEVEL, MAX_LEVEL, 4],
+            levels: [4, MAX_LEVEL, 4],
             enabled: true,
         }
     }
@@ -61,7 +61,7 @@ mod tests {
         let butterfly = Scene::active(false, true);
         let saiyajin = Scene::active(true, true);
 
-        assert_eq!(levels.level(normal), 2);
+        assert_eq!(levels.level(normal), 4);
         assert_eq!(levels.level(butterfly), 4);
         assert_eq!(levels.level(saiyajin), 5);
 
