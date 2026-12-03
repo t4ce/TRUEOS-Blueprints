@@ -255,7 +255,17 @@ impl SkyLight {
         }
     }
 
-    pub(super) fn environment(&self, normal: Vec3, base_linear: Vec3, mut color: Vec3) -> Vec3 {
+    pub(super) fn environment(&self, normal: Vec3, base_linear: Vec3, color: Vec3) -> Vec3 {
+        self.material_environment(normal, base_linear, color, 1.0)
+    }
+
+    pub(super) fn material_environment(
+        &self,
+        normal: Vec3,
+        base_linear: Vec3,
+        mut color: Vec3,
+        sky_sheen: f32,
+    ) -> Vec3 {
         if self.sky_strength == 0.0 {
             return color;
         }
@@ -265,14 +275,15 @@ impl SkyLight {
         let diffuse = (2.2 * sky_diffuse - Vec3::splat(0.12)) * self.sky_strength;
         color += base_linear * diffuse;
 
-        if self.reflection_strength > 0.0 {
+        let reflection_strength = self.reflection_strength * sky_sheen;
+        if reflection_strength > 0.0 {
             let facing = normal.dot(self.view_back);
             let grazing = 1.0 - facing.clamp(0.0, 1.0);
             let grazing_squared = grazing * grazing;
             let fresnel = 0.035 + 0.62 * grazing_squared * grazing_squared;
             let reflected = (2.0 * facing) * normal - self.view_back;
             let sky_reflection = reflection(self.sky_space(reflected));
-            color += sky_reflection * (self.reflection_strength * fresnel);
+            color += sky_reflection * (reflection_strength * fresnel);
         }
         color
     }

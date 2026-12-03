@@ -97,6 +97,7 @@ mod saiyajin_pose;
 mod saiyajin_ride;
 mod saiyajin_wind;
 mod short_hair_cutout;
+mod singularity;
 mod skin_contour;
 mod skin_study;
 mod skirt_heart;
@@ -145,6 +146,7 @@ const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
 const TOP_ROW_3: u16 = 0x20;
 const TOP_ROW_4: u16 = 0x21;
+const TOP_ROW_5: u16 = 0x22;
 const TOP_ROW_6: u16 = 0x23;
 const TOP_ROW_7: u16 = 0x24;
 const TAB: u16 = 0x2b;
@@ -1532,9 +1534,11 @@ async fn play(
     let mut locomotion_requested = false;
     let mut plask_requested = false;
     let mut light_sword_requested = false;
+    let mut singularity_requested = false;
     let mut camera_before_locomotion = None;
     let mut camera_before_plask = None;
     let mut camera_before_light_sword = None;
+    let mut camera_before_singularity = None;
     if msaa2_available {
         report(format_args!("avatar 2x MSAA available, press M to toggle"));
     } else if msaa4_available {
@@ -1657,6 +1661,7 @@ async fn play(
                             TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
                             TOP_ROW_3 => locomotion_requested = !locomotion_requested,
                             TOP_ROW_4 => light_sword_requested = !light_sword_requested,
+                            TOP_ROW_5 => singularity_requested = !singularity_requested,
                             TOP_ROW_6 => plask_requested = !plask_requested,
                             TOP_ROW_7 => {
                                 if let Playback::Reel(preview) = &mut *playback {
@@ -1763,6 +1768,19 @@ async fn play(
                 let other_mode_requested =
                     other_gesture_requested || plask_toggle || light_sword_toggle;
                 let locomotion_toggle = std::mem::take(&mut locomotion_requested);
+                let singularity_toggle = std::mem::take(&mut singularity_requested);
+                let other_scene_requested = other_mode_requested || locomotion_toggle;
+                if singularity_toggle || other_scene_requested {
+                    if let Some(preset) = camera_before_singularity.take() {
+                        preview.set_singularity(None);
+                        observer.select_preset(preset, now);
+                    } else if singularity_toggle && !other_scene_requested {
+                        camera_before_singularity = Some(observer.selected_preset());
+                        preview.set_singularity(Some(now));
+                        camera_requested = None;
+                        observer.select_preset(CameraPreset::FullPose, now);
+                    }
+                }
                 let locomotion_active = preview.locomotion_active();
                 if locomotion_active && (locomotion_toggle || other_mode_requested) {
                     preview.stop_locomotion(elapsed);
@@ -1918,8 +1936,11 @@ async fn play(
                 (pose, phase, false)
             }
             Playback::Reel(preview) => {
-                let framing =
+                let mut framing =
                     preview.sync_motion(elapsed, std::mem::take(&mut butterfly_requested));
+                if camera_before_singularity.is_some() {
+                    framing.half_span[0] = framing.half_span[0].max(singularity::FRAME_HALF_WIDTH);
+                }
                 let framing_changed = observer.set_framing(framing, admitted);
                 observer.track_portrait(preview.portrait_target(), admitted);
                 if let Some(preset) = camera_requested.take()

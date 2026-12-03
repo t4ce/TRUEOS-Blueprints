@@ -1,6 +1,6 @@
 use std::{collections::HashMap, ops::Range};
 
-use glam::Vec3;
+use glam::{Vec2, Vec3};
 
 use crate::mesh::Mesh;
 
@@ -16,7 +16,7 @@ pub(super) struct Socks {
     heights: Vec<f32>,
     candidates: Vec<Triangle>,
     patched: Vec<usize>,
-    covered_vertices: Vec<u32>,
+    covered_vertices: Vec<(u32, u32)>,
     cuts: Vec<Cut>,
     extra_indices: Vec<u8>,
     vertex_capacity: usize,
@@ -27,11 +27,13 @@ pub(super) struct Socks {
 struct Triangle {
     index: usize,
     rendered: [u32; 3],
+    sources: [u32; 3],
     heights: [f32; 3],
 }
 
 struct Cut {
     endpoints: [u32; 2],
+    sources: [u32; 2],
     t: f32,
 }
 
@@ -68,13 +70,15 @@ impl Socks {
         let candidates: Vec<_> = body_triangles
             .filter(|&index| !nails.contains(&index) && !mesh.is_back_hair_skin_triangle(index))
             .filter_map(|index| {
-                let heights = source[index].map(|vertex| heights[vertex as usize - body_start]);
+                let sources = source[index];
+                let heights = sources.map(|vertex| heights[vertex as usize - body_start]);
                 heights
                     .iter()
                     .any(|&height| height <= LONGEST_CUFF)
                     .then(|| Triangle {
                         index,
                         rendered: rendered[index],
+                        sources,
                         heights,
                     })
             })
@@ -140,9 +144,14 @@ impl Socks {
             if white == [false; 3] {
                 continue;
             }
-            for (index, covered) in triangle.rendered.into_iter().zip(white) {
+            for ((index, source), covered) in triangle
+                .rendered
+                .into_iter()
+                .zip(triangle.sources)
+                .zip(white)
+            {
                 if covered && !std::mem::replace(&mut marked[index as usize], true) {
-                    self.covered_vertices.push(index);
+                    self.covered_vertices.push((index, source));
                 }
             }
             if white == [true; 3] {
@@ -193,26 +202,38 @@ impl Socks {
         debug_assert!(self.extra_indices.len() <= self.index_capacity * size_of::<u32>());
     }
 
-    pub(super) fn append(&self, white_uv: [f32; 2], vertices: &mut Vec<u8>, indices: &mut Vec<u8>) {
+    pub(super) fn append(
+        &self,
+        mut shade: impl FnMut(usize) -> [f32; 2],
+        vertices: &mut Vec<u8>,
+        indices: &mut Vec<u8>,
+    ) {
         if !self.active() {
             return;
         }
         debug_assert_eq!(vertices.len(), self.vertex_base as usize * VERTEX_BYTES);
-        let white = white_uv.map(f32::to_le_bytes);
         // Generate the cuff before replacing UVs. Skin-side cuts still need
         // both original endpoints' UVs, including those covered by the sock.
-        for &Cut { endpoints, t } in &self.cuts {
+        for &Cut {
+            endpoints,
+            sources,
+            t,
+        } in &self.cuts
+        {
             let [a, b] = endpoints.map(|source| read_vertex(vertices, source));
             let skin = std::array::from_fn::<_, 5, _>(|i| (a[i] + (b[i] - a[i]) * t).to_le_bytes());
+            let [from, to] = sources.map(|source| Vec2::from_array(shade(source as usize)));
+            let cloth = (from + (to - from) * t).to_array().map(f32::to_le_bytes);
             vertices.extend_from_slice(skin.as_flattened());
             vertices.extend_from_slice(skin[..3].as_flattened());
-            vertices.extend_from_slice(white.as_flattened());
+            vertices.extend_from_slice(cloth.as_flattened());
         }
         // The packed Body Skin vertices are shared only with triangles on
-        // their side of the cuff after clipping. Satin and nails have separate IDs.
-        for &index in &self.covered_vertices {
+        // their side of the cuff after clipping.
+        for &(index, source) in &self.covered_vertices {
             let start = index as usize * VERTEX_BYTES + POSITION_BYTES;
-            vertices[start..][..2 * size_of::<f32>()].copy_from_slice(white.as_flattened());
+            let cloth = shade(source as usize).map(f32::to_le_bytes);
+            vertices[start..][..2 * size_of::<f32>()].copy_from_slice(cloth.as_flattened());
         }
         indices.extend_from_slice(&self.extra_indices);
     }
@@ -226,7 +247,12 @@ fn cut_edge(triangle: Triangle, mut a: usize, mut b: usize, cuff: f32) -> Cut {
     let endpoints = [a, b].map(|i| triangle.rendered[i]);
     let [from, to] = [a, b].map(|i| triangle.heights[i]);
     let t = (cuff - from) / (to - from);
-    Cut { endpoints, t }
+    let sources = [a, b].map(|i| triangle.sources[i]);
+    Cut {
+        endpoints,
+        sources,
+        t,
+    }
 }
 
 fn capacities(triangles: &[Triangle]) -> (usize, usize) {
@@ -309,7 +335,7 @@ mod tests {
         indices.extend(compact.iter().flat_map(|index| index.to_le_bytes()));
         let pristine_indices = indices.clone();
         let skin = [0.70, 0.80];
-        let white = [0.20, 0.30];
+        let cloth = |source: usize| [0.20 + (source % 17) as f32 * 0.01, 0.30];
         let toes = mesh.white_nail_outlines()?[mesh::FINGERNAIL_COUNT][0];
         for source in &sources {
             let position = source
@@ -331,7 +357,7 @@ mod tests {
         for candidate in &socks.candidates {
             candidate_rows[candidate.index] = true;
         }
-        socks.append(white, &mut vertices, &mut indices);
+        socks.append(cloth, &mut vertices, &mut indices);
         assert_eq!(vertices.len(), sources.len() * VERTEX_BYTES);
         assert_eq!(indices.len(), compact.len() * 4);
         assert!(!socks.active());
@@ -342,7 +368,7 @@ mod tests {
             socks.set_length(step as f32 * 0.1, &mut indices);
             assert!(socks.active());
             assert!(socks.covers(toes));
-            socks.append(white, &mut vertices, &mut indices);
+            socks.append(cloth, &mut vertices, &mut indices);
             assert_eq!(buffers, (vertices.as_ptr(), indices.as_ptr()));
             let position = |index| Vec3::from_slice(&read_vertex(&vertices, index));
             let normal = |triangle: [u32; 3]| {
@@ -358,9 +384,13 @@ mod tests {
                 })
                 .collect();
             let original = compact.as_chunks::<3>().0;
-            let matches_uv = |triangle: [u32; 3]| {
-                triangle.map(|index| read_vertex(&vertices, index)[3] == white[0])
-            };
+            let matches_uv =
+                |triangle: [u32; 3]| triangle.map(|index| read_vertex(&vertices, index)[4] == 0.30);
+            for (cut, edge) in socks.cuts.iter().enumerate() {
+                let [a, b] = edge.sources.map(|source| cloth(source as usize)[0]);
+                let vertex = read_vertex(&vertices, socks.vertex_base + 2 * cut as u32 + 1);
+                assert!((vertex[3] - (a + (b - a) * edge.t)).abs() < 1e-6);
+            }
             for (&triangle, &candidate) in original.iter().zip(&candidate_rows) {
                 if !candidate {
                     assert_eq!(matches_uv(triangle), [false; 3]);
@@ -398,7 +428,7 @@ mod tests {
         socks.clear(&mut indices);
         assert!(!socks.active());
         assert!(!socks.covers(toes));
-        socks.append(white, &mut vertices, &mut indices);
+        socks.append(cloth, &mut vertices, &mut indices);
         assert_eq!(vertices, pristine);
         assert_eq!(indices, pristine_indices);
         socks.set_length(0.0, &mut indices);

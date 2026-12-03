@@ -22,7 +22,7 @@ const MOUNTS: [([usize; 3], Vec3); CROSS_COUNT] = [
 ];
 const MOUNT_VERTEX_COUNT: usize = 1986;
 const WIDTHS: [f32; CROSS_COUNT] = [0.0032, 0.0025, 0.0024];
-const COLORS: [[u8; 3]; STRIPS] = [GOLD, SILVER];
+pub(super) const COLORS: [[u8; 3]; STRIPS] = [GOLD, SILVER];
 const PROFILE: [f32; 16] = [
     0.58, 0.88, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.06, 1.18, 1.14, 0.58,
 ];
@@ -159,6 +159,34 @@ impl HairCrosses {
         &self.palette
     }
 
+    fn posed_stations(
+        &self,
+        position_at: impl Fn(usize) -> Vec3,
+    ) -> Result<impl Iterator<Item = Station> + '_> {
+        let [first, second, third] = &self.crosses;
+        Ok(first
+            .stations(&position_at)?
+            .chain(second.stations(&position_at)?)
+            .chain(third.stations(&position_at)?))
+    }
+
+    pub(super) fn lit_vertices(
+        &self,
+        position_at: impl Fn(usize) -> Vec3,
+    ) -> Result<impl Iterator<Item = (Vec3, Vec3, usize)> + '_> {
+        Ok(self.posed_stations(position_at)?.flat_map(|station| {
+            let across = (station.edges[1] - station.edges[0]).normalize_or_zero();
+            station
+                .edges
+                .into_iter()
+                .zip([-0.15, 0.15])
+                .map(move |(position, bevel)| {
+                    let normal = (station.normal + across * bevel).normalize_or_zero();
+                    (position, normal, station.strip)
+                })
+        }))
+    }
+
     pub(super) fn vertices(
         &self,
         position_at: impl Fn(usize) -> Vec3,
@@ -166,12 +194,7 @@ impl HairCrosses {
         half: Vec3,
         view: Vec3,
     ) -> Result<impl Iterator<Item = (Vec3, Vec3, [f32; 2])> + '_> {
-        let [first, second, third] = &self.crosses;
-        let stations = first
-            .stations(&position_at)?
-            .chain(second.stations(&position_at)?)
-            .chain(third.stations(&position_at)?);
-        Ok(stations.flat_map(move |station| {
+        Ok(self.posed_stations(position_at)?.flat_map(move |station| {
             let column = metal_wire::column(station.normal, key, half, view);
             let column = 0.5 + (column - 0.5) * station.end_gain;
             let row = (station.strip * PROFILE.len()) as f32 + 0.5;
@@ -213,18 +236,14 @@ mod tests {
         let head = avatar.head_from_bind().unwrap();
         let pose = avatar.skin();
         let positions = |hair: &ShortHair| {
-            pins.vertices(
-                |index| Vec3::from_array(hair.position_at(index, pose.positions)),
-                Vec3::NEG_Z,
-                Vec3::NEG_Z,
-                Vec3::NEG_Z,
-            )
-            .unwrap()
-            .map(|(position, normal, _)| {
-                assert!(normal.is_normalized());
-                position
-            })
-            .collect::<Vec<_>>()
+            pins.lit_vertices(|index| Vec3::from_array(hair.position_at(index, pose.positions)))
+                .unwrap()
+                .map(|(position, normal, strip)| {
+                    assert!(normal.is_normalized());
+                    assert!(strip < COLORS.len());
+                    position
+                })
+                .collect::<Vec<_>>()
         };
         hair.update(pose.positions, pose.normals, head, 0, Vec3::ZERO);
         let calm = positions(&hair);

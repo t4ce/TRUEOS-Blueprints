@@ -50,7 +50,9 @@ pub(super) fn bake_clips(root: &Path, bake: &mut Bake<'_>) -> Result<[Value; 4]>
 
 pub(super) fn bake_opening(root: &Path, bake: &mut Bake<'_>) -> Result<(Value, Option<Value>)> {
     let mut reel = Reel::load_opening(root, HUMANOID_GLB, &MATERIALS, bake.mesh.body_start)?;
-    let mut corrections = HipCorrections::new(HUMANOID_GLB, bake.mesh, &bake.skin)?;
+    let authored =
+        reel.frame_count() == 328 && (reel.bind_animation().duration() - 7.266_812).abs() < 0.000_1;
+    let mut corrections = HipCorrections::new(HUMANOID_GLB, bake.mesh, &bake.skin, authored)?;
     let clip = bake_reel(bake, &mut reel, Some(&mut corrections))?;
     Ok((clip, corrections.pack()?))
 }
@@ -74,9 +76,6 @@ fn bake_reel(
         }
         let corrected = reel.corrects_knees(frame);
         let pose = reel.sample(frame)?;
-        if let Some(corrections) = &mut inspection {
-            hips_poses.push(corrections.sample(frame, &pose));
-        }
         bake.push(
             pose.joint_world,
             pose.world_offset,
@@ -85,6 +84,9 @@ fn bake_reel(
             pose.normals,
             Vec3::ZERO,
         )?;
+        if let Some(corrections) = &mut inspection {
+            hips_poses.push(corrections.sample(frame, &pose, &bake.skin, &bake.matrices));
+        }
     }
     let mut clip = json!({
         "title": if opening { "Opening Greeting" } else { "Motion reel" },

@@ -39,6 +39,7 @@
     <button id="front-view" type="button" hidden>Front view</button>
     <button id="full-body" type="button" aria-pressed="false" hidden>Full body</button>
     <button id="mesh-edges" type="button" aria-pressed="false" hidden>Mesh edges</button>
+    <button id="authored-hips" type="button" aria-pressed="false" hidden>Authored shape</button>
     <input id="pose" type="range" min="0" value="0" aria-label="Pose" disabled>
     <datalist id="low-pose-marks"></datalist>
   </div>
@@ -132,6 +133,8 @@
     uniform ivec2 uFrames;
     uniform int uHipFrames;
     uniform int uRearProfiles;
+    uniform bool uHasAuthoredHips;
+    uniform bool uAuthoredHips;
     uniform bool uShowRearSelection;
     uniform vec4 uHipAmounts;
     uniform float uBlend;
@@ -166,7 +169,7 @@
       }
       vRearSelection = 0.0;
       if (uFrames.x < uHipFrames && aHipPoint != 65535u) {
-        int texelsPerFrame = 4 + 2 * uRearProfiles;
+        int texelsPerFrame = 4 + 2 * uRearProfiles + (uHasAuthoredHips ? 2 : 0);
         ivec2 delta = ivec2(uFrames.x * texelsPerFrame, int(aHipPoint));
         if (uHipAmounts.x > 0.0) {
           p += texelFetch(uHipCorrections, delta, 0).xyz * uHipAmounts.x;
@@ -191,6 +194,11 @@
                      texelFetch(uHipCorrections, second + normal, 0).xyz, blend) * uHipAmounts.z;
           }
           if (uShowRearSelection) vRearSelection = rear.w;
+        }
+        if (uAuthoredHips) {
+          ivec2 sculpt = delta + ivec2(4 + 2 * uRearProfiles, 0);
+          p += texelFetch(uHipCorrections, sculpt, 0).xyz;
+          n += texelFetch(uHipCorrections, sculpt + ivec2(1, 0), 0).xyz;
         }
       }
       float c = cos(uYaw);
@@ -233,6 +241,7 @@
     const hipsView = clips.length === 1 ? clips[0].hipsView : undefined;
     const hipCorrections = hipsView && buffers.hipCorrections;
     const rearProfiles = hipCorrections?.rear ?? 0;
+    const hasAuthoredHips = Boolean(hipCorrections?.authored);
     const rearSlider = document.querySelector("#rear-spread");
     const gl = canvas.getContext("webgl2", { alpha: false, antialias: true });
     if (!gl) throw new Error("WebGL 2 is unavailable.");
@@ -263,7 +272,7 @@
     if (padded !== packed) padded.set(packed);
     gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA32F, width, height, 0, gl.RGBA, gl.FLOAT, padded);
     if (hipCorrections) {
-      const hipWidth = hipCorrections.frames * (4 + 2 * rearProfiles);
+      const hipWidth = hipCorrections.frames * (4 + 2 * rearProfiles + (hasAuthoredHips ? 2 : 0));
       const hipHeight = hipCorrections.vertices;
       if (hipWidth > limit || hipHeight > limit || hipData.length !== hipWidth * hipHeight * 4
           || hipLookup.length * 3 !== positions.length) {
@@ -318,6 +327,8 @@
     gl.uniform1i(body.uniform("uHipCorrections"), hipCorrections ? 1 : 0);
     gl.uniform1i(body.uniform("uHipFrames"), hipCorrections?.frames ?? 0);
     gl.uniform1i(body.uniform("uRearProfiles"), rearProfiles);
+    gl.uniform1i(body.uniform("uHasAuthoredHips"), Number(hasAuthoredHips));
+    const uAuthoredHips = body.uniform("uAuthoredHips");
     const uHipAmounts = body.uniform("uHipAmounts");
     const uShowRearSelection = body.uniform("uShowRearSelection");
     gl.uniform1i(body.uniform("uJointWidth"), row);
@@ -347,6 +358,7 @@
     let centerLength = 0;
     let rearSpread = 0.35;
     let rearCurve = 0;
+    let authoredHips = hasAuthoredHips;
     for (const [index, clip] of clips.entries()) options.add(new Option(clip.title, index));
     for (const control of [options, button, scrub]) control.disabled = false;
 
@@ -443,6 +455,18 @@
         };
       }
       if (hipCorrections) {
+        if (hasAuthoredHips) {
+          const authored = document.querySelector("#authored-hips");
+          authored.hidden = false;
+          authored.setAttribute("aria-pressed", "true");
+          authored.title = "Compare the Blender sculpt with the same Center length";
+          authored.onclick = () => {
+            authoredHips = !authoredHips;
+            authored.setAttribute("aria-pressed", authoredHips);
+          };
+          // The Blender Basis includes full Center length.
+          document.querySelector("#center-length").defaultValue = "100";
+        }
         const sliders = [
           ["hip-fold", strength => { hipFold = strength; }],
           ["center-length", strength => { centerLength = strength; }],
@@ -555,7 +579,7 @@
       const showRearSelection = rearProfiles > 0 && rearSlider.matches(":active, :focus-visible");
       const state = [
         current, frame, w, h, blend, yaw, lift, fullBody, showEdges, hipFold, centerLength,
-        rearSpread, rearCurve, showRearSelection,
+        rearSpread, rearCurve, showRearSelection, authoredHips,
       ].join(",");
       if (lastDraw !== state) {
         lastDraw = state;
@@ -580,6 +604,7 @@
         gl.uniform1f(uLift, lift);
         gl.uniform4f(uHipAmounts, hipFold, centerLength, rearCurve, rearSpread * Math.max(0, rearProfiles - 1));
         gl.uniform1i(uShowRearSelection, showRearSelection ? 1 : 0);
+        gl.uniform1i(uAuthoredHips, Number(authoredHips));
         gl.uniform3fv(uHair, seconds > 0 && orbit ? [0.91, 0.74, 0.25] : [0.31, 0.22, 0.43]);
         gl.uniform1i(uEdges, 0);
         gl.bindVertexArray(avatar);

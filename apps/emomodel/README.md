@@ -113,9 +113,17 @@ on the floor, and it arcs into her hand. After she closes her grip, a yellow bla
 extends from one end. Press `4` again to resume playback and restore the previous
 camera view. The prop adds up to 26 triangles to the existing avatar draw.
 
+Press number-row `5` in the avatar window to toggle the experimental Singularity
+scene. From regular playback the camera glides to Full Pose. A 32 px violet point
+circles the avatar at about arm’s length every 4.5 seconds, rising and falling
+from near her feet to her head. Nearby geometry bends toward the point while the
+animation plays at its usual speed. Press `5` again to restore the previous view,
+or press another scene key to exit the experiment.
+
 Press `Space` in the avatar window to roll a new length for the plain white
 socks. Each press applies one of eleven cuff heights immediately, spanning
-11.5 to 78 cm above the bind-pose floor.
+11.5 to 78 cm above the bind-pose floor. The socks use the posed leg's normals
+with a matte cloth finish, including across the cuff.
 
 When **Saiyajin** mode is enabled, number-row `2` starts it in the avatar
 window. The observer sweeps around the avatar for seven seconds, rising behind
@@ -274,8 +282,9 @@ from its UVs in the original face atlas. The native draw skips the 224
 triangles marked `eventual remove`.
 The headband and clasp sample the packed accessory atlas. The three crossed
 pins follow the authored [Bézier paths](assets/hair-cross-curves.bin) in gold
-and silver, with a dark edge and a narrow highlight. In the live preview, the
-large pin follows curl `hc4` and the two small pins follow `shc5`.
+and silver. In the live scene they share the nails' glossy plastic response
+to the scene lights. The large pin follows curl `hc4` and the two small pins
+follow `shc5`.
 The three star clips use the authored [wire curves](assets/hair-star-curves.bin)
 with the same metal shading as the skirt heart and a silver base color.
 The two front clips follow the short lock beneath them. Star3 follows the
@@ -502,9 +511,10 @@ runtime. The authoring `.blend` contains the modeling meshes and curves. The
 GLB uses plain materials and carries no textures, morph targets, or animation
 clips. Blink and mouth morphs ship as separate vertex-offset assets. The body
 and face sections total 13,740 triangles and can be selected
-for a body-only preview. The twenty authored `SurfCircle` outlines fill in
-opaque white. The fingernails follow their fingertip joints, and the toenails
-follow their foot's ToeBase joint. The toe outlines are `F1/12` through
+for a body-only preview. The twenty authored `SurfCircle` outlines have a white
+base color and receive the live scene lights. The fingernails follow their
+fingertip joints, and the toenails follow their foot's ToeBase joint.
+The toe outlines are `F1/12` through
 `F5/12` with `.001` for the right foot and `.002` for the left.
 The Blender script `tools/build_toe_nails.py` exports these outlines into the
 embedded GLB.
@@ -599,6 +609,12 @@ pelvis lowers. **Rear curve** rounds out the underside of the rear pelvis and
 upper thighs. **Rear spread** widens this area from the center seam and
 highlights it in blue while adjusting. **Frame 86** jumps to the reference pose,
 where all correction strengths have zero effect.
+
+The opening hip preview starts with the authored frame-63 Blender sculpt and
+**Center length** at 100%, matching the sculpt's Basis. Toggle **Authored
+shape** to compare at the same frame and slider settings. Its shape key ramps
+in from frame 33 to 54, holds through 65, and releases at frame 86. The mapped
+Body Skin offsets are stored in `assets/AvatarSample_B-opening-hips.bin`.
 
 ## Host verification
 

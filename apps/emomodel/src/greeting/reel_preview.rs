@@ -49,6 +49,7 @@ use super::{
     saiyajin_cloud,
     saiyajin_pose::SaiyajinPose,
     saiyajin_ride,
+    singularity::{self, MARKER_EDGES, Singularity},
     skin_contour::SkinContour,
     skin_study::{self, Lighting, Material},
     skirt_heart,
@@ -61,7 +62,9 @@ use super::{
 use crate::{
     EyeStyle,
     animation::{Animation, RigPose},
-    autobs::{Bounds, CameraLens, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS, SAIYAJIN_ORBIT_NS},
+    autobs::{
+        Bounds, CameraLens, Framing, ObserverPose, SAIYAJIN_BACKDROP_CUE_NS, SAIYAJIN_ORBIT_NS,
+    },
     cutout::Cutout,
     hair_body::{BodyBack, upper_body_pose},
     light,
@@ -104,7 +107,11 @@ const HAIRBAND_ROW: usize = EYE_ROW + sky_palette::HEIGHT + 1;
 const SKIN_CONTOUR_COLUMN: usize = ATLAS_WIDTHS[0] - 1;
 const CROSS_COLUMN: usize = hairband::WIDTH + 1;
 const BODY_MARKS_COLUMN: usize = CROSS_COLUMN + metal_wire::RAMP_WIDTH + 1;
-const CONTACT_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
+const ACCESSORY_COLOR_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
+const CROSS_COLOR_COLUMNS: [usize; 2] = [0, sky_palette::WIDTH];
+const WHITE_COLOR_COLUMN: usize = 2 * sky_palette::WIDTH;
+const NAVY_COLOR_COLUMN: usize = WHITE_COLOR_COLUMN + sky_palette::WIDTH;
+const CONTACT_ROW: usize = ACCESSORY_COLOR_ROW + sky_palette::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
 const SHORT_HAIR_COLOR_COLUMN: usize = HAIR_PALETTE_COLUMN + back_hair::LIVE_PALETTE_WIDTH + 1;
@@ -112,7 +119,7 @@ const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
 // Keep the cast tiles together in the free rows below the hair palettes.
 const EYE_CAST_ROW: usize = 303;
 const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::SIZE + 1];
-const DRESS_COLUMN: usize = (WINDOW_EMITTER_SLOT + 1) * 4;
+const DRESS_COLUMN: usize = (SINGULARITY_SLOT + 1) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
 const ORAL_MATERIAL_ROW: usize = 3;
@@ -144,6 +151,7 @@ const SWORD_HILT_SLOT: usize = LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES;
 const SWORD_BLADE_SLOT: usize = SWORD_HILT_SLOT + 1;
 const WINDOW_PANEL_SLOT: usize = SWORD_BLADE_SLOT + 1;
 const WINDOW_EMITTER_SLOT: usize = WINDOW_PANEL_SLOT + 1;
+const SINGULARITY_SLOT: usize = WINDOW_EMITTER_SLOT + 1;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
 const FIREFLY_DEPTH_TRAVEL: f32 = 1.6;
 const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
@@ -158,6 +166,7 @@ const _: () = assert!(LIGHT_ROW + eye_rim_tint::HEIGHT <= EYE_ROW);
 const _: () = assert!(CURL_ACCENT_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
+const _: () = assert!(NAVY_COLOR_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
 const _: () = assert!(SKIN_CONTOUR_COLUMN < TEXTURED_ATLAS_WIDTHS[0]);
 const _: () = assert!(HEART_METAL_ROW < LIGHT_ROW);
@@ -170,12 +179,10 @@ const _: () = assert!(body_tint::BELLY_TILE_EXTENT[0] <= LIGHT_SIZE + 1);
 const _: () = assert!(LIGHT_ROW + body_tint::BELLY_TILE_EXTENT[1] <= EYE_ROW);
 const _: () = assert!(BODY_MARKS_COLUMN + body_tint::MARKS_EXTENT[0] <= ATLAS_WIDTHS[0]);
 const _: () = assert!(HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] <= CONTACT_ROW);
-const _: () = assert!(HAIRBAND_ROW + hair_crosses::PALETTE_ROWS <= CONTACT_ROW);
 const _: () = assert!(HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT <= CONTACT_ROW);
 const _: () = assert!(SHORT_HAIR_COLOR_COLUMN + back_hair::SHORT_COLOR_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(EYE_CAST_ROW >= HAIR_PALETTE_ROW + back_hair::LIVE_PALETTE_HEIGHT);
 const _: () = assert!(EYE_CAST_ROW > SHORT_HAIR_COLOR_ROW);
-const _: () = assert!(EYE_CAST_ROW >= HAIRBAND_ROW + hair_crosses::PALETTE_ROWS);
 const _: () = assert!(EYE_CAST_ROW + eye_sprite::SIZE <= CONTACT_ROW);
 const _: () = assert!(EYE_CAST_COLUMNS[1] + eye_sprite::SIZE <= ATLAS_WIDTHS[0]);
 const _: () = assert!(SPARK_COLUMN + SPARK_SIZE <= ATLAS_WIDTHS[0]);
@@ -561,6 +568,7 @@ pub(super) struct Preview<'a> {
     locomotion_target: RigPose,
     light_sword_pose: LightSwordPose,
     light_sword: Option<LightSwordScene>,
+    singularity_started_ns: Option<u64>,
     saiyajin_pose: SaiyajinPose,
     saiyajin: Option<Saiyajin>,
     saiyajin_return: Option<SaiyajinReturn>,
@@ -607,6 +615,9 @@ pub(super) struct Preview<'a> {
     scalp_palette: sky_palette::Palette,
     curl_accent_palette: sky_palette::Palette,
     band_palette: sky_palette::Palette,
+    cross_palettes: [sky_palette::Palette; 2],
+    white_palette: sky_palette::Palette,
+    navy_palette: sky_palette::Palette,
     dress: Dress,
     dress_ramp: Vec<u8>,
     dress_firefly_palette: sky_palette::Palette,
@@ -803,6 +814,7 @@ impl<'a> Preview<'a> {
             + 4 * floor::CONTACTS
             + 2 * stroke_pairs
             + SPARK_VERTICES
+            + 1 + MARKER_EDGES
             + light_sword::VERTEX_CAPACITY
             + window_light::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
@@ -815,6 +827,7 @@ impl<'a> Preview<'a> {
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
+            + 3 * MARKER_EDGES
             + light_sword::INDEX_CAPACITY
             + window_light::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
@@ -973,6 +986,7 @@ impl<'a> Preview<'a> {
             locomotion_target: RigPose::default(),
             light_sword_pose,
             light_sword: None,
+            singularity_started_ns: None,
             saiyajin_pose,
             saiyajin: None,
             saiyajin_return: None,
@@ -1019,6 +1033,9 @@ impl<'a> Preview<'a> {
             scalp_palette: sky_palette::Palette::for_surface(back_hair::LINE_COLORS[0]),
             curl_accent_palette: sky_palette::Palette::for_surface(back_hair::LINE_COLORS[1]),
             band_palette: sky_palette::Palette::for_surface(hairband::FABRIC_SRGB),
+            cross_palettes: hair_crosses::COLORS.map(sky_palette::Palette::for_surface),
+            white_palette: sky_palette::Palette::for_surface(floor_material::WHITE_SRGB),
+            navy_palette: sky_palette::Palette::for_surface(floor_material::SAIYAJIN_SOCK_SRGB),
             dress,
             dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
             dress_firefly_palette: sky_palette::Palette::for_firefly(dress::PINK),
@@ -1297,6 +1314,14 @@ impl<'a> Preview<'a> {
         self.hair_texture_enabled
     }
 
+    pub(super) fn set_singularity(&mut self, started_ns: Option<u64>) {
+        self.singularity_started_ns = started_ns;
+        report(format_args!(
+            "avatar singularity active={}",
+            started_ns.is_some()
+        ));
+    }
+
     pub(super) fn locomotion_active(&self) -> bool {
         self.locomotion_started_ns.is_some()
     }
@@ -1547,6 +1572,8 @@ impl<'a> Preview<'a> {
             self.lighting_experiments.face_texture,
             self.live_skin
                 .as_ref()
+                // Native live skinning would overwrite the warped body vertices.
+                .filter(|_| self.singularity_started_ns.is_none())
                 .map(|skin| (skin.palette(), &camera.view_projection)),
         )?;
         let work = super::RenderWork {
@@ -1754,7 +1781,8 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
-        if let Some(skin) = &mut self.live_skin
+        if self.singularity_started_ns.is_none()
+            && let Some(skin) = &mut self.live_skin
             && let Err(error) =
                 skin.stage_palette(pose.joint_world, pose.world_offset, corrected_knees)
         {
@@ -1848,6 +1876,19 @@ impl<'a> Preview<'a> {
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
             self.feet.sample(pose.positions).map(|foot| foot.points());
+        let singularity = self.singularity_started_ns.map(|start| {
+            let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
+            let feet_y = left_heel
+                .0
+                .y
+                .min(left_toe.0.y)
+                .min(right_heel.0.y)
+                .min(right_toe.0.y);
+            let head = pose
+                .head_from_bind
+                .transform_point3(Vec3::new(0.0, 1.52, -0.015));
+            Singularity::orbit(now_ns.saturating_sub(start), hips, feet_y, head.y)
+        });
         self.live_butterflies
             .retain(|butterfly| !butterfly.has_departed(now_ns));
         let view_projection = Mat4::from_cols_array(&camera.view_projection);
@@ -1963,6 +2004,10 @@ impl<'a> Preview<'a> {
             self.texture[start..start + texels.len()].copy_from_slice(texels);
         }
         let firefly_colors = fire.map(|light| light.colors);
+        let saiyajin_socks = self
+            .saiyajin
+            .as_ref()
+            .is_some_and(|mode| now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_BACKDROP_CUE_NS);
         self.sky_palette
             .update_surface(levels.skin_tone.rgb(), sky.key, firefly_colors);
         self.scalp_palette
@@ -1972,6 +2017,13 @@ impl<'a> Preview<'a> {
         }
         if !textured_band {
             self.band_palette.update(sky.key, firefly_colors);
+        }
+        for palette in &mut self.cross_palettes {
+            palette.update(sky.key, firefly_colors);
+        }
+        self.white_palette.update(sky.key, firefly_colors);
+        if saiyajin_socks {
+            self.navy_palette.update(sky.key, firefly_colors);
         }
         let skin_palette = &self.sky_palette;
         let scalp_palette = &self.scalp_palette;
@@ -2017,16 +2069,26 @@ impl<'a> Preview<'a> {
             EYE_ROW,
             sky_palette::WIDTH,
             curl_accent_palette.rgba.as_slice(),
-        ))) {
+        )))
+        .chain(
+            CROSS_COLOR_COLUMNS
+                .into_iter()
+                .zip(&self.cross_palettes)
+                .chain([(WHITE_COLOR_COLUMN, &self.white_palette)])
+                .chain(saiyajin_socks.then_some((NAVY_COLOR_COLUMN, &self.navy_palette)))
+                .map(|(column, palette)| {
+                    (
+                        column,
+                        ACCESSORY_COLOR_ROW,
+                        sky_palette::WIDTH,
+                        palette.rgba.as_slice(),
+                    )
+                }),
+        ) {
             for (row, colors) in pixels.chunks_exact(source_width * 4).enumerate() {
                 let start = (start_row + row) * stride + column * 4;
                 self.texture[start..start + colors.len()].copy_from_slice(colors);
             }
-        }
-        for (row, ramp) in self.hair_crosses.palette().iter().enumerate() {
-            let pixels = ramp.as_flattened();
-            let start = (HAIRBAND_ROW + row) * stride + CROSS_COLUMN * 4;
-            self.texture[start..start + pixels.len()].copy_from_slice(pixels);
         }
         let accessory_started = clock::monotonic_nanos();
         if textured_band {
@@ -2052,6 +2114,14 @@ impl<'a> Preview<'a> {
                 stride,
                 WINDOW_EMITTER_SLOT,
                 window_light::EMITTER_COLOR,
+            );
+        }
+        if singularity.is_some() {
+            set_swatch(
+                &mut self.texture,
+                stride,
+                SINGULARITY_SLOT,
+                singularity::MARKER_COLOR,
             );
         }
         if let Some(color) = ink_color {
@@ -2191,7 +2261,7 @@ impl<'a> Preview<'a> {
                               material: Option<Material>,
                               face_skin: bool,
                               palette: &sky_palette::Palette,
-                              column: usize| {
+                              [column, row]: [usize; 2]| {
             let base = palette.base;
             let ambient_color = base * ambient;
             let sheen = self.lighting_experiments.face_light && face_skin;
@@ -2223,7 +2293,12 @@ impl<'a> Preview<'a> {
                 }
                 direct * (fire.gain * fire.mix)
             });
-            let mut color = sky.environment(normal, base, ambient_color + direct_key + fire_direct);
+            let mut color = sky.material_environment(
+                normal,
+                base,
+                ambient_color + direct_key + fire_direct,
+                material.map_or(1.0, |material| material.sky_sheen),
+            );
             if let Some(shadow) = shadow {
                 let occlusion = 1.0 - shadow.visibility(position, normal);
                 let shadow_strength = if face_skin { 0.40 } else { 0.30 };
@@ -2235,7 +2310,7 @@ impl<'a> Preview<'a> {
             let [u, v] = palette.coordinates(color);
             [
                 (column as f32 + u) / width as f32,
-                (EYE_ROW as f32 + v) / height as f32,
+                (row as f32 + v) / height as f32,
             ]
         };
         let lit_skin_uv = |index: usize,
@@ -2249,7 +2324,7 @@ impl<'a> Preview<'a> {
                 skin.map(|materials| materials[index]),
                 face_skin,
                 palette,
-                column,
+                [column, EYE_ROW],
             )
         };
         self.vertices.clear();
@@ -2296,7 +2371,7 @@ impl<'a> Preview<'a> {
                     skin.map(|_| Material::HAIR),
                     false,
                     palette,
-                    column,
+                    [column, EYE_ROW],
                 )
             }
         };
@@ -2450,36 +2525,45 @@ impl<'a> Preview<'a> {
                     skin.map(|_| Material::FABRIC),
                     false,
                     band_palette,
-                    BAND_COLOR_COLUMN,
+                    [BAND_COLOR_COLUMN, EYE_ROW],
                 );
                 append(position, uv);
             }
         }
         let metal_half = (diffuse_direction + back).normalize_or_zero();
+        let metal_uv = |normal, row| {
+            let column = metal_wire::column(normal, diffuse_direction, metal_half, back);
+            [
+                (DRESS_COLUMN as f32 + column) / width as f32,
+                (row as f32 + 0.5) / height as f32,
+            ]
+        };
         for (position, normal) in self.hair_stars.vertices(|index| {
             Vec3::from_array(self.short_hair.position_at(index, pose.positions))
         })? {
-            let column = metal_wire::column(normal, diffuse_direction, metal_half, back);
-            append(
-                position,
-                [
-                    (DRESS_COLUMN as f32 + column) / width as f32,
-                    (STAR_METAL_ROW as f32 + 0.5) / height as f32,
-                ],
-            );
+            append(position, metal_uv(normal, STAR_METAL_ROW));
         }
-        for (position, _, [u, v]) in self.hair_crosses.vertices(
-            |index| Vec3::from_array(self.short_hair.position_at(index, pose.positions)),
-            diffuse_direction,
-            metal_half,
-            back,
-        )? {
+        let plastic_uv = |position, normal, palette, column| {
+            lit_surface_uv(
+                position,
+                normal,
+                Some(Material::GLOSSY_PLASTIC),
+                false,
+                palette,
+                [column, ACCESSORY_COLOR_ROW],
+            )
+        };
+        for (position, normal, strip) in self.hair_crosses.lit_vertices(|index| {
+            Vec3::from_array(self.short_hair.position_at(index, pose.positions))
+        })? {
             append(
                 position,
-                [
-                    (CROSS_COLUMN as f32 + u) / width as f32,
-                    (HAIRBAND_ROW as f32 + v) / height as f32,
-                ],
+                plastic_uv(
+                    position,
+                    normal,
+                    &self.cross_palettes[strip],
+                    CROSS_COLOR_COLUMNS[strip],
+                ),
             );
         }
         let curve_uv = if hair_power > 0.0 {
@@ -2510,17 +2594,25 @@ impl<'a> Preview<'a> {
             "fixed avatar vertex count differs from the index base"
         );
         self.indices.truncate(self.geometry_index_bytes);
-        let nail_uv = palette.swatch(floor_material::WHITE_NAIL_SLOT);
-        let saiyajin_socks = self
-            .saiyajin
-            .as_ref()
-            .is_some_and(|mode| now_ns.saturating_sub(mode.started_ns) >= SAIYAJIN_BACKDROP_CUE_NS);
-        let sock_uv = if saiyajin_socks {
-            palette.swatch(floor_material::SAIYAJIN_SOCK_SLOT)
+        let (sock_palette, sock_column) = if saiyajin_socks {
+            (&self.navy_palette, NAVY_COLOR_COLUMN)
         } else {
-            nail_uv
+            (&self.white_palette, WHITE_COLOR_COLUMN)
         };
-        self.socks.append(sock_uv, output, &mut self.indices);
+        self.socks.append(
+            |source| {
+                lit_surface_uv(
+                    Vec3::from_array(pose.positions[source]),
+                    Vec3::from_array(pose.normals[source]),
+                    Some(Material::SOCK_CLOTH),
+                    false,
+                    sock_palette,
+                    [sock_column, ACCESSORY_COLOR_ROW],
+                )
+            },
+            output,
+            &mut self.indices,
+        );
         let mut next_vertex = (output.len() / VERTEX_BYTES) as u32;
         let project_nail =
             |source| project(view_projection, Vec3::from_array(pose.positions[source]));
@@ -2538,9 +2630,11 @@ impl<'a> Preview<'a> {
                 maximum = maximum.max(point);
             }
             let step = white_nail_rim_step(((maximum - minimum) * half_extent).max_element());
-            append_clip_vertex(output, project_nail(*center), nail_uv);
-            for &source in rim.iter().step_by(step) {
-                append_clip_vertex(output, project_nail(source), nail_uv);
+            for source in std::iter::once(*center).chain(rim.iter().step_by(step).copied()) {
+                let position = Vec3::from_array(pose.positions[source]);
+                let normal = Vec3::from_array(pose.normals[source]);
+                let uv = plastic_uv(position, normal, &self.white_palette, WHITE_COLOR_COLUMN);
+                append_clip_vertex(output, project_nail(source), uv);
             }
             let segments = (rim.len() / step) as u32;
             let first = next_vertex + 1;
@@ -2636,14 +2730,7 @@ impl<'a> Preview<'a> {
             }
             next_vertex += dress_pose.positions.len() as u32;
             for (position, normal) in heart.vertices(dress_pose.positions)? {
-                let column = metal_wire::column(normal, diffuse_direction, metal_half, back);
-                append(
-                    place(position),
-                    [
-                        (DRESS_COLUMN as f32 + column) / width as f32,
-                        (HEART_METAL_ROW as f32 + 0.5) / height as f32,
-                    ],
-                );
+                append(place(position), metal_uv(normal, HEART_METAL_ROW));
             }
             self.indices.extend(
                 heart
@@ -2806,6 +2893,34 @@ impl<'a> Preview<'a> {
                 [u1, v1],
             );
             next_vertex += 4;
+        }
+        if let Some(singularity) = singularity {
+            let inverse = Mat4::from_cols_array(&camera.inverse_view_projection);
+            for vertex in output.as_chunks_mut::<VERTEX_BYTES>().0 {
+                let words = vertex.as_chunks_mut::<4>().0;
+                let clip =
+                    Vec3::from_array(std::array::from_fn(|axis| f32::from_le_bytes(words[axis])));
+                if let Some(bent) = singularity.bend_clip(clip, view_projection, inverse) {
+                    for (word, value) in words.iter_mut().zip(bent.to_array()) {
+                        *word = value.to_le_bytes();
+                    }
+                }
+            }
+            if let Some((center, edge)) = singularity.marker(view_projection, viewport) {
+                let uv = palette.swatch(SINGULARITY_SLOT);
+                append_clip_vertex(output, center, uv);
+                for (i, vertex) in edge.into_iter().enumerate() {
+                    append_clip_vertex(output, vertex, uv);
+                    let left = next_vertex + 1 + i as u32;
+                    let right = next_vertex + 1 + ((i + 1) % MARKER_EDGES) as u32;
+                    self.indices.extend(
+                        [next_vertex, left, right]
+                            .into_iter()
+                            .flat_map(u32::to_le_bytes),
+                    );
+                }
+                next_vertex += 1 + MARKER_EDGES as u32;
+            }
         }
         append_camera_bars(
             output,

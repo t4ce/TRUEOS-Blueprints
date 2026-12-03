@@ -9,6 +9,8 @@ pub(super) const TONGUE_SLOT: usize = 6;
 pub(super) const SAIYAJIN_SOCK_SLOT: usize = TONGUE_SLOT + 1;
 pub(super) const SWATCH_COUNT: usize = SAIYAJIN_SOCK_SLOT + 1;
 pub(super) const HAIR_SRGB: [u8; 3] = [0x2a, 0x20, 0x3d];
+pub(super) const WHITE_SRGB: [u8; 3] = [255; 3];
+pub(super) const SAIYAJIN_SOCK_SRGB: [u8; 3] = [31, 49, 89];
 pub(super) const MOUTH_SRGB: [u8; 3] = [107, 52, 58];
 pub(super) const TEETH_SRGB: [u8; 3] = [190, 177, 168];
 // Dominant painted color inside the tongue triangles' UVs in the face atlas.
@@ -16,12 +18,12 @@ const TONGUE_SRGB: [u8; 3] = [229, 158, 148];
 const SWATCHES: [[u8; 3]; SWATCH_COUNT] = [
     HAIR_SRGB,
     MOUTH_SRGB,
-    [0, 0, 0],       // Black eye details
-    [255, 255, 255], // Fingernail
+    [0, 0, 0], // Black eye details
+    WHITE_SRGB,
     TEETH_SRGB,
     [200, 87, 116], // Pink sampled from the original eyelid art
     TONGUE_SRGB,
-    [31, 49, 89], // Saiyajin socks
+    SAIYAJIN_SOCK_SRGB,
 ];
 pub(super) struct Palette {
     size: [usize; 2],

@@ -13,15 +13,36 @@ pub(super) const AMBIENT: f32 = 0.22;
 #[derive(Clone, Copy)]
 pub(super) struct Material {
     roughness: f32,
+    #[cfg(target_os = "trueos")]
+    pub(super) sky_sheen: f32,
 }
 
 impl Material {
     #[cfg(target_os = "trueos")]
-    pub(super) const MOUTH: Self = Self { roughness: 0.88 };
+    pub(super) const MOUTH: Self = Self {
+        roughness: 0.88,
+        sky_sheen: 1.0,
+    };
     #[cfg(target_os = "trueos")]
-    pub(super) const HAIR: Self = Self { roughness: 0.60 };
+    pub(super) const HAIR: Self = Self {
+        roughness: 0.60,
+        sky_sheen: 1.0,
+    };
     #[cfg(target_os = "trueos")]
-    pub(super) const FABRIC: Self = Self { roughness: 0.90 };
+    pub(super) const FABRIC: Self = Self {
+        roughness: 0.90,
+        sky_sheen: 1.0,
+    };
+    #[cfg(target_os = "trueos")]
+    pub(super) const GLOSSY_PLASTIC: Self = Self {
+        roughness: 0.30,
+        sky_sheen: 1.0,
+    };
+    #[cfg(target_os = "trueos")]
+    pub(super) const SOCK_CLOTH: Self = Self {
+        roughness: 1.0,
+        sky_sheen: 0.15,
+    };
 
     pub(super) fn at(position: Vec3) -> Self {
         // Sample in bind space once. Shared positions keep their material
@@ -29,7 +50,11 @@ impl Material {
         let roughness = 0.5
             + 0.48 * noise(position * 19.0, 0x82b9_3ee5)
             + 0.19 * noise(position * 37.0, 0x7ade_e56d);
-        Self { roughness }
+        Self {
+            roughness,
+            #[cfg(target_os = "trueos")]
+            sky_sheen: 1.0,
+        }
     }
 }
 
