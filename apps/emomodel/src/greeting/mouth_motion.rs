@@ -3,11 +3,14 @@ use std::ops::Range;
 use anyhow::{Result, ensure};
 use glam::Vec3;
 
+use crate::speech_mouth::MouthShape;
+
 const DELTAS: &[u8] = include_bytes!("../../assets/AvatarSample_B-mouth.bin");
+const VOWELS: &[u8] = include_bytes!("../../assets/AvatarSample_B-vowels.bin");
 const TRANSITION_NS: u64 = 220_000_000;
 
 pub(super) struct MouthMotion {
-    deltas: Vec<[Vec3; 2]>,
+    deltas: Vec<[Vec3; 6]>,
     oral: Range<usize>,
     start_ns: u64,
     from: f32,
@@ -25,7 +28,7 @@ impl MouthMotion {
             !records.is_empty() && remainder.is_empty(),
             "invalid mouth delta data"
         );
-        let mut deltas = vec![[Vec3::ZERO; 2]; face.len()];
+        let mut deltas = vec![[Vec3::ZERO; 6]; face.len()];
         let mut previous = None;
         for record in records {
             let [index, cx, cy, cz, ax, ay, az] = record.as_chunks::<4>().0 else {
@@ -42,7 +45,32 @@ impl MouthMotion {
                         .all(|delta| { delta.is_finite() && delta.length_squared() < 0.02 * 0.02 }),
                 "invalid mouth vertex or displacement"
             );
-            deltas[index] = [closed, open];
+            deltas[index][..2].copy_from_slice(&[closed, open]);
+            previous = Some(index);
+        }
+        let (records, remainder) = VOWELS.as_chunks::<52>();
+        ensure!(
+            !records.is_empty() && remainder.is_empty(),
+            "invalid vowel delta data"
+        );
+        let mut previous = None;
+        for record in records {
+            let [index, packed @ ..] = record.as_chunks::<4>().0 else {
+                unreachable!()
+            };
+            let index = u32::from_le_bytes(*index) as usize;
+            ensure!(
+                index < deltas.len() && previous.is_none_or(|previous| index > previous),
+                "invalid vowel vertex"
+            );
+            for (slot, vector) in deltas[index][2..].iter_mut().zip(packed.as_chunks::<3>().0) {
+                let delta = Vec3::from_array(vector.map(f32::from_le_bytes));
+                ensure!(
+                    delta.is_finite() && delta.length_squared() < 0.025 * 0.025,
+                    "invalid vowel displacement"
+                );
+                *slot = delta;
+            }
             previous = Some(index);
         }
         Ok(Self {
@@ -70,15 +98,32 @@ impl MouthMotion {
     }
 
     pub(super) fn delta(&self, index: usize, amount: f32) -> Vec3 {
+        let Some([closed, open, ..]) = self.poses(index) else {
+            return Vec3::ZERO;
+        };
+        closed.lerp(*open, amount)
+    }
+
+    pub(super) fn speech_delta(&self, index: usize, shape: MouthShape) -> Vec3 {
+        let Some([closed, vowels @ ..]) = self.poses(index) else {
+            return Vec3::ZERO;
+        };
+        vowels
+            .iter()
+            .zip(shape.weights)
+            .filter(|&(_, weight)| weight != 0.0)
+            .fold(*closed, |delta, (&vowel, weight)| {
+                delta + (vowel - *closed) * weight
+            })
+    }
+
+    fn poses(&self, index: usize) -> Option<&[Vec3; 6]> {
         let at = if self.oral.contains(&index) {
             index - self.oral.start
         } else {
             index
         };
-        let Some(&[closed, open]) = self.deltas.get(at) else {
-            return Vec3::ZERO;
-        };
-        closed.lerp(open, amount)
+        self.deltas.get(at)
     }
 }
 
@@ -128,7 +173,7 @@ mod tests {
         assert!(
             whites
                 .iter()
-                .all(|&index| motion.deltas[index as usize] == [Vec3::ZERO; 2])
+                .all(|&index| motion.deltas[index as usize] == [Vec3::ZERO; 6])
         );
 
         let index = oral
@@ -136,12 +181,50 @@ mod tests {
             .map(|&index| index as usize)
             .min_by(|&a, &b| motion.deltas[a][1].y.total_cmp(&motion.deltas[b][1].y))
             .unwrap();
-        let [closed, open] = motion.deltas[index];
+        let [closed, open, ..] = motion.deltas[index];
         assert!(open.y - closed.y < -0.005);
         assert!(
             motion
                 .delta(motion.oral.start + index, 1.0)
                 .abs_diff_eq(open, 1e-6)
         );
+    }
+
+    #[test]
+    fn speech_uses_five_distinct_authored_vowels_and_blends_back_to_close() {
+        let motion = motion();
+        let vowel = |index| MouthShape {
+            weights: std::array::from_fn(|i| f32::from(i == index)),
+        };
+        for vowel_index in 0..5 {
+            let shape = vowel(vowel_index);
+            let mixed = MouthShape {
+                weights: shape.weights.map(|weight| weight * 0.5),
+            };
+            for other in 0..vowel_index {
+                assert!(
+                    motion.deltas.iter().any(|deltas| {
+                        deltas[vowel_index + 1].distance(deltas[other + 1]) > 0.001
+                    })
+                );
+            }
+            let index = motion
+                .deltas
+                .iter()
+                .position(|deltas| deltas[vowel_index + 1].distance(deltas[0]) > 0.001)
+                .unwrap();
+            for at in [index, motion.oral.start + index] {
+                let closed = motion.speech_delta(at, MouthShape::CLOSED);
+                let opened = motion.speech_delta(at, shape);
+                assert!(
+                    motion
+                        .speech_delta(at, mixed)
+                        .abs_diff_eq(closed.lerp(opened, 0.5), 1e-6)
+                );
+                if vowel_index == 0 {
+                    assert!(opened.abs_diff_eq(motion.delta(at, 1.0), 1e-6));
+                }
+            }
+        }
     }
 }

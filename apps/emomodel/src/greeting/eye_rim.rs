@@ -1,21 +1,21 @@
 use std::{collections::HashMap, ops::Range};
 
 use anyhow::{Context, Result, ensure};
-use glam::{Mat3, Vec2, Vec3};
+use glam::{Vec2, Vec3};
 
 use crate::mesh::FACE_MATERIAL;
 
 // One authored boundary vertex per eye, in EyeR then EyeL order.
 const SEEDS: [usize; 2] = [1756, 1763];
-const BLENDER_STRETCH: Vec3 = Vec3::new(4.0, 3.9, 0.8);
-const VIEW_LEFT_ROTATION_DEG: f32 = -68.0;
-const WHITE_RADIUS: f32 = 0.00035;
-const FADE_RADIUS: f32 = 0.0022;
+const UPPER_SEGMENTS: f32 = 5.0;
+const LOWER_SEGMENTS: f32 = 10.0;
+const WHITE_RADIUS: f32 = 0.00028;
+const FADE_RADIUS: f32 = 0.00372;
 const STRENGTH: f32 = 0.87;
 
 pub(super) struct EyeRim {
     segments: Vec<[Vec3; 2]>,
-    metric: Mat3,
+    upper_edges: usize,
     pub(super) triangles: Vec<RimTriangle>,
 }
 
@@ -28,20 +28,38 @@ pub(super) struct RimTriangle {
 
 impl EyeRim {
     pub(super) fn white_amount(&self, bind_position: Vec3) -> f32 {
-        let distance_squared = self
-            .segments
-            .iter()
-            .map(|&[start, end]| {
-                let edge = self.metric * (end - start);
-                let relative = self.metric * (bind_position - start);
-                let progress = (relative.dot(edge) / edge.length_squared()).clamp(0.0, 1.0);
-                (relative - progress * edge).length_squared()
-            })
-            .fold(f32::INFINITY, f32::min);
-        let fade = ((distance_squared.sqrt() - WHITE_RADIUS) / (FADE_RADIUS - WHITE_RADIUS))
-            .clamp(0.0, 1.0);
-        STRENGTH * (1.0 - fade * fade * (3.0 - 2.0 * fade))
+        // The nearest edge determines which lid and how far along it the sample lies.
+        let mut nearest = FADE_RADIUS * FADE_RADIUS;
+        let mut closest = None;
+        for (index, &[start, end]) in self.segments.iter().enumerate() {
+            let edge = end - start;
+            let relative = bind_position - start;
+            let t = (relative.dot(edge) / edge.length_squared()).clamp(0.0, 1.0);
+            let distance_squared = (relative - t * edge).length_squared();
+            if distance_squared < nearest {
+                nearest = distance_squared;
+                closest = Some((index, t));
+            }
+        }
+        let Some((index, t)) = closest else {
+            return 0.0;
+        };
+        let (start, end, extent) = if index < self.upper_edges {
+            (0, self.upper_edges, UPPER_SEGMENTS)
+        } else {
+            (self.upper_edges, self.segments.len(), LOWER_SEGMENTS)
+        };
+        let progress = (index - start) as f32 + t;
+        let from_corner = progress.min((end - start) as f32 - progress);
+        let along_lid = fade_out(from_corner / extent);
+        let across_skin = fade_out((nearest.sqrt() - WHITE_RADIUS) / (FADE_RADIUS - WHITE_RADIUS));
+        STRENGTH * along_lid * across_skin
     }
+}
+
+fn fade_out(t: f32) -> f32 {
+    let t = t.clamp(0.0, 1.0);
+    1.0 - t * t * (3.0 - 2.0 * t)
 }
 
 pub(super) fn load(
@@ -128,7 +146,7 @@ pub(super) fn load(
             .copied()
             .flatten()
             .context("missing eye rim seed")?;
-        let mut segments = Vec::new();
+        let mut points = Vec::new();
         let mut current = first;
         let mut previous = None;
         loop {
@@ -143,33 +161,64 @@ pub(super) fn load(
                 a.min(b)
             };
             ensure!(
-                segments.len() < positions.len()
+                points.len() < positions.len()
                     && positions[current].x * side > 0.0
                     && positions[current].z < -0.04,
                 "unexpected eye rim boundary"
             );
-            segments.push([positions[current], positions[next]]);
+            points.push(positions[current]);
             if next == first {
                 break;
             }
             previous = Some(current);
             current = next;
         }
-        ensure!(segments.len() >= 3, "incomplete eye rim boundary");
+        ensure!(points.len() >= 4, "incomplete eye rim boundary");
 
-        // Native +X faces the viewer's left. Convert to Blender Z-up and
-        // measure distances in each eye's rotated, unstretched space.
-        let rotation = (VIEW_LEFT_ROTATION_DEG * side).to_radians();
-        let native_to_blender = Mat3::from_cols(Vec3::X, Vec3::Z, Vec3::NEG_Y);
-        let metric = Mat3::from_diagonal(BLENDER_STRETCH.recip())
-            * Mat3::from_rotation_z(-rotation)
-            * native_to_blender;
-        let (sin, cos) = rotation.sin_cos();
-        let Vec3 { x, y, z } = BLENDER_STRETCH;
-        let pad = FADE_RADIUS * Vec3::new((cos * x).hypot(sin * y), z, (sin * x).hypot(cos * y));
+        // Match the HTML study: start at the inside extreme and traverse the
+        // higher path to the outside extreme before returning along the lower lid.
+        let mut inner = 0;
+        let mut outer = 0;
+        for (index, point) in points.iter().enumerate().skip(1) {
+            if point.x * side < points[inner].x * side {
+                inner = index;
+            }
+            if point.x * side > points[outer].x * side {
+                outer = index;
+            }
+        }
+        let outer = (outer + points.len() - inner) % points.len();
+        points.rotate_left(inner);
+        let chord = points[outer] - points[0];
+        ensure!(
+            outer > 1 && outer + 1 < points.len() && chord.x != 0.0,
+            "eye rim has no distinct lid paths"
+        );
+        let height_above_chord = |path: &[Vec3]| {
+            path.iter()
+                .map(|&point| {
+                    let offset = point - points[0];
+                    offset.y - (offset.x / chord.x) * chord.y
+                })
+                .sum::<f32>()
+                / path.len() as f32
+        };
+        let upper_edges =
+            if height_above_chord(&points[1..outer]) >= height_above_chord(&points[outer + 1..]) {
+                outer
+            } else {
+                points[1..].reverse();
+                points.len() - outer
+            };
+        let segments: Vec<_> = points
+            .iter()
+            .copied()
+            .zip(points.iter().copied().cycle().skip(1))
+            .map(|(a, b)| [a, b])
+            .collect();
         let bounds: Vec<_> = segments
             .iter()
-            .map(|&[a, b]| [a.min(b) - pad, a.max(b) + pad])
+            .map(|&[a, b]| [a.min(b) - FADE_RADIUS, a.max(b) + FADE_RADIUS])
             .collect();
         let nearby = triangles
             .iter()
@@ -193,7 +242,7 @@ pub(super) fn load(
         ensure!(!nearby.is_empty(), "missing triangles next to the eye rim");
         Ok(EyeRim {
             segments,
-            metric,
+            upper_edges,
             triangles: nearby,
         })
     };
@@ -206,19 +255,40 @@ mod tests {
     use crate::mesh::{AUTHORED_FACE_TRIANGLES, AUTHORED_FACE_VERTICES};
 
     #[test]
-    fn embedded_eye_rims_follow_two_closed_skin_apertures() {
+    fn embedded_eye_rims_match_the_corner_tint_study() {
         let vertices = 10..10 + AUTHORED_FACE_VERTICES;
         let triangles = 20..20 + AUTHORED_FACE_TRIANGLES;
         let rims = load(crate::HUMANOID_GLB, vertices.clone(), triangles.clone()).unwrap();
         for (index, rim) in rims.iter().enumerate() {
             let count = rim.segments.len();
             assert_eq!(count, 48);
+            assert_eq!(rim.upper_edges, 23);
+            let inner = rim.segments[0][0];
+            let outer = rim.segments[rim.upper_edges][0];
+            for &[point, _] in &rim.segments {
+                assert!(point.x.abs() >= inner.x.abs() && point.x.abs() <= outer.x.abs());
+            }
+            assert_eq!(rim.white_amount(inner), STRENGTH);
+            assert_eq!(rim.white_amount(outer), STRENGTH);
+            let out = Vec3::X * outer.x.signum();
+            let half_fade = (WHITE_RADIUS + FADE_RADIUS) * 0.5;
+            assert!((rim.white_amount(outer + out * half_fade) - STRENGTH * 0.5).abs() < 1e-5);
+            assert!(rim.white_amount(outer + out * FADE_RADIUS) < 1e-5);
             for [first, next] in (0..count).map(|i| [i, (i + 1) % count]) {
                 let [a, b] = rim.segments[first];
                 assert_eq!(b, rim.segments[next][0]);
                 assert_eq!(a.x.is_sign_negative(), index == 1);
-                assert_eq!(rim.white_amount(a.lerp(b, 0.5)), STRENGTH);
                 assert_eq!(rim.white_amount(a + Vec3::Y * 0.1), 0.0);
+            }
+            for (lid, extent) in [
+                (&rim.segments[..rim.upper_edges], UPPER_SEGMENTS),
+                (&rim.segments[rim.upper_edges..], LOWER_SEGMENTS),
+            ] {
+                for (edge, &[a, b]) in lid.iter().enumerate() {
+                    let from_corner = edge.min(lid.len() - 1 - edge) as f32 + 0.5;
+                    let expected = STRENGTH * fade_out(from_corner / extent);
+                    assert!((rim.white_amount(a.lerp(b, 0.5)) - expected).abs() < 0.0005);
+                }
             }
             assert!(rim.triangles.iter().all(|triangle| {
                 triangles.contains(&triangle.index)
@@ -234,13 +304,5 @@ mod tests {
             }));
             assert_eq!(rim.white_amount(rims[1 - index].segments[0][0]), 0.0);
         }
-
-        let offset = Vec3::new(0.002, 0.0007, 0.001);
-        let mirror = Vec3::new(-1.0, 1.0, 1.0);
-        let view_left = rims[0].metric * offset;
-        let view_right = rims[1].metric * (offset * mirror);
-        // Reference displacement from the study's viewer-left transform.
-        assert!(view_left.abs_diff_eq(Vec3::new(0.00041910, 0.00037943, 0.000875), 1e-8));
-        assert!(view_left.abs_diff_eq(view_right * mirror, 1e-8));
     }
 }

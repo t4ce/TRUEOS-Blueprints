@@ -11,6 +11,11 @@ use std::time::{Duration, Instant};
 const IDLE_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
 #[cfg(target_os = "trueos")]
+const ANNOUNCE_SPOKEN_CHUNK: u32 = 7;
+#[cfg(target_os = "trueos")]
+const SEAL_SPOKEN_CHUNK: u32 = 8;
+
+#[cfg(target_os = "trueos")]
 unsafe extern "C" {
     fn trueos_cabi_http_audio_clip_submit_v1(pcm_ptr: *const u8, pcm_bytes: usize) -> i32;
     fn trueos_cabi_http_audio_stream_v1(
@@ -31,6 +36,15 @@ pub struct Stream {
     previous_stream: Option<u64>,
     completed_stream: Option<u64>,
     spirit_cue: Option<(NonZeroU64, SpiritCue)>,
+    frames_written: u64,
+    spoken_chunk: Option<SpokenChunk>,
+}
+
+#[cfg(target_os = "trueos")]
+struct SpokenChunk {
+    start_frame: u64,
+    announcement: Vec<u8>,
+    announced: bool,
 }
 
 #[cfg(target_os = "trueos")]
@@ -49,7 +63,43 @@ impl Stream {
             previous_stream,
             completed_stream: None,
             spirit_cue,
+            frames_written: 0,
+            spoken_chunk: None,
         }
+    }
+
+    pub fn begin_spoken_chunk(&mut self, text: &str) {
+        if text.is_empty() || text.len() > crate::http::MAX_TEXT_BYTES {
+            return;
+        }
+        let start_frame = self.speech_end_frame();
+        let mut announcement = Vec::with_capacity(8 + text.len());
+        announcement.extend_from_slice(&start_frame.to_le_bytes());
+        announcement.extend_from_slice(text.as_bytes());
+        self.spoken_chunk = Some(SpokenChunk {
+            start_frame,
+            announcement,
+            announced: false,
+        });
+    }
+
+    pub fn end_spoken_chunk(&mut self) {
+        if let Some(chunk) = self.spoken_chunk.take()
+            && chunk.announced
+            && let Some(token) = self.token
+        {
+            let duration = self.speech_end_frame() - chunk.start_frame;
+            let mut payload = Vec::with_capacity(16);
+            payload.extend_from_slice(&chunk.start_frame.to_le_bytes());
+            payload.extend_from_slice(&duration.to_le_bytes());
+            let _ = stream_call(SEAL_SPOKEN_CHUNK, token, &payload);
+        }
+    }
+
+    fn speech_end_frame(&self) -> u64 {
+        // The resampler holds back one mono sample until the following sample
+        // arrives. That sample accounts for two native stereo frames.
+        self.frames_written + 2 * u64::from(self.previous.is_some())
     }
 
     pub fn push(&mut self, mono: &[f32]) -> Result<()> {
@@ -129,10 +179,17 @@ impl Stream {
             bail!("native audio stream deadline expired before writing")
         }
         let token = self.token.expect("stream reserved");
+        if let Some(chunk) = &mut self.spoken_chunk
+            && !chunk.announcement.is_empty()
+        {
+            chunk.announced = stream_call(ANNOUNCE_SPOKEN_CHUNK, token, &chunk.announcement) == 0;
+            chunk.announcement.clear();
+        }
         let status = stream_call(1, token, &self.bytes);
         if status != 0 {
             bail!("native audio stream write failed: {status}")
         }
+        self.frames_written += (self.bytes.len() / 4) as u64;
         self.first_write.get_or_insert_with(Instant::now);
         if let Some((turn, cue)) = self.spirit_cue.take() {
             notify_spirit(token, turn, cue);

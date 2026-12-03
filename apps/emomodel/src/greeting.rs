@@ -78,6 +78,7 @@ mod light_sword;
 mod light_sword_pose;
 mod lighting_shadow;
 mod live_butterfly;
+mod locomotion;
 mod metal_wire;
 mod mouth_motion;
 mod normal_detail;
@@ -142,6 +143,8 @@ const UI4_SURFACE_GONE: i32 = -3;
 const KEY_J: u16 = 0x0d;
 const TOP_ROW_1: u16 = 0x1e;
 const TOP_ROW_2: u16 = 0x1f;
+const TOP_ROW_3: u16 = 0x20;
+const TOP_ROW_4: u16 = 0x21;
 const TOP_ROW_6: u16 = 0x23;
 const TOP_ROW_7: u16 = 0x24;
 const TOP_ROW_8: u16 = 0x25;
@@ -1516,8 +1519,11 @@ async fn play(
     let mut pointer_sample = None;
     let mut butterfly_requested = false;
     let mut saiyajin_requested = false;
+    let mut talking_requested = false;
+    let mut locomotion_requested = false;
     let mut plask_requested = false;
     let mut light_sword_requested = false;
+    let mut camera_before_locomotion = None;
     let mut camera_before_plask = None;
     let mut camera_before_light_sword = None;
     if msaa2_available {
@@ -1641,6 +1647,8 @@ async fn play(
                             }
                             TOP_ROW_1 => butterfly_requested = true,
                             TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
+                            TOP_ROW_3 => talking_requested = !talking_requested,
+                            TOP_ROW_4 => locomotion_requested = !locomotion_requested,
                             TOP_ROW_6 => plask_requested = !plask_requested,
                             TOP_ROW_8 => light_sword_requested = !light_sword_requested,
                             TOP_ROW_7 => {
@@ -1654,7 +1662,7 @@ async fn play(
                                 }
                             }
                             TAB => {
-                                if !matches!(&*playback, Playback::Reel(preview) if preview.light_sword_active())
+                                if !matches!(&*playback, Playback::Reel(preview) if preview.light_sword_active() || preview.locomotion_active())
                                 {
                                     let current = camera_requested
                                         .unwrap_or_else(|| observer.selected_preset());
@@ -1745,6 +1753,34 @@ async fn play(
                 let plask_toggle = std::mem::take(&mut plask_requested);
                 let light_sword_toggle = std::mem::take(&mut light_sword_requested);
                 let other_gesture_requested = butterfly_requested || saiyajin_requested;
+                let other_mode_requested =
+                    other_gesture_requested || plask_toggle || light_sword_toggle;
+                let talking_toggle = std::mem::take(&mut talking_requested);
+                let locomotion_toggle = std::mem::take(&mut locomotion_requested);
+                let locomotion_active = preview.locomotion_active();
+                if locomotion_active
+                    && (locomotion_toggle
+                        || talking_toggle
+                        || other_mode_requested
+                        || preview.locomotion_finished(elapsed))
+                {
+                    preview.stop_locomotion(elapsed);
+                    if let Some(preset) = camera_before_locomotion.take() {
+                        observer.select_preset(preset, now);
+                    }
+                }
+                if other_mode_requested {
+                    preview.stop_talking(elapsed);
+                } else if talking_toggle {
+                    preview.toggle_talking(elapsed);
+                } else if locomotion_toggle
+                    && !locomotion_active
+                    && preview.start_locomotion(elapsed)
+                {
+                    camera_before_locomotion = Some(observer.selected_preset());
+                    camera_requested = None;
+                    observer.select_preset(CameraPreset::FullPose, now);
+                }
                 let start_light_sword = light_sword_toggle
                     && !preview.light_sword_active()
                     && !other_gesture_requested
@@ -2319,6 +2355,6 @@ fn distribution_ms(samples: &mut [u64]) -> (f64, f64, f64) {
     )
 }
 
-fn report(message: std::fmt::Arguments<'_>) {
+pub(super) fn report(message: std::fmt::Arguments<'_>) {
     let _ = logl::log_record(logl::level::IMPORTANT, "emomodel", message);
 }

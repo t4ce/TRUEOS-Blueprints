@@ -19,7 +19,7 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 #[derive(Debug, Clone)]
 pub struct PreparedChunk {
     /// Speech-only text. The caller retains the original response for display/Lily.
-    #[cfg(test)]
+    #[cfg(any(target_os = "trueos", test))]
     pub text: String,
     pub tokens: Vec<u32>,
     pub frames_after_eos: usize,
@@ -92,7 +92,7 @@ impl Frontend {
                     )
                 }
                 Ok(PreparedChunk {
-                    #[cfg(test)]
+                    #[cfg(any(target_os = "trueos", test))]
                     text,
                     tokens,
                     frames_after_eos: eos_guess + 2,

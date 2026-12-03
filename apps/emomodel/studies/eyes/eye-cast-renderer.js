@@ -16,7 +16,8 @@ async function createEyeCastRenderer(canvas, assets) {
   const unit = .014;
   const focusY = 1.372;
   const focusZ = -.055;
-  const withEyeRim = assets.eyeRimTint === true;
+  const withCornerRim = assets.eyeRimTint === "corners";
+  const withEyeRim = assets.eyeRimTint === true || withCornerRim;
   const withBlink = Boolean(assets.blink);
   const rimLineWidth = .00042;
   const rimLineFeather = .00018;
@@ -129,6 +130,7 @@ async function createEyeCastRenderer(canvas, assets) {
       neighbors[start].push(end);
       neighbors[end].push(start);
     }
+    const upperEdges = [];
     const points = [1756, 1763].map((seed, eye) => {
       const first = owner[seed];
       if (first < 0) throw new Error("Missing eye rim seed.");
@@ -148,11 +150,41 @@ async function createEyeCastRenderer(canvas, assets) {
         current = next;
       } while (current !== first);
       if (loop.length < 3) throw new Error("Incomplete native eye rim boundary.");
-      return loop.map(point);
+      if (!withCornerRim) return loop.map(point);
+
+      const side = eye === 0 ? 1 : -1;
+      const across = i => point(loop[i])[0] * side;
+      let inner = 0;
+      let outer = 0;
+      for (let i = 1; i < loop.length; i += 1) {
+        if (across(i) < across(inner)) inner = i;
+        if (across(i) > across(outer)) outer = i;
+      }
+      const paths = [1, -1].map(step => {
+        const path = [inner];
+        let next = inner;
+        while (next !== outer) {
+          next = (next + step + loop.length) % loop.length;
+          path.push(next);
+        }
+        return path;
+      });
+      const cornerHeight = point(loop[inner])[1];
+      const rise = point(loop[outer])[1] - cornerHeight;
+      const span = across(outer) - across(inner);
+      const heightAboveChord = path => path.slice(1, -1).reduce((sum, i) => {
+        const t = (across(i) - across(inner)) / span;
+        return sum + point(loop[i])[1] - (cornerHeight + t * rise);
+      }, 0) / (path.length - 2);
+      paths.sort((a, b) => heightAboveChord(b) - heightAboveChord(a));
+      const [upper, lower] = paths;
+      upperEdges.push(upper.length - 1);
+      return [...upper, ...lower.slice(1, -1).reverse()].map(i => point(loop[i]));
     });
     const axes = [0, 1, 2];
     return {
       count: points.map(loop => loop.length),
+      upperEdges,
       points: new Float32Array(points.flatMap(loop => loop.flatMap(point => Array.from(point)))),
       low: points.flatMap(loop => axes.map(axis => Math.min(...loop.map(point => point[axis])))),
       high: points.flatMap(loop => axes.map(axis => Math.max(...loop.map(point => point[axis])))),
@@ -416,12 +448,47 @@ async function createEyeCastRenderer(canvas, assets) {
       uniform vec3 uRimPoints[${eyeRims.points.length / 3}];
       uniform vec3 uRimLow[2];
       uniform vec3 uRimHigh[2];
+      uniform bool uRimMask;
+      uniform vec3 uRimSkin;
+      ${withCornerRim ? `
+      uniform ivec2 uRimUpperEdges;
+      uniform vec2 uRimSegments;
+      uniform float uRimFade;
+
+      float cornerTint() {
+        int eye = vBindPosition.x > 0.0 ? 0 : 1;
+        float reach = uRimFade;
+        if (all(equal(uRimSegments, vec2(0.0)))
+            || any(lessThan(vBindPosition, uRimLow[eye] - reach))
+            || any(greaterThan(vBindPosition, uRimHigh[eye] + reach))) return 0.0;
+        int start = eye == 0 ? 0 : ${eyeRims.count[0]};
+        int count = eye == 0 ? ${eyeRims.count[0]} : ${eyeRims.count[1]};
+        float nearest = reach * reach;
+        float alongLid = 0.0;
+        for (int i = 0; i < count; ++i) {
+          vec3 a = uRimPoints[start + i];
+          vec3 edge = uRimPoints[start + (i + 1) % count] - a;
+          vec3 relative = vBindPosition - a;
+          float t = clamp(dot(relative, edge) / dot(edge, edge), 0.0, 1.0);
+          vec3 delta = relative - t * edge;
+          float squared = dot(delta, delta);
+          if (squared >= nearest) continue;
+          nearest = squared;
+          int upperEdges = uRimUpperEdges[eye];
+          bool upper = i < upperEdges;
+          float progress = float(upper ? i : i - upperEdges) + t;
+          float total = float(upper ? upperEdges : count - upperEdges);
+          float fromCorner = min(progress, total - progress);
+          float extent = upper ? uRimSegments.x : uRimSegments.y;
+          alongLid = extent > 0.0 ? 1.0 - smoothstep(0.0, extent, fromCorner) : 0.0;
+        }
+        return 0.87 * alongLid * (1.0 - smoothstep(0.00028, reach, sqrt(nearest)));
+      }
+      ` : `
       uniform mat3 uRimMetric;
       uniform vec3 uRimReach;
       uniform float uRimFade;
       uniform float uRimStrength;
-      uniform bool uRimMask;
-      uniform vec3 uRimSkin;
       uniform vec4 uRimAccent;
 
       vec2 rimDistances() {
@@ -456,6 +523,7 @@ async function createEyeCastRenderer(canvas, assets) {
         }
         return sqrt(squared);
       }
+      `}
     ` : ""}
     out vec4 outputColor;
 
@@ -513,6 +581,11 @@ async function createEyeCastRenderer(canvas, assets) {
         float diffuse = max(dot(normal, normalize(vec3(0.35, 0.62, -0.75))), 0.0);
         ${withEyeRim ? `
           float light = 0.63 + 0.37 * diffuse;
+          ${withCornerRim ? `
+          float amount = cornerTint();
+          vec3 skin = mix(srgb(uRimSkin * light), srgb(vec3(light)), amount);
+          outputColor = vec4(uRimMask ? vec3(amount) : skin, 1.0);
+          ` : `
           vec2 distance = rimDistances();
           float amount = uRimStrength * (1.0 - smoothstep(0.00035, uRimFade, distance.x));
           // The skin mesh clips the line at the aperture. Use bind-space distance
@@ -523,6 +596,7 @@ async function createEyeCastRenderer(canvas, assets) {
           vec3 skin = mix(srgb(uRimSkin * light), srgb(vec3(light)), amount);
           if (accent > 0.0) skin = mix(skin, srgb(uRimAccent.rgb * light), accent);
           outputColor = vec4(uRimMask ? vec3(max(amount, accent)) : skin, 1.0);
+          `}
         ` : `
           vec3 skin = vec3(0.76, 0.48, 0.40) * (0.63 + 0.37 * diffuse);
           outputColor = vec4(srgb(skin), 1.0);
@@ -571,7 +645,7 @@ async function createEyeCastRenderer(canvas, assets) {
   const highlightsLocation = gl.getUniformLocation(program, "uHighlights[0]");
   const highlightData = new Float32Array(maxHighlights * 3);
   const rimUniforms = withEyeRim ? Object.fromEntries([
-    "Metric", "Reach", "Fade", "Strength", "Mask", "Accent",
+    "Mask", "Fade", ...(withCornerRim ? ["UpperEdges", "Segments"] : ["Metric", "Reach", "Strength", "Accent"]),
   ].map(name => [name, gl.getUniformLocation(program, "uRim" + name)])) : null;
   const blinkUniforms = withBlink ? {
     amount: gl.getUniformLocation(program, "uBlink"),
@@ -612,6 +686,7 @@ async function createEyeCastRenderer(canvas, assets) {
     gl.uniform3fv(gl.getUniformLocation(program, "uRimLow[0]"), eyeRims.low);
     gl.uniform3fv(gl.getUniformLocation(program, "uRimHigh[0]"), eyeRims.high);
     gl.uniform3fv(gl.getUniformLocation(program, "uRimSkin"), linearTint("#daab93"));
+    if (withCornerRim) gl.uniform2i(rimUniforms.UpperEdges, ...eyeRims.upperEdges);
   }
   const face = mesh(faceData);
   const strokes = readStrokes(curves);
@@ -829,7 +904,11 @@ async function createEyeCastRenderer(canvas, assets) {
       gl.uniform1f(blinkUniforms.recess, 0);
     }
     gl.uniform1i(uniforms.Layer, 0);
-    if (rimUniforms) {
+    if (rimUniforms) gl.uniform1i(rimUniforms.Mask, state.rimMask ? 1 : 0);
+    if (withCornerRim) {
+      gl.uniform2f(rimUniforms.Segments, ...state.rimSegments);
+      gl.uniform1f(rimUniforms.Fade, state.rimFade);
+    } else if (rimUniforms) {
       const rim = state.rim;
       const { xScale, yScale, zScale, rotationZ } = rim;
       const angle = rotationZ * Math.PI / 180;
@@ -851,7 +930,6 @@ async function createEyeCastRenderer(canvas, assets) {
         Math.max(lineReach, fade * Math.hypot(sin * xScale, cos * yScale)));
       gl.uniform1f(rimUniforms.Fade, fade);
       gl.uniform1f(rimUniforms.Strength, rim.strength);
-      gl.uniform1i(rimUniforms.Mask, state.rimMask ? 1 : 0);
       if (rim.accent) {
         gl.uniform4f(rimUniforms.Accent, ...linearTint(rim.accent.color), rim.accent.strength);
       } else {
@@ -917,5 +995,9 @@ async function createEyeCastRenderer(canvas, assets) {
     }
   }
 
-  return { draw, screenPoint, highlightPoint, highlightRadius, gradientDirection };
+  const rimSegmentLimits = withCornerRim ? [
+    Math.floor(Math.min(...eyeRims.upperEdges) / 2),
+    Math.floor(Math.min(...eyeRims.count.map((count, eye) => count - eyeRims.upperEdges[eye])) / 2),
+  ] : null;
+  return { draw, screenPoint, highlightPoint, highlightRadius, gradientDirection, rimSegmentLimits };
 }

@@ -35,6 +35,7 @@ use super::{
     light_sword_pose::LightSwordPose,
     lighting_shadow::Shadow,
     live_butterfly::{self, BUTTERFLIES_PER_SKETCH, Birth, FlightLight, LiveButterfly},
+    locomotion::{self, Locomotion},
     metal_wire,
     mouth_motion::MouthMotion,
     outline_level::OFF_LEVEL,
@@ -543,6 +544,9 @@ pub(super) struct Preview<'a> {
     blend_rig: Animation,
     displayed_pose: RigPose,
     transition: Option<(u64, RigPose)>,
+    locomotion: Locomotion,
+    locomotion_started_ns: Option<u64>,
+    locomotion_target: RigPose,
     light_sword_pose: LightSwordPose,
     light_sword: Option<LightSwordScene>,
     saiyajin_pose: SaiyajinPose,
@@ -573,6 +577,7 @@ pub(super) struct Preview<'a> {
     iris: EyeSprite,
     eyes: EyeMotion,
     mouth: MouthMotion,
+    talking: Option<crate::speech_playback::SpeechPlayback>,
     expressions: FaceExpressions,
     pupil: pupil::Transition,
     hair_enabled: bool,
@@ -631,6 +636,7 @@ impl<'a> Preview<'a> {
             .transpose()?;
         let mut blend_rig = Animation::procedural(glb, &super::MATERIALS)?;
         let light_sword_pose = LightSwordPose::new(glb, &mut blend_rig)?;
+        let locomotion = Locomotion::new(glb, &mut blend_rig)?;
         let mut saiyajin_pose = SaiyajinPose::new(glb)?;
         let portrait_hips = blend_rig
             .hips_joint()
@@ -947,6 +953,9 @@ impl<'a> Preview<'a> {
             blend_rig,
             displayed_pose: RigPose::default(),
             transition: None,
+            locomotion,
+            locomotion_started_ns: None,
+            locomotion_target: RigPose::default(),
             light_sword_pose,
             light_sword: None,
             saiyajin_pose,
@@ -977,6 +986,7 @@ impl<'a> Preview<'a> {
             iris,
             eyes,
             mouth,
+            talking: None,
             expressions,
             pupil: pupil::Transition::default(),
             hair_enabled: true,
@@ -1272,8 +1282,76 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn toggle_mouth(&mut self, now_ns: u64) {
+        if self.talking.is_some() {
+            return;
+        }
         let open = self.mouth.toggle(now_ns);
         report(format_args!("avatar mouth open={open}"));
+    }
+
+    pub(super) fn toggle_talking(&mut self, elapsed_ns: u64) {
+        if self.talking.is_some() {
+            self.stop_talking(elapsed_ns);
+        } else if !self.light_sword_active()
+            && !self.saiyajin_active()
+            && !self.butterfly_active()
+            && !self.plask_active()
+            && !self.displayed_pose.joints.is_empty()
+        {
+            self.blend_rig.blend_pose(
+                &self.displayed_pose,
+                &self.displayed_pose.joints,
+                self.displayed_pose.offset,
+                0.0,
+            );
+            self.clock.select(true, elapsed_ns);
+            self.transition = None;
+            self.previous_pose = None;
+            self.talking = Some(crate::speech_playback::SpeechPlayback::new());
+            report(format_args!("avatar mode=talking source=key-3"));
+        }
+    }
+
+    pub(super) fn locomotion_active(&self) -> bool {
+        self.locomotion_started_ns.is_some()
+    }
+
+    pub(super) fn locomotion_finished(&self, elapsed_ns: u64) -> bool {
+        self.locomotion_started_ns
+            .is_some_and(|start| elapsed_ns.saturating_sub(start) >= locomotion::DURATION_NS)
+    }
+
+    pub(super) fn start_locomotion(&mut self, elapsed_ns: u64) -> bool {
+        if self.light_sword_active()
+            || self.saiyajin_active()
+            || self.butterfly_active()
+            || self.plask_active()
+            || self.displayed_pose.joints.is_empty()
+        {
+            return false;
+        }
+        self.stop_talking(elapsed_ns);
+        self.locomotion_started_ns = Some(elapsed_ns);
+        self.clock.select(true, elapsed_ns);
+        self.blend_from_displayed(elapsed_ns);
+        report(format_args!("avatar mode=locomotion source=key-4"));
+        true
+    }
+
+    pub(super) fn stop_locomotion(&mut self, elapsed_ns: u64) {
+        if self.locomotion_started_ns.take().is_some() {
+            self.clock.select(self.dance_clue.is_some(), elapsed_ns);
+            self.blend_from_displayed(elapsed_ns);
+            report(format_args!("avatar mode=locomotion-exit"));
+        }
+    }
+
+    pub(super) fn stop_talking(&mut self, elapsed_ns: u64) {
+        if self.talking.take().is_some() {
+            self.clock.select(self.dance_clue.is_some(), elapsed_ns);
+            self.blend_from_displayed(elapsed_ns);
+            report(format_args!("avatar mode=talking-exit"));
+        }
     }
 
     pub(super) fn request_expression(&mut self) {
@@ -1289,6 +1367,9 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn sync_motion(&mut self, elapsed_ns: u64, butterfly_requested: bool) -> Framing {
+        if self.talking.is_some() || self.locomotion_active() {
+            return self.current_framing();
+        }
         if self.light_sword.is_some() {
             return SWORD_FRAMING;
         }
@@ -1407,7 +1488,9 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn pose(&self, elapsed_ns: u64, now_ns: u64) -> (usize, &'static str) {
-        if let Some(scene) = &self.light_sword {
+        if let Some(start) = self.locomotion_started_ns {
+            (0, locomotion::phase(elapsed_ns.saturating_sub(start)))
+        } else if let Some(scene) = &self.light_sword {
             let phase = match elapsed_ns.saturating_sub(scene.started_ns) {
                 t if t < light_sword::FLIGHT_START_NS => "Light sword reach",
                 t if t < light_sword::GRIP_NS => "Light sword pull",
@@ -1436,6 +1519,10 @@ impl<'a> Preview<'a> {
             let tick = ((elapsed_ns - start) * u64::from(super::HZ) / SECOND_NS) as usize;
             let index = butterfly.frame(tick);
             (index, butterfly.phase(index))
+        } else if self.talking.is_some() {
+            let tick =
+                (self.clock.motion_time(elapsed_ns) * u64::from(super::HZ) / SECOND_NS) as usize;
+            (self.motion.frame(tick), "Talking")
         } else if let (Some((dance, _)), Some(snapshot)) = (&self.lico, &self.dance_clue) {
             let time = now_ns.saturating_sub(snapshot.started_ns);
             let tick = (time.saturating_mul(u64::from(super::HZ)) / SECOND_NS) as usize;
@@ -1535,12 +1622,18 @@ impl<'a> Preview<'a> {
             _ => &mut self.motion,
         };
         let frame_count = motion.frame_count();
+        let talking = self.talking.is_some();
+        let locomotion = self.locomotion_started_ns;
         let opening = matches!(motion, Motion::Reel(reel) if reel.is_opening());
         let reel_knees = matches!(motion, Motion::Reel(reel) if reel.corrects_knees(frame));
-        let dance_clue = self
-            .dance_clue
-            .as_ref()
-            .filter(|_| !plask_active && !butterfly && saiyajin.is_none() && sword_scene.is_none());
+        let dance_clue = self.dance_clue.as_ref().filter(|_| {
+            !talking
+                && locomotion.is_none()
+                && !plask_active
+                && !butterfly
+                && saiyajin.is_none()
+                && sword_scene.is_none()
+        });
         let dancing = dance_clue.is_some();
         if self
             .transition
@@ -1574,7 +1667,23 @@ impl<'a> Preview<'a> {
         let pose_started = clock::monotonic_nanos();
         let floor_center = light_sword::floor_center(SWORD_FLOOR_POINT);
         let mut sword_grip = None;
-        let sampled = if let Some(scene) = sword_scene {
+        let sampled = if talking {
+            None
+        } else if let Some(start) = locomotion {
+            self.locomotion
+                .apply(&mut self.blend_rig, elapsed_ns.saturating_sub(start));
+            if let Some((transition, from)) = &self.transition {
+                self.locomotion_target
+                    .save(self.blend_rig.joint_transforms(), Vec3::ZERO);
+                self.blend_rig.blend_pose(
+                    from,
+                    &self.locomotion_target.joints,
+                    Vec3::ZERO,
+                    ramp(elapsed_ns, *transition, MODE_BLEND_NS),
+                );
+            }
+            None
+        } else if let Some(scene) = sword_scene {
             let elapsed = elapsed_ns.saturating_sub(scene.started_ns);
             let grip = self.light_sword_pose.apply(
                 &mut self.blend_rig,
@@ -1695,6 +1804,8 @@ impl<'a> Preview<'a> {
         let hair_started = clock::monotonic_nanos();
         if self.hair_enabled {
             let loop_blend = if opening
+                || talking
+                || locomotion.is_some()
                 || plask_active
                 || dancing
                 || self.transition.is_some()
@@ -2049,6 +2160,7 @@ impl<'a> Preview<'a> {
         let skin = self.skin_materials.as_deref();
         let skin_started = clock::monotonic_nanos();
         let mouth_opening = self.mouth.amount(now_ns);
+        let speech_shape = self.talking.as_mut().map(|speech| speech.sample());
         let position_at = |index| {
             let position = self.eyes.position(
                 index,
@@ -2062,7 +2174,10 @@ impl<'a> Preview<'a> {
                 pose.head_from_bind,
                 expression,
                 eyes.blink,
-                (mouth_opening, self.mouth.delta(index, mouth_opening)),
+                match speech_shape {
+                    Some(shape) => (1.0, self.mouth.speech_delta(index, shape)),
+                    None => (mouth_opening, self.mouth.delta(index, mouth_opening)),
+                },
             )
         };
         let hair_start = self.mesh.material_vertices[2].start;

@@ -29,13 +29,11 @@
   .slider { display: grid; grid-template-columns: 1fr auto; gap: 3px 8px; align-items: baseline; }
   .slider input { grid-column: 1 / -1; width: 100%; margin: 0; accent-color: var(--accent); }
   .slider output { color: var(--muted); font-variant-numeric: tabular-nums; }
-  .choice { display: grid; gap: 3px; align-content: start; }
   .actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 15px; }
   .check { display: flex; align-items: center; gap: 6px; cursor: pointer; }
   .check input { accent-color: var(--accent); margin: 0; }
-  button, select, textarea { font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d; }
+  button, textarea { font: inherit; color: inherit; border: 1px solid #625173; border-radius: 6px; background: #30263d; }
   button { min-height: 34px; padding: 4px 10px; cursor: pointer; }
-  select { min-height: 34px; padding: 4px 8px; }
   button:hover { background: #433351; }
   :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
   textarea { display: block; width: 100%; margin-top: 8px; min-height: 7em; padding: 7px; }
@@ -50,59 +48,40 @@
 </head>
 <body>
 <header>
-  <h1>Eye rim tint</h1>
-  <p>Compare a thin contour at the eyelid opening and adjust the white fade on the surrounding skin.</p>
+  <h1>Eye corner tint</h1>
+  <p>Set how far the tint travels along each lid and how wide it fades over the surrounding skin.</p>
 </header>
 <main>
   <div class="comparison">
     <figure>
-      <figcaption>Current settings</figcaption>
-      <canvas id="current" aria-label="Current whitening on the native face mesh"></canvas>
+      <figcaption>Full rim</figcaption>
+      <canvas id="current" aria-label="Full rim whitening on the face mesh"></canvas>
     </figure>
     <figure>
-      <figcaption>Adjusted</figcaption>
-      <canvas id="adjusted" aria-label="Adjusted whitening on the native face mesh"></canvas>
+      <figcaption>Eye corners</figcaption>
+      <canvas id="adjusted" aria-label="Corner whitening on the face mesh"></canvas>
     </figure>
   </div>
   <p id="status" role="status">Loading the face mesh…</p>
-  <form aria-label="Eye rim tint controls">
+  <form aria-label="Eye corner tint controls">
     <div class="inputs">
-      <div class="slider"><label for="x-scale">X stretch across the face</label><output for="x-scale"></output>
-        <input id="x-scale" type="range" min=".25" max="4" step=".05" value="4">
+      <div class="slider"><label for="upper">Upper lid</label><output for="upper"></output>
+        <input id="upper" type="range" min="0" max="12" step="1" value="5">
       </div>
-      <div class="slider"><label for="y-scale">Y stretch in depth</label><output for="y-scale"></output>
-        <input id="y-scale" type="range" min=".25" max="4" step=".05" value="3.9">
+      <div class="slider"><label for="lower">Lower lid</label><output for="lower"></output>
+        <input id="lower" type="range" min="0" max="12" step="1" value="10">
       </div>
-      <div class="slider"><label for="z-scale">Z stretch up and down</label><output for="z-scale"></output>
-        <input id="z-scale" type="range" min=".25" max="4" step=".05" value=".8">
-      </div>
-      <div class="slider"><label for="rotation-z">Z rotation, left / right</label><output for="rotation-z"></output>
-        <input id="rotation-z" type="range" min="-180" max="180" step="1" value="-68">
-      </div>
-      <div class="slider"><label for="fade">Fade distance</label><output for="fade"></output>
-        <input id="fade" type="range" min=".5" max="4" step=".05" value="2.2">
-      </div>
-      <div class="slider"><label for="strength">Whitening strength</label><output for="strength"></output>
-        <input id="strength" type="range" min="0" max="100" step="1" value="87">
-      </div>
-      <div class="slider"><label for="yaw">Head turn</label><output for="yaw"></output>
-        <input id="yaw" type="range" min="-35" max="35" step="1" value="0">
-      </div>
-      <div class="choice"><label for="accent">Inner contour</label>
-        <select id="accent">
-          <option value="off">Off</option>
-          <option value="pink" selected>Soft pink</option>
-          <option value="white">Pearl white</option>
-        </select>
+      <div class="slider"><label for="width">Whitening width</label><output for="width"></output>
+        <input id="width" type="range" min=".5" max="4" step=".01" value="3.72">
       </div>
     </div>
     <div class="actions">
       <label class="check"><input id="mask" type="checkbox"> Show tint mask</label>
       <button id="copy" type="button">Copy settings</button>
-      <button id="reset" type="button">Reset to current</button>
+      <button id="reset" type="reset">Reset</button>
       <output id="feedback" role="status"></output>
     </div>
-    <textarea id="settings" aria-label="Adjusted rim settings" readonly hidden></textarea>
+    <textarea id="settings" aria-label="Eye corner settings" readonly hidden></textarea>
   </form>
 </main>
 <script src="eye-cast-renderer.js"></script>
@@ -115,76 +94,55 @@
     atlas: "../../assets/lily-eyes.png",
     curves: "../../assets/eye-highlight-curves.bin",
     lashes: "../../assets/eye-lash-triangles.bin",
-    eyeRimTint: true,
   };
   const canvases = [document.querySelector("#current"), document.querySelector("#adjusted")];
   const form = document.querySelector("form");
   const get = id => document.getElementById(id);
-  const value = id => get(id).valueAsNumber;
+  const lids = ["upper", "lower"];
+  const segments = () => lids.map(id => get(id).valueAsNumber);
+  const width = get("width");
   const baseline = { xScale: 4, yScale: 3.9, zScale: .8, rotationZ: -68, fadeMm: 2.2, strength: .87 };
   const status = get("status");
   let renderers;
   let pending = 0;
 
-  function adjusted() {
-    return {
-      xScale: value("x-scale"), yScale: value("y-scale"), zScale: value("z-scale"),
-      rotationZ: value("rotation-z"), fadeMm: value("fade"), strength: value("strength") / 100,
-      accent: eyeRimAccents[get("accent").value],
-    };
-  }
-
   function update() {
-    const rim = adjusted();
-    const signedAngle = angle => `${angle > 0 ? "+" : ""}${angle}°`;
-    for (const [id, label] of [
-      ["x-scale", `${rim.xScale.toFixed(2)}×`], ["y-scale", `${rim.yScale.toFixed(2)}×`],
-      ["z-scale", `${rim.zScale.toFixed(2)}×`],
-      ["rotation-z", `${signedAngle(rim.rotationZ)} / ${signedAngle(-rim.rotationZ)}`],
-      ["fade", `${rim.fadeMm.toFixed(2)} mm`], ["strength", `${value("strength")}%`],
-      ["yaw", `${value("yaw")}°`],
-    ]) get(id).closest(".slider").querySelector("output").value = label;
+    lids.forEach((id, i) => {
+      const count = segments()[i];
+      get(id).closest(".slider").querySelector("output").value =
+        `${count} ${count === 1 ? "segment" : "segments"}`;
+    });
+    form.querySelector('output[for="width"]').value = `${width.valueAsNumber.toFixed(2)} mm`;
     if (!renderers || pending) return;
     pending = requestAnimationFrame(() => {
       pending = 0;
       const state = {
-        yaw: value("yaw"), rimMask: get("mask").checked,
+        yaw: 0, rimMask: get("mask").checked,
         style: 0, gazeX: 0, gazeY: 0, angle: -1,
         offset: -.21, feather: .55, strength: .76, enabled: true, tint: "#6c527c",
       };
       renderers[0].draw({ ...state, rim: baseline });
-      renderers[1].draw({ ...state, rim: adjusted() });
+      renderers[1].draw({ ...state, rimSegments: segments(), rimFade: width.valueAsNumber / 1000 });
     });
   }
 
   form.addEventListener("submit", event => event.preventDefault());
-  form.addEventListener("input", () => {
+  function clearExport() {
     get("feedback").value = "";
     get("settings").hidden = true;
+  }
+  form.addEventListener("input", () => {
+    clearExport();
     update();
   });
-  get("reset").addEventListener("click", () => {
-    get("x-scale").value = baseline.xScale;
-    get("y-scale").value = baseline.yScale;
-    get("z-scale").value = baseline.zScale;
-    get("rotation-z").value = baseline.rotationZ;
-    get("fade").value = baseline.fadeMm;
-    get("strength").value = baseline.strength * 100;
-    get("accent").value = "off";
-    get("settings").hidden = true;
-    get("feedback").value = "";
-    update();
+  form.addEventListener("reset", () => {
+    clearExport();
+    requestAnimationFrame(update);
   });
   get("copy").addEventListener("click", async () => {
-    const { xScale, yScale, zScale, rotationZ, fadeMm, strength, accent } = adjusted();
-    const text = JSON.stringify({
-      coordinate_space: "blender_z_up",
-      x_scale: xScale, y_scale: yScale, z_scale: zScale, z_rotation_deg: rotationZ,
-      mirror_rotation: true,
-      white_radius_m: .00035,
-      fade_radius_m: Number((fadeMm / 1000).toFixed(6)), strength,
-      ...(accent && { accent }),
-    }, null, 2);
+    const [upper_segments, lower_segments] = segments();
+    const fade_radius_m = Number((width.valueAsNumber / 1000).toFixed(5));
+    const text = JSON.stringify({ upper_segments, lower_segments, fade_radius_m }, null, 2);
     try {
       await navigator.clipboard.writeText(text);
       get("feedback").value = "Settings copied.";
@@ -198,8 +156,10 @@
   });
 
   update();
-  Promise.all(canvases.map(canvas => createEyeCastRenderer(canvas, assets))).then(result => {
+  Promise.all(canvases.map((canvas, i) =>
+    createEyeCastRenderer(canvas, { ...assets, eyeRimTint: i === 0 ? true : "corners" }))).then(result => {
     renderers = result;
+    lids.forEach((id, i) => { get(id).max = renderers[1].rimSegmentLimits[i]; });
     status.textContent = "";
     const resize = new ResizeObserver(update);
     canvases.forEach(canvas => resize.observe(canvas));

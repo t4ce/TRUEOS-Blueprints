@@ -97,8 +97,11 @@ Clients can set a nonzero `spirit_turn` on speech and cue requests when the serv
 advertises `spirit_talk`. Native playback signals Spirit after the first PCM write.
 `POST /cue` with `{"cue":"end","spirit_turn":1}` lets a turn end silently after its
 queued audio drains. The `abort` cue does the same for an interrupted or failed
-turn and drops its pending gestures. Without `spirit_turn`, speech and `done`
-remain audio-only.
+turn and drops its pending gestures. Without `spirit_turn`, playback skips
+the Spirit gestures.
+PTTS also supplies prepared text and PCM frame ranges for Emomodel's talking
+mode over the native playback interface. Intro and completion cues have no
+speech timing data.
 MP3 decoding happens at build time with the host-only decoder; native playback
 uses embedded stereo s16le/48 kHz PCM with no runtime codec or downloads.
 The native clip's 120-second limit includes its intro.

@@ -348,8 +348,17 @@ Press `J` in the live avatar window to open or close the mouth over 220 ms.
 The lips, chin, teeth, and mouth interior use AvatarSample_B's stock
 `Fcl_MTH_Close` and `Fcl_MTH_A` shapes. Holding the mouth open takes priority
 over the mouth part of the reaction.
+Press top-row `3` to hold the body pose and follow live PTTS speech with the
+authored A, E, I, O and U shapes. This uses the TRUEOS audio playback clock
+and works with Codex read-aloud. Timing starts from the text and adjusts to
+the measured audio duration as PTTS generates it. The mouth closes at pauses
+and at the end of playback. Press `3` again to resume the motion reel.
+Press top-row `4` for a 7.5-second in-place walk, run, and walk cycle. The
+camera temporarily switches to full pose. Press `4` again to return early.
 To regenerate the mouth offsets, run `python3 tools/build_mouth_motion.py`
 with the original baked AvatarSample_B VRM used to derive the embedded mesh.
+Run `python3 tools/build_mouth_vowels.py /path/to/official-AvatarSample_B.vrm`
+to regenerate the extra speech vowel offsets.
 `tools/build_face_expressions.py` transfers the five emotions from the same
 baked VRM. `tools/build_expression_curves.py` uses Blender and the original
 VRM 1.0 to adapt them to the replacement brows and lid strokes.
@@ -366,10 +375,11 @@ front ear normals. Both ears sample the same texture, using reflected UVs on
 the opposite side.
 
 Skin, Reel, and Butterfly shade the face through the shared skin-light lookup.
-The Face Skin around each eye opening has a narrow white cosmetic tint. It
-fades into the surrounding skin and follows the eyelids during blinks.
-Adjust the three stretches and Z rotation or compare pink and white contours
-at the eyelid opening in the [eye rim tint study](studies/eyes/eye-rim-tint.html).
+The white tint starts at the inner and outer corners of each eye. It fades
+along five upper-lid and ten lower-lid segments with a 3.72 mm falloff into
+the skin. The tint follows the eyelids during blinks.
+The [eye corner tint study](studies/eyes/eye-rim-tint.html) compares those
+settings with the former full-rim tint and lets you adjust the three values.
 The native renderer and eye studies follow the hand-shaped Face Skin eye
 openings, with 48 edges per eye. Blink and expression offsets cover the
 added eyelid vertices.

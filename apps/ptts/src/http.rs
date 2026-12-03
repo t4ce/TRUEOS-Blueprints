@@ -142,7 +142,11 @@ pub struct SpeechResult {
 pub enum SpeechAudio<'a> {
     /// Prepared, speakable text exists; start the intro before Lily/inference.
     Start,
+    #[cfg(target_os = "trueos")]
+    Chunk(&'a str),
     Pcm(&'a [f32]),
+    #[cfg(target_os = "trueos")]
+    ChunkEnd,
 }
 impl SpeechModel {
     pub fn load() -> Result<Self> {
@@ -191,6 +195,8 @@ impl SpeechModel {
         let mut total_samples = 0;
         let mut first_pcm_ms = None;
         for chunk in &chunks {
+            #[cfg(target_os = "trueos")]
+            on_audio(SpeechAudio::Chunk(&chunk.text))?;
             self.engine.generate_with_limits(
                 &chunk.tokens,
                 temperature,
@@ -208,6 +214,8 @@ impl SpeechModel {
                     Ok(())
                 },
             )?;
+            #[cfg(target_os = "trueos")]
+            on_audio(SpeechAudio::ChunkEnd)?;
         }
         Ok(SpeechResult {
             samples: total_samples,
@@ -301,7 +309,15 @@ pub fn serve(port: u16, host_wav_dir: Option<PathBuf>) -> Result<()> {
                                     }
                                     Ok(())
                                 }
+                                SpeechAudio::Chunk(text) => {
+                                    playback.begin_spoken_chunk(text);
+                                    Ok(())
+                                }
                                 SpeechAudio::Pcm(samples) => playback.push(samples),
+                                SpeechAudio::ChunkEnd => {
+                                    playback.end_spoken_chunk();
+                                    Ok(())
+                                }
                             })?;
                         playback.finish()?;
                         if let Some(id) = playback.completed_stream() {
