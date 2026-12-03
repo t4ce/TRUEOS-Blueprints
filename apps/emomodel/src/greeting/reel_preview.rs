@@ -30,7 +30,7 @@ use super::{
     hair_stars::{self, HairStars},
     hairband::{self, Hairband},
     hand_contact::HandProbe,
-    hybrid_skin::HybridSkin,
+    hybrid_skin::{HybridSkin, POSITION_BYTES},
     lico_graph::{DanceClueSnapshot, Observer},
     light_sword,
     light_sword_pose::LightSwordPose,
@@ -40,16 +40,17 @@ use super::{
     metal_wire,
     mouth_motion::MouthMotion,
     outline_level::OFF_LEVEL,
+    poke_ball,
     pupil::{self, Stage},
     reel::{GROUND_Y, PlacedPose, Reel},
-    reel_draw::{ReelDraw, VERTEX_BYTES},
+    reel_draw::{PackedSkinDraw, ReelDraw, VERTEX_BYTES},
     reel_hair::{LiveHair, Reset as HairReset},
     report,
     saiyajin_aura::{self, Aura},
     saiyajin_cloud,
     saiyajin_pose::SaiyajinPose,
     saiyajin_ride,
-    singularity::{self, MARKER_EDGES, Singularity},
+    singularity::Scene as SingularityScene,
     skin_contour::SkinContour,
     skin_study::{self, Lighting, Material},
     skirt_heart,
@@ -111,6 +112,7 @@ const ACCESSORY_COLOR_ROW: usize = HAIRBAND_ROW + hairband::HEIGHT;
 const CROSS_COLOR_COLUMNS: [usize; 2] = [0, sky_palette::WIDTH];
 const WHITE_COLOR_COLUMN: usize = 2 * sky_palette::WIDTH;
 const NAVY_COLOR_COLUMN: usize = WHITE_COLOR_COLUMN + sky_palette::WIDTH;
+const POKE_BALL_COLOR_COLUMN: usize = NAVY_COLOR_COLUMN + sky_palette::WIDTH;
 const CONTACT_ROW: usize = ACCESSORY_COLOR_ROW + sky_palette::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
@@ -119,7 +121,7 @@ const SHORT_HAIR_COLOR_ROW: usize = HAIR_PALETTE_ROW + 1;
 // Keep the cast tiles together in the free rows below the hair palettes.
 const EYE_CAST_ROW: usize = 303;
 const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::SIZE + 1];
-const DRESS_COLUMN: usize = (SINGULARITY_SLOT + 1) * 4;
+const DRESS_COLUMN: usize = (WINDOW_EMITTER_SLOT + 1) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
 const ORAL_MATERIAL_ROW: usize = 3;
@@ -151,7 +153,6 @@ const SWORD_HILT_SLOT: usize = LIVE_OUTLINE_SLOT + MAX_LIVE_BUTTERFLIES;
 const SWORD_BLADE_SLOT: usize = SWORD_HILT_SLOT + 1;
 const WINDOW_PANEL_SLOT: usize = SWORD_BLADE_SLOT + 1;
 const WINDOW_EMITTER_SLOT: usize = WINDOW_PANEL_SLOT + 1;
-const SINGULARITY_SLOT: usize = WINDOW_EMITTER_SLOT + 1;
 const LIVE_VERTICES: usize = MAX_LIVE_BUTTERFLIES * 3 * live_butterfly::MAX_TRIANGLES;
 const FIREFLY_DEPTH_TRAVEL: f32 = 1.6;
 const SUN_SWEEP_TRAVERSE_SECONDS: f64 = 4.0;
@@ -568,7 +569,8 @@ pub(super) struct Preview<'a> {
     locomotion_target: RigPose,
     light_sword_pose: LightSwordPose,
     light_sword: Option<LightSwordScene>,
-    singularity_started_ns: Option<u64>,
+    singularity: Option<SingularityScene>,
+    poke_ball: poke_ball::Mesh,
     saiyajin_pose: SaiyajinPose,
     saiyajin: Option<Saiyajin>,
     saiyajin_return: Option<SaiyajinReturn>,
@@ -618,6 +620,7 @@ pub(super) struct Preview<'a> {
     cross_palettes: [sky_palette::Palette; 2],
     white_palette: sky_palette::Palette,
     navy_palette: sky_palette::Palette,
+    poke_ball_palettes: Vec<sky_palette::Palette>,
     dress: Dress,
     dress_ramp: Vec<u8>,
     dress_firefly_palette: sky_palette::Palette,
@@ -805,6 +808,17 @@ impl<'a> Preview<'a> {
             &compact_indices,
             geometry_vertices,
         );
+        let poke_ball = poke_ball::Mesh::load()?;
+        ensure!(
+            POKE_BALL_COLOR_COLUMN + poke_ball.colors.len() * sky_palette::WIDTH <= ATLAS_WIDTHS[0],
+            "Poké Ball color palettes exceed the accessory atlas",
+        );
+        let poke_ball_palettes = poke_ball
+            .colors
+            .iter()
+            .copied()
+            .map(sky_palette::Palette::for_surface)
+            .collect();
         let vertex_count = geometry_vertices as usize
             + nail_outlines.len() * NAIL_OUTLINE_VERTICES
             + strand_count * back_hair::LIVE_VERTICES_PER_GUIDE
@@ -814,7 +828,7 @@ impl<'a> Preview<'a> {
             + 4 * floor::CONTACTS
             + 2 * stroke_pairs
             + SPARK_VERTICES
-            + 1 + MARKER_EDGES
+            + poke_ball.vertices.len()
             + light_sword::VERTEX_CAPACITY
             + window_light::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
@@ -827,7 +841,7 @@ impl<'a> Preview<'a> {
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
-            + 3 * MARKER_EDGES
+            + poke_ball.indices.len()
             + light_sword::INDEX_CAPACITY
             + window_light::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
@@ -911,7 +925,7 @@ impl<'a> Preview<'a> {
             4 * MAX_ATLAS_WIDTH * HAIR_TEXTURE_ROW,
             &hair_texture,
         )?;
-        let live_skin = if draw.supports_live_skin() {
+        let live_skin = if draw.supports_packed_skin() {
             let [face, body, hair, oral] = mesh.material_vertices.as_slice() else {
                 anyhow::bail!("unexpected live skin material layout");
             };
@@ -931,11 +945,16 @@ impl<'a> Preview<'a> {
             ) {
                 Ok(skin) => Some(skin),
                 Err(error) => {
-                    report(format_args!("avatar GPU bind unavailable: {error:#}"));
+                    report(format_args!(
+                        "avatar skinning mode=cpu reason=gpu-bind: {error:#}"
+                    ));
                     None
                 }
             }
         } else {
+            report(format_args!(
+                "avatar skinning mode=cpu reason=packed-skin-unavailable"
+            ));
             None
         };
         if studying_skin {
@@ -986,7 +1005,8 @@ impl<'a> Preview<'a> {
             locomotion_target: RigPose::default(),
             light_sword_pose,
             light_sword: None,
-            singularity_started_ns: None,
+            singularity: None,
+            poke_ball,
             saiyajin_pose,
             saiyajin: None,
             saiyajin_return: None,
@@ -1036,6 +1056,7 @@ impl<'a> Preview<'a> {
             cross_palettes: hair_crosses::COLORS.map(sky_palette::Palette::for_surface),
             white_palette: sky_palette::Palette::for_surface(floor_material::WHITE_SRGB),
             navy_palette: sky_palette::Palette::for_surface(floor_material::SAIYAJIN_SOCK_SRGB),
+            poke_ball_palettes,
             dress,
             dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
             dress_firefly_palette: sky_palette::Palette::for_firefly(dress::PINK),
@@ -1054,14 +1075,40 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn enable_live_skin(&mut self, window: u32) {
-        if let Some(skin) = &self.live_skin
-            && let Err(code) = self
+        if let Some(skin) = &self.live_skin {
+            match self
                 .draw
                 .create_live_skin(window, &skin.bind, skin.joint_count)
-        {
-            report(format_args!("avatar GPU skin registration failed: {code}"));
-            self.live_skin = None;
+            {
+                Ok(()) => report(format_args!(
+                    "avatar skinning mode=gpu-packed gpu_xyz_rows={} omitted_xyz_bytes={}",
+                    skin.layout().omitted_bytes() / POSITION_BYTES,
+                    skin.layout().omitted_bytes()
+                )),
+                Err(code) => {
+                    report(format_args!(
+                        "avatar skinning mode=cpu reason=gpu-registration code={code}"
+                    ));
+                    self.live_skin = None;
+                }
+            }
         }
+    }
+
+    pub(super) fn skinning_status(&self) -> &'static str {
+        if self.singularity.is_some() {
+            "CPU (Singularity)"
+        } else if self.live_skin.is_some() {
+            "GPU packed"
+        } else if self.draw.supports_packed_skin() {
+            "CPU (registration)"
+        } else {
+            "CPU (device)"
+        }
+    }
+
+    pub(super) fn skinning_fallback_active(&self) -> bool {
+        self.live_skin.is_none() && self.singularity.is_none()
     }
 
     pub(super) fn set_dress(&mut self, visible: bool) {
@@ -1315,7 +1362,7 @@ impl<'a> Preview<'a> {
     }
 
     pub(super) fn set_singularity(&mut self, started_ns: Option<u64>) {
-        self.singularity_started_ns = started_ns;
+        self.singularity = started_ns.map(SingularityScene::new);
         report(format_args!(
             "avatar singularity active={}",
             started_ns.is_some()
@@ -1539,11 +1586,12 @@ impl<'a> Preview<'a> {
         samples: u8,
         levels: Levels,
         outline_level: u8,
+        report_stage: impl FnOnce(u64, super::StageWork, Option<usize>),
     ) -> Result<(super::RenderWork, ObserverPose, RetainedCamera), i32> {
         let info = surface.info();
         let stage_started = clock::monotonic_nanos();
         let mut phases = super::StageWork::default();
-        let (extent, camera_pose, camera) = match self.stage(
+        let staged = self.stage(
             lens,
             sample_camera,
             hair_pan,
@@ -1554,14 +1602,25 @@ impl<'a> Preview<'a> {
             levels,
             outline_level,
             &mut phases,
-        ) {
+        );
+        let stage_ns = clock::monotonic_nanos() - stage_started;
+        // Native live skinning would overwrite the warped body vertices.
+        let packed_skin = self
+            .live_skin
+            .as_ref()
+            .filter(|_| self.singularity.is_none());
+        let geometry_rows = staged.as_ref().ok().map(|_| {
+            let omitted = packed_skin.map_or(0, |skin| skin.layout().omitted_bytes());
+            (self.vertices.len() + omitted) / VERTEX_BYTES
+        });
+        report_stage(stage_ns, phases, geometry_rows);
+        let (extent, camera_pose, camera) = match staged {
             Ok(staged) => staged,
             Err(error) => {
                 report(format_args!("prepare reel frame {frame}: {error:#}"));
                 return Err(-5);
             }
         };
-        let stage_ns = clock::monotonic_nanos() - stage_started;
         let gpu_call_ns = self.draw.submit(
             surface,
             &self.vertices,
@@ -1570,11 +1629,11 @@ impl<'a> Preview<'a> {
             extent,
             samples,
             self.lighting_experiments.face_texture,
-            self.live_skin
-                .as_ref()
-                // Native live skinning would overwrite the warped body vertices.
-                .filter(|_| self.singularity_started_ns.is_none())
-                .map(|skin| (skin.palette(), &camera.view_projection)),
+            packed_skin.map(|skin| PackedSkinDraw {
+                palette: skin.palette(),
+                view_projection: &camera.view_projection,
+                layout: skin.layout(),
+            }),
         )?;
         let work = super::RenderWork {
             stage_ns,
@@ -1781,13 +1840,11 @@ impl<'a> Preview<'a> {
         };
         self.displayed_pose
             .save(pose.joint_world, pose.world_offset);
-        if self.singularity_started_ns.is_none()
+        if self.singularity.is_none()
             && let Some(skin) = &mut self.live_skin
-            && let Err(error) =
-                skin.stage_palette(pose.joint_world, pose.world_offset, corrected_knees)
         {
-            report(format_args!("avatar GPU pose unavailable: {error:#}"));
-            self.live_skin = None;
+            skin.stage_palette(pose.joint_world, pose.world_offset, corrected_knees)
+                .context("stage required GPU pose")?;
         }
         let sword = sword_grip.map(|(elapsed, mut grip)| {
             grip.center += pose.world_offset;
@@ -1876,7 +1933,7 @@ impl<'a> Preview<'a> {
 
         let [[left_heel, left_toe], [right_heel, right_toe]] =
             self.feet.sample(pose.positions).map(|foot| foot.points());
-        let singularity = self.singularity_started_ns.map(|start| {
+        let singularity = self.singularity.as_ref().map(|scene| {
             let hips = pose.joint_world[self.portrait_hips].w_axis.truncate() + pose.world_offset;
             let feet_y = left_heel
                 .0
@@ -1887,7 +1944,7 @@ impl<'a> Preview<'a> {
             let head = pose
                 .head_from_bind
                 .transform_point3(Vec3::new(0.0, 1.52, -0.015));
-            Singularity::orbit(now_ns.saturating_sub(start), hips, feet_y, head.y)
+            scene.sample(now_ns, hips, feet_y, head.y)
         });
         self.live_butterflies
             .retain(|butterfly| !butterfly.has_departed(now_ns));
@@ -1896,7 +1953,9 @@ impl<'a> Preview<'a> {
         let eyes = self.eyes.sample(
             now_ns,
             &pose,
-            GazeMode::Idle,
+            singularity.as_ref().map_or(GazeMode::Idle, |point| {
+                GazeMode::track_world(&pose, point.center())
+            }),
             GAZE_TRANSITION,
             expression.gaze(),
         );
@@ -2025,6 +2084,11 @@ impl<'a> Preview<'a> {
         if saiyajin_socks {
             self.navy_palette.update(sky.key, firefly_colors);
         }
+        if singularity.is_some() {
+            for palette in &mut self.poke_ball_palettes {
+                palette.update(sky.key, firefly_colors);
+            }
+        }
         let skin_palette = &self.sky_palette;
         let scalp_palette = &self.scalp_palette;
         let curl_accent_palette = &self.curl_accent_palette;
@@ -2076,6 +2140,14 @@ impl<'a> Preview<'a> {
                 .zip(&self.cross_palettes)
                 .chain([(WHITE_COLOR_COLUMN, &self.white_palette)])
                 .chain(saiyajin_socks.then_some((NAVY_COLOR_COLUMN, &self.navy_palette)))
+                .chain(singularity.iter().flat_map(|_| {
+                    self.poke_ball_palettes
+                        .iter()
+                        .enumerate()
+                        .map(|(index, palette)| {
+                            (POKE_BALL_COLOR_COLUMN + index * sky_palette::WIDTH, palette)
+                        })
+                }))
                 .map(|(column, palette)| {
                     (
                         column,
@@ -2114,14 +2186,6 @@ impl<'a> Preview<'a> {
                 stride,
                 WINDOW_EMITTER_SLOT,
                 window_light::EMITTER_COLOR,
-            );
-        }
-        if singularity.is_some() {
-            set_swatch(
-                &mut self.texture,
-                stride,
-                SINGULARITY_SLOT,
-                singularity::MARKER_COLOR,
             );
         }
         if let Some(color) = ink_color {
@@ -2327,10 +2391,22 @@ impl<'a> Preview<'a> {
                 [column, EYE_ROW],
             )
         };
+        let layout = self
+            .live_skin
+            .as_ref()
+            .filter(|_| self.singularity.is_none())
+            .map(HybridSkin::layout)
+            .unwrap_or_default();
         self.vertices.clear();
         let output = &mut self.vertices;
+        let mut logical_vertices = 0;
         let mut append = |position: Vec3, uv: [f32; 2]| {
-            append_clip_vertex(output, project(view_projection, position), uv);
+            if layout.has_gpu_position(logical_vertices) {
+                output.extend_from_slice(uv.map(f32::to_le_bytes).as_flattened());
+            } else {
+                append_clip_vertex(output, project(view_projection, position), uv);
+            }
+            logical_vertices += 1;
         };
         let hair_uv = |[x, y]: [f32; 2]| {
             [
@@ -2590,7 +2666,8 @@ impl<'a> Preview<'a> {
             append(position, uv);
         }
         ensure!(
-            output.len() == self.geometry_vertices as usize * VERTEX_BYTES,
+            logical_vertices == self.geometry_vertices as usize
+                && output.len() == layout.byte_offset(logical_vertices),
             "fixed avatar vertex count differs from the index base"
         );
         self.indices.truncate(self.geometry_index_bytes);
@@ -2610,10 +2687,12 @@ impl<'a> Preview<'a> {
                     [sock_column, ACCESSORY_COLOR_ROW],
                 )
             },
+            layout,
+            |index| project(view_projection, Vec3::from_array(position_at(index))),
             output,
             &mut self.indices,
         );
-        let mut next_vertex = (output.len() / VERTEX_BYTES) as u32;
+        let mut next_vertex = ((output.len() + layout.omitted_bytes()) / VERTEX_BYTES) as u32;
         let project_nail =
             |source| project(view_projection, Vec3::from_array(pose.positions[source]));
         let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
@@ -2674,19 +2753,19 @@ impl<'a> Preview<'a> {
         if let Some(contour_uv) = contour_uv {
             let skin_visible = |index: u32| !self.socks.covers(index as usize);
             for contour in &self.skin_contours {
-                contour.append(
+                next_vertex = contour.append(
                     back,
                     view_projection,
                     viewport,
                     |index| Vec3::from_array(position_at(index as usize)),
                     skin_visible,
                     contour_uv,
+                    next_vertex,
                     output,
                     &mut self.indices,
                 );
             }
         }
-        next_vertex = (output.len() / VERTEX_BYTES) as u32;
         let mut append = |position: Vec3, uv: [f32; 2]| {
             append_clip_vertex(output, project(view_projection, position), uv);
         };
@@ -2740,6 +2819,7 @@ impl<'a> Preview<'a> {
             );
             next_vertex += heart.vertex_count() as u32;
         }
+        let avatar_end = next_vertex;
         if let Some(sword) = sword {
             let mut append_part = |positions: &[Vec3], indices: &[u32], slot| {
                 let uv = palette.swatch(slot);
@@ -2778,6 +2858,7 @@ impl<'a> Preview<'a> {
                 next_vertex += 4;
             }
         }
+        let contact_start = next_vertex;
         for (points, uv) in self.contacts.quads(0, GROUND_Y, &palette) {
             for (point, uv) in points.into_iter().zip(uv) {
                 append(Vec3::from_array(point), uv);
@@ -2789,6 +2870,7 @@ impl<'a> Preview<'a> {
             );
             next_vertex += 4;
         }
+        let contacts = contact_start..next_vertex;
         let sketch_outline = palette.swatch(SKETCH_OUTLINE_SLOT);
         for stroke in motion.strokes(frame).filter(|_| self.sketch_seed.is_some()) {
             for &position in stroke.iter().flatten() {
@@ -2849,6 +2931,7 @@ impl<'a> Preview<'a> {
             }
             next_vertex += SPARK_VERTICES as u32;
         }
+        let aura_start = next_vertex;
         if let Some(center) = aura_center {
             let projection = Mat4::from_cols_array(&camera.projection);
             let clip_w = view_projection.row(3).dot(center.extend(1.0));
@@ -2868,6 +2951,7 @@ impl<'a> Preview<'a> {
             );
             next_vertex += 4;
         }
+        let aura = aura_start..next_vertex;
         if let Some(cloud) = cloud {
             let (corners, mirror) = saiyajin_cloud::quad(
                 cloud.cloud,
@@ -2896,31 +2980,45 @@ impl<'a> Preview<'a> {
         }
         if let Some(singularity) = singularity {
             let inverse = Mat4::from_cols_array(&camera.inverse_view_projection);
-            for vertex in output.as_chunks_mut::<VERTEX_BYTES>().0 {
+            for (index, vertex) in output
+                .as_chunks_mut::<VERTEX_BYTES>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                let index = index as u32;
+                let attached =
+                    index < avatar_end || contacts.contains(&index) || aura.contains(&index);
                 let words = vertex.as_chunks_mut::<4>().0;
                 let clip =
                     Vec3::from_array(std::array::from_fn(|axis| f32::from_le_bytes(words[axis])));
-                if let Some(bent) = singularity.bend_clip(clip, view_projection, inverse) {
+                if let Some(bent) = singularity.bend_clip(clip, view_projection, inverse, attached)
+                {
                     for (word, value) in words.iter_mut().zip(bent.to_array()) {
                         *word = value.to_le_bytes();
                     }
                 }
             }
-            if let Some((center, edge)) = singularity.marker(view_projection, viewport) {
-                let uv = palette.swatch(SINGULARITY_SLOT);
-                append_clip_vertex(output, center, uv);
-                for (i, vertex) in edge.into_iter().enumerate() {
-                    append_clip_vertex(output, vertex, uv);
-                    let left = next_vertex + 1 + i as u32;
-                    let right = next_vertex + 1 + ((i + 1) % MARKER_EDGES) as u32;
-                    self.indices.extend(
-                        [next_vertex, left, right]
-                            .into_iter()
-                            .flat_map(u32::to_le_bytes),
-                    );
-                }
-                next_vertex += 1 + MARKER_EDGES as u32;
+            // Draw the prop at the field center after bending the rest of the scene.
+            for vertex in &self.poke_ball.vertices {
+                let position = singularity.center()
+                    + singularity.rotation * (vertex.position * poke_ball::RADIUS);
+                let normal = singularity.rotation * vertex.normal;
+                let uv = plastic_uv(
+                    position,
+                    normal,
+                    &self.poke_ball_palettes[vertex.color],
+                    POKE_BALL_COLOR_COLUMN + vertex.color * sky_palette::WIDTH,
+                );
+                append_clip_vertex(output, project(view_projection, position), uv);
             }
+            self.indices.extend(
+                self.poke_ball
+                    .indices
+                    .iter()
+                    .flat_map(|&index| (next_vertex + index).to_le_bytes()),
+            );
+            next_vertex += self.poke_ball.vertices.len() as u32;
         }
         append_camera_bars(
             output,

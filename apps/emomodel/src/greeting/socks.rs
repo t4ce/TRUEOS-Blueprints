@@ -4,10 +4,13 @@ use glam::{Vec2, Vec3};
 
 use crate::mesh::Mesh;
 
+use super::hybrid_skin::SkinVertexLayout;
+
+#[cfg(test)]
+use super::hybrid_skin::{POSITION_BYTES, VERTEX_BYTES};
+
 const SHORTEST_CUFF: f32 = 0.115;
 const LONGEST_CUFF: f32 = 0.780;
-const POSITION_BYTES: usize = 3 * size_of::<f32>();
-const VERTEX_BYTES: usize = POSITION_BYTES + 2 * size_of::<f32>();
 
 pub(super) struct Socks {
     body_start: usize,
@@ -205,13 +208,18 @@ impl Socks {
     pub(super) fn append(
         &self,
         mut shade: impl FnMut(usize) -> [f32; 2],
+        layout: SkinVertexLayout<'_>,
+        clip_position: impl Fn(usize) -> Vec3,
         vertices: &mut Vec<u8>,
         indices: &mut Vec<u8>,
     ) {
         if !self.active() {
             return;
         }
-        debug_assert_eq!(vertices.len(), self.vertex_base as usize * VERTEX_BYTES);
+        debug_assert_eq!(
+            vertices.len(),
+            layout.byte_offset(self.vertex_base as usize)
+        );
         // Generate the cuff before replacing UVs. Skin-side cuts still need
         // both original endpoints' UVs, including those covered by the sock.
         for &Cut {
@@ -220,7 +228,11 @@ impl Socks {
             t,
         } in &self.cuts
         {
-            let [a, b] = endpoints.map(|source| read_vertex(vertices, source));
+            let [a, b] = std::array::from_fn(|end| {
+                read_vertex_at(vertices, endpoints[end] as usize, layout, || {
+                    clip_position(sources[end] as usize)
+                })
+            });
             let skin = std::array::from_fn::<_, 5, _>(|i| (a[i] + (b[i] - a[i]) * t).to_le_bytes());
             let [from, to] = sources.map(|source| Vec2::from_array(shade(source as usize)));
             let cloth = (from + (to - from) * t).to_array().map(f32::to_le_bytes);
@@ -231,7 +243,8 @@ impl Socks {
         // The packed Body Skin vertices are shared only with triangles on
         // their side of the cuff after clipping.
         for &(index, source) in &self.covered_vertices {
-            let start = index as usize * VERTEX_BYTES + POSITION_BYTES;
+            let index = index as usize;
+            let start = layout.byte_offset(index + 1) - 2 * size_of::<f32>();
             let cloth = shade(source as usize).map(f32::to_le_bytes);
             vertices[start..][..2 * size_of::<f32>()].copy_from_slice(cloth.as_flattened());
         }
@@ -284,15 +297,41 @@ fn replace(indices: &mut [u8], index: usize, triangle: [u32; 3]) {
     triangles[index].copy_from_slice(triangle.map(u32::to_le_bytes).as_flattened());
 }
 
-fn read_vertex(vertices: &[u8], index: u32) -> [f32; 5] {
-    let bytes = &vertices[index as usize * VERTEX_BYTES..][..VERTEX_BYTES];
-    std::array::from_fn(|i| f32::from_le_bytes(bytes.as_chunks::<4>().0[i]))
+fn read_vertex_at(
+    vertices: &[u8],
+    index: usize,
+    layout: SkinVertexLayout<'_>,
+    clip_position: impl FnOnce() -> Vec3,
+) -> [f32; 5] {
+    let bytes = &vertices[layout.byte_offset(index)..layout.byte_offset(index + 1)];
+    let words = bytes.as_chunks::<4>().0;
+    if layout.has_gpu_position(index) {
+        let [x, y, z] = clip_position().to_array();
+        [
+            x,
+            y,
+            z,
+            f32::from_le_bytes(words[0]),
+            f32::from_le_bytes(words[1]),
+        ]
+    } else {
+        std::array::from_fn(|i| f32::from_le_bytes(words[i]))
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{HUMANOID_GLB, mesh};
+
+    fn read_vertex(vertices: &[u8], index: u32) -> [f32; 5] {
+        read_vertex_at(
+            vertices,
+            index as usize,
+            SkinVertexLayout::default(),
+            || unreachable!(),
+        )
+    }
 
     #[test]
     fn rolled_socks_split_body_triangles_without_holes_or_mixed_uvs() -> anyhow::Result<()> {
@@ -357,7 +396,13 @@ mod tests {
         for candidate in &socks.candidates {
             candidate_rows[candidate.index] = true;
         }
-        socks.append(cloth, &mut vertices, &mut indices);
+        socks.append(
+            cloth,
+            SkinVertexLayout::default(),
+            |_| unreachable!(),
+            &mut vertices,
+            &mut indices,
+        );
         assert_eq!(vertices.len(), sources.len() * VERTEX_BYTES);
         assert_eq!(indices.len(), compact.len() * 4);
         assert!(!socks.active());
@@ -368,8 +413,42 @@ mod tests {
             socks.set_length(step as f32 * 0.1, &mut indices);
             assert!(socks.active());
             assert!(socks.covers(toes));
-            socks.append(cloth, &mut vertices, &mut indices);
+            let packed_indices = (step == 5).then(|| indices.clone());
+            socks.append(
+                cloth,
+                SkinVertexLayout::default(),
+                |_| unreachable!(),
+                &mut vertices,
+                &mut indices,
+            );
             assert_eq!(buffers, (vertices.as_ptr(), indices.as_ptr()));
+            if let Some(mut packed_indices) = packed_indices {
+                assert!(!socks.cuts.is_empty());
+                let mut offsets = vec![0];
+                let mut packed = Vec::new();
+                for (index, row) in pristine.as_chunks::<VERTEX_BYTES>().0.iter().enumerate() {
+                    let start = if index % 2 == 0 { POSITION_BYTES } else { 0 };
+                    packed.extend_from_slice(&row[start..]);
+                    offsets.push(packed.len());
+                }
+                let layout = SkinVertexLayout::from_test_offsets(&offsets);
+                socks.append(
+                    cloth,
+                    layout,
+                    |source| bind[source - body_start],
+                    &mut packed,
+                    &mut packed_indices,
+                );
+                assert_eq!(packed_indices, indices);
+                assert_eq!(packed.len() + layout.omitted_bytes(), vertices.len());
+                for index in 0..vertices.len() / VERTEX_BYTES {
+                    let ordinary = read_vertex(&vertices, index as u32);
+                    let restored = read_vertex_at(&packed, index, layout, || {
+                        Vec3::from_slice(&read_vertex(&pristine, index as u32))
+                    });
+                    assert_eq!(restored, ordinary);
+                }
+            }
             let position = |index| Vec3::from_slice(&read_vertex(&vertices, index));
             let normal = |triangle: [u32; 3]| {
                 let [a, b, c] = triangle.map(position);
@@ -428,7 +507,13 @@ mod tests {
         socks.clear(&mut indices);
         assert!(!socks.active());
         assert!(!socks.covers(toes));
-        socks.append(cloth, &mut vertices, &mut indices);
+        socks.append(
+            cloth,
+            SkinVertexLayout::default(),
+            |_| unreachable!(),
+            &mut vertices,
+            &mut indices,
+        );
         assert_eq!(vertices, pristine);
         assert_eq!(indices, pristine_indices);
         socks.set_length(0.0, &mut indices);

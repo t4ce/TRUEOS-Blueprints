@@ -39,14 +39,14 @@ impl SkinContour {
         position: impl Fn(u32) -> Vec3,
         skin_visible: impl Fn(u32) -> bool,
         uv: [f32; 2],
+        mut base: u32,
         vertices: &mut Vec<u8>,
         indices: &mut Vec<u8>,
-    ) {
+    ) -> u32 {
         if viewport.0 == 0 || viewport.1 == 0 {
-            return;
+            return base;
         }
         let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
-        let mut base = (vertices.len() / size_of::<[f32; 5]>()) as u32;
         for (ends, visibility) in self.edges.visible_edges(&position, view_back, true) {
             if !ends.into_iter().any(&skin_visible) {
                 continue;
@@ -71,6 +71,7 @@ impl SkinContour {
             );
             base += VERTICES as u32;
         }
+        base
     }
 }
 

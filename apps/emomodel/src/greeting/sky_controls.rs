@@ -10,7 +10,7 @@ use crossterm::{
     cursor::{Hide, MoveTo, Show},
     event::{Event, EventStream, KeyCode, KeyEventKind, KeyModifiers, MouseButton, MouseEventKind},
     queue,
-    style::{Attribute, Print, SetAttribute},
+    style::{Attribute, Color, Print, SetAttribute, SetForegroundColor},
     terminal::{self, Clear, ClearType, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use futures_core::Stream;
@@ -101,6 +101,7 @@ pub(super) struct SkyControls {
     presented_fps_tenths: Option<u16>,
     presented_samples: Option<u8>,
     frame_budget: Option<FrameBudget>,
+    skinning_status: (&'static str, bool),
     dress: Option<bool>,
     hair: bool,
     msaa: Option<Msaa>,
@@ -126,6 +127,7 @@ impl SkyControls {
             presented_fps_tenths: None,
             presented_samples: None,
             frame_budget: None,
+            skinning_status: ("", false),
             dress: None,
             hair: true,
             msaa: None,
@@ -172,7 +174,7 @@ impl SkyControls {
             Err(error) => return Err(error),
         };
         let mut output = Vec::new();
-        self.draw_fps(&mut output, columns, rows)?;
+        self.draw_fps(&mut output, columns, rows.saturating_sub(1))?;
         if !output.is_empty() {
             write_terminal(&output)?;
         }
@@ -190,7 +192,29 @@ impl SkyControls {
             Err(error) => return Err(error),
         };
         let mut output = Vec::new();
-        self.draw_frame_budget(&mut output, columns, rows)?;
+        self.draw_frame_budget(&mut output, columns, rows.saturating_sub(1))?;
+        if !output.is_empty() {
+            write_terminal(&output)?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn set_skinning_status(
+        &mut self,
+        label: &'static str,
+        fallback: bool,
+    ) -> io::Result<()> {
+        if self.skinning_status == (label, fallback) {
+            return Ok(());
+        }
+        self.skinning_status = (label, fallback);
+        let (columns, rows) = match terminal::size() {
+            Ok(size) => size,
+            Err(error) if error.kind() == io::ErrorKind::NotConnected => return Ok(()),
+            Err(error) => return Err(error),
+        };
+        let mut output = Vec::new();
+        self.draw_skinning_status(&mut output, columns, rows)?;
         if !output.is_empty() {
             write_terminal(&output)?;
         }
@@ -389,11 +413,15 @@ impl SkyControls {
     }
 
     fn select(&mut self, row: u16, column: u16) {
+        let Ok((columns, rows)) = terminal::size() else {
+            return;
+        };
+        let rows = rows.saturating_sub(1);
+        if row >= rows {
+            return;
+        }
         if row < KEY_ROW && column < INLINE_DRESS_COLUMN {
-            if row == 0
-                && let Ok((columns, _)) = terminal::size()
-                && column >= sky_columns(columns)
-            {
+            if row == 0 && column >= sky_columns(columns) {
                 return;
             }
             if let Some(level) = level_at(column) {
@@ -405,9 +433,6 @@ impl SkyControls {
             }
             return;
         }
-        let Ok((columns, rows)) = terminal::size() else {
-            return;
-        };
         if row == SKIN_ROW {
             if let Some((_, _, tone)) = skin_choices()
                 .find(|(cells, _, _)| cells.end <= columns && cells.contains(&column))
@@ -536,11 +561,12 @@ impl SkyControls {
                 Print("\x1b[?1006h\x1b[?1000h")
             )?;
         }
-        let (columns, rows) = match terminal::size() {
+        let (columns, terminal_rows) = match terminal::size() {
             Ok(size) => size,
             Err(error) if !setup && error.kind() == io::ErrorKind::NotConnected => return Ok(()),
             Err(error) => return Err(error),
         };
+        let rows = terminal_rows.saturating_sub(1);
         let firefly = firefly_control(self.levels.key, columns, rows);
         let dress = self.dress.and_then(|enabled| {
             dress_control(self.levels.key, columns, rows, firefly).map(|control| (control, enabled))
@@ -694,6 +720,7 @@ impl SkyControls {
         }
         self.draw_fps(&mut output, columns, rows)?;
         self.draw_frame_budget(&mut output, columns, rows)?;
+        self.draw_skinning_status(&mut output, columns, terminal_rows)?;
         write_terminal(&output)?;
         if setup && let Some(lease) = &self.lease {
             lease
@@ -793,7 +820,7 @@ impl SkyControls {
                     columns,
                     &[
                         ("Pose", budget.pose_ms),
-                        ("Skin", budget.skin_ms),
+                        ("Shade/UV", budget.shade_uv_ms),
                         ("Hair", budget.hair_ms),
                         ("Clips", budget.accessory_ms),
                     ],
@@ -835,6 +862,31 @@ impl SkyControls {
                 };
                 queue!(output, Print(format_args!(" | MSAA {mode:>3}")))?;
             }
+        }
+        Ok(())
+    }
+
+    fn draw_skinning_status(
+        &self,
+        output: &mut Vec<u8>,
+        columns: u16,
+        rows: u16,
+    ) -> io::Result<()> {
+        if rows == 0 || columns == 0 {
+            return Ok(());
+        }
+        let (label, fallback) = self.skinning_status;
+        if fallback {
+            queue!(output, SetForegroundColor(Color::Red))?;
+        }
+        let status = if label.is_empty() {
+            String::new()
+        } else {
+            format!("Skinning {label}")
+        };
+        draw_label(output, rows - 1, columns.saturating_sub(1), &status)?;
+        if fallback {
+            queue!(output, SetForegroundColor(Color::Reset))?;
         }
         Ok(())
     }

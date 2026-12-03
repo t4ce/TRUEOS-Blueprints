@@ -7,6 +7,43 @@ use crate::animation::{Animation, Palette};
 
 const BIND_BYTES: usize = 14 * size_of::<u32>();
 const JOINT_BYTES: usize = 12 * size_of::<f32>();
+pub(super) const POSITION_BYTES: usize = 3 * size_of::<f32>();
+pub(super) const VERTEX_BYTES: usize = POSITION_BYTES + 2 * size_of::<f32>();
+
+/// The immutable row layout in draw order. Only rows with GPU positions
+/// omit their first three floats. Rows beyond the avatar base use XYZUV.
+#[derive(Clone, Copy, Default)]
+pub(super) struct SkinVertexLayout<'a> {
+    offsets: &'a [usize],
+}
+
+impl SkinVertexLayout<'_> {
+    pub(super) fn byte_offset(self, vertex: usize) -> usize {
+        self.offsets
+            .get(vertex)
+            .copied()
+            .unwrap_or_else(|| vertex * VERTEX_BYTES - self.omitted_bytes())
+    }
+
+    pub(super) fn has_gpu_position(self, vertex: usize) -> bool {
+        self.offsets
+            .get(vertex..=vertex + 1)
+            .is_some_and(|offsets| offsets[1] - offsets[0] < VERTEX_BYTES)
+    }
+
+    pub(super) fn omitted_bytes(self) -> usize {
+        self.offsets.last().map_or(0, |&packed_bytes| {
+            (self.offsets.len() - 1) * VERTEX_BYTES - packed_bytes
+        })
+    }
+}
+
+#[cfg(test)]
+impl<'a> SkinVertexLayout<'a> {
+    pub(super) fn from_test_offsets(offsets: &'a [usize]) -> Self {
+        Self { offsets }
+    }
+}
 
 /// Sparse skinning input for positions in the live staging buffer.
 /// Face morphs, flexed hair, transient geometry, all UVs, and posed normals
@@ -14,6 +51,7 @@ const JOINT_BYTES: usize = 12 * size_of::<f32>();
 pub(super) struct HybridSkin {
     pub(super) bind: Vec<u8>,
     pub(super) joint_count: u32,
+    vertex_offsets: Vec<usize>,
     rig: Palette,
     node_count: usize,
     matrices: Vec<Mat4>,
@@ -35,17 +73,27 @@ impl HybridSkin {
             "live skin body range is outside the bind mesh"
         );
         let mut bind = Vec::with_capacity(body.len() * BIND_BYTES);
+        let mut vertex_offsets = Vec::with_capacity(compact_sources.len() + 1);
+        vertex_offsets.push(0);
+        let mut offset = 0;
         let sources = compact_sources.iter().copied().chain(body_tint_sources);
         for (destination, source) in sources.enumerate() {
-            if destination < compact_sources.len() {
-                if !skinnable(source) {
-                    continue;
-                }
-            } else {
+            let tint = destination >= compact_sources.len();
+            if tint {
                 ensure!(
                     body.contains(&source),
                     "live skin body tint references a non-body vertex"
                 );
+            }
+            let gpu_position = tint || skinnable(source);
+            offset += if gpu_position {
+                VERTEX_BYTES - POSITION_BYTES
+            } else {
+                VERTEX_BYTES
+            };
+            vertex_offsets.push(offset);
+            if !gpu_position {
+                continue;
             }
             // The enumeration matches the live vertex stream, including its
             // back-hair skin and tint duplicates. The broker expects increasing slots.
@@ -70,6 +118,7 @@ impl HybridSkin {
         Ok(Self {
             bind,
             joint_count,
+            vertex_offsets,
             rig,
             node_count: binding.joint_transforms().len(),
             matrices,
@@ -106,6 +155,12 @@ impl HybridSkin {
 
     pub(super) fn palette(&self) -> &[u8] {
         &self.affine_rows
+    }
+
+    pub(super) fn layout(&self) -> SkinVertexLayout<'_> {
+        SkinVertexLayout {
+            offsets: &self.vertex_offsets,
+        }
     }
 }
 

@@ -58,6 +58,7 @@ mod greeting {
     mod mouth_motion;
     mod normal_detail;
     mod outline_level;
+    mod poke_ball;
     mod pupil;
     mod pupil_warp;
     mod reel;

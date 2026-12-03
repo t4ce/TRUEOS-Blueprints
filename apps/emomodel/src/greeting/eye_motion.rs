@@ -33,6 +33,22 @@ pub(super) enum GazeMode {
     /// Aim at a head-local point on the plane one unit ahead of the head.
     #[allow(dead_code, reason = "Available to scenes with an authored gaze target")]
     Follow(Vec2),
+    /// Continuously sampled aim whose movement does not restart the entry blend.
+    Track(Vec2),
+}
+
+impl GazeMode {
+    pub(super) fn track_world(pose: &PlacedPose<'_>, target: Vec3) -> Self {
+        let direction = target - eye_midpoint(pose.positions);
+        let local = pose
+            .head_from_bind
+            .inverse()
+            .transform_vector3(direction)
+            .normalize_or_zero();
+        let aim = bounded_aim(local.truncate() / (-local.z).max(0.35));
+        // Ease the eyes back to center as the target passes behind the head.
+        Self::Track(aim * (1.0 - ease(local.z.clamp(0.0, 1.0))))
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -140,8 +156,7 @@ impl EyeMotion {
         })
     }
 
-    /// Set the base mode and sample both irises. Use a zero transition for
-    /// an instant cut or a target whose movement is animated by the caller.
+    /// Set the base mode and sample both irises. Use a zero transition for an instant cut.
     pub(super) fn sample(
         &mut self,
         now_ns: u64,
@@ -165,12 +180,17 @@ impl EyeMotion {
         expression: Option<GazeInfluence>,
     ) -> Vec2 {
         let mode = match mode {
-            GazeMode::Idle => mode,
+            GazeMode::Idle | GazeMode::Track(_) => mode,
             GazeMode::Follow(aim) => GazeMode::Follow(bounded_aim(aim)),
         };
         if transition.is_zero() {
             self.gaze_blend = None;
-        } else if self.gaze_mode != mode {
+        } else if self.gaze_mode != mode
+            && !matches!(
+                (self.gaze_mode, mode),
+                (GazeMode::Track(_), GazeMode::Track(_))
+            )
+        {
             self.gaze_blend = Some(GazeBlend {
                 from: self.base_aim(now_ns),
                 start_ns: now_ns,
@@ -190,7 +210,7 @@ impl EyeMotion {
     fn base_aim(&mut self, now_ns: u64) -> Vec2 {
         let aim = match self.gaze_mode {
             GazeMode::Idle => self.idle_aim(now_ns),
-            GazeMode::Follow(aim) => aim,
+            GazeMode::Follow(aim) | GazeMode::Track(aim) => aim,
         };
         if let Some(blend) = &self.gaze_blend {
             let elapsed = Duration::from_nanos(now_ns.saturating_sub(blend.start_ns));
@@ -280,6 +300,11 @@ impl EyeMotion {
     }
 }
 
+fn eye_midpoint(positions: &[[f32; 3]]) -> Vec3 {
+    let [first, second] = ANCHORS.map(|[center, ..]| Vec3::from_array(positions[center]));
+    (first + second) * 0.5
+}
+
 fn gaze_offsets(positions: &[[f32; 3]], head_from_bind: Mat4, aim: Vec2) -> [Vec3; 2] {
     if aim == Vec2::ZERO {
         return [Vec3::ZERO; 2];
@@ -287,8 +312,7 @@ fn gaze_offsets(positions: &[[f32; 3]], head_from_bind: Mat4, aim: Vec2) -> [Vec
     // Both eyes share the resulting head-relative direction.
     let sideways = aim.extend(-1.0).normalize().truncate();
     let travel = head_from_bind.transform_vector3(sideways.extend(0.0));
-    let [first, second] = ANCHORS.map(|[center, ..]| Vec3::from_array(positions[center]));
-    let midpoint = (first + second) * 0.5;
+    let midpoint = eye_midpoint(positions);
     ANCHORS.map(|anchors| {
         let [center, left, right, top, bottom] =
             anchors.map(|index| Vec3::from_array(positions[index]));
@@ -458,6 +482,66 @@ mod tests {
             motion.gaze(520_000_000, GazeMode::Idle, duration, None),
             Vec2::ZERO
         );
+    }
+
+    #[test]
+    fn tracking_follows_moving_targets_without_restarting_the_entry_blend() {
+        let mut motion = motion();
+        let right = Vec2::new(0.25, 0.1);
+        let left = -right;
+        let duration = Duration::from_millis(200);
+        assert_eq!(
+            motion.gaze(0, GazeMode::Track(right), duration, None),
+            Vec2::ZERO
+        );
+        assert_eq!(
+            motion.gaze(100_000_000, GazeMode::Track(left), duration, None),
+            left * 0.5
+        );
+        assert_eq!(
+            motion.gaze(200_000_000, GazeMode::Track(right), duration, None),
+            right
+        );
+        assert_eq!(
+            motion.gaze(201_000_000, GazeMode::Track(left), duration, None),
+            left
+        );
+        assert_eq!(
+            motion.gaze(202_000_000, GazeMode::Idle, duration, None),
+            left
+        );
+    }
+
+    #[test]
+    fn a_world_target_is_aimed_relative_to_the_turned_head() {
+        use glam::Quat;
+
+        let head_from_bind =
+            Mat4::from_rotation_translation(Quat::from_rotation_y(0.7), Vec3::new(0.2, 0.1, -0.4));
+        let positions: Vec<_> = face_positions()
+            .into_iter()
+            .map(|position| head_from_bind.transform_point3(position.into()).to_array())
+            .collect();
+        let pose = PlacedPose {
+            positions: &positions,
+            normals: &[],
+            head_from_bind,
+            body_yaw: Quat::IDENTITY,
+            joint_world: &[],
+            world_offset: Vec3::ZERO,
+        };
+        let midpoint = eye_midpoint(&positions);
+        let target = |direction| midpoint + head_from_bind.transform_vector3(direction);
+        let GazeMode::Track(front) =
+            GazeMode::track_world(&pose, target(Vec3::new(0.2, -0.1, -1.0)))
+        else {
+            unreachable!()
+        };
+        let GazeMode::Track(behind) = GazeMode::track_world(&pose, target(Vec3::Z)) else {
+            unreachable!()
+        };
+        assert!(front.abs_diff_eq(Vec2::new(0.2, -0.1), 1e-6));
+        assert!(behind.abs_diff_eq(Vec2::ZERO, 1e-6));
     }
 
     #[test]

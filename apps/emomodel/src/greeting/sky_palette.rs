@@ -68,7 +68,7 @@ impl Palette {
             }
             PaletteSource::Material(rgb) => (linear_rgb(rgb), ALIGNED_FIREFLY_MIN_TINT, 1.0),
         };
-        let luma_scale = base.dot(LUMA).recip();
+        let luma_scale = base.dot(LUMA).max(f32::EPSILON).recip();
         let min_tint = match (key, firefly) {
             (_, Some(_)) => min_firefly_tint,
             (Key::Neutral, None) => MIN_TINT,
@@ -157,7 +157,8 @@ impl Palette {
             chroma.dot(TINT) / TINT.length_squared()
         };
         let u = (energy / MAX_ENERGY).clamp(0.0, 1.0);
-        let v = ((tint - self.min_tint) / (self.max_tint - self.min_tint)).clamp(0.0, 1.0);
+        let tint_range = (self.max_tint - self.min_tint).max(f32::EPSILON);
+        let v = ((tint - self.min_tint) / tint_range).clamp(0.0, 1.0);
         [u * (WIDTH - 1) as f32 + 0.5, v * (HEIGHT - 1) as f32 + 0.5]
     }
 }

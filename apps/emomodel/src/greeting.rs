@@ -85,6 +85,7 @@ mod mouth_motion;
 mod normal_detail;
 mod outline_level;
 mod pelvis_detail;
+mod poke_ball;
 mod pupil;
 mod pupil_warp;
 mod reel;
@@ -109,6 +110,8 @@ mod window_light;
 
 const SECOND_NS: u64 = 1_000_000_000;
 const FRAME_BUDGET_NS: u64 = SECOND_NS / HZ as u64;
+const STAGE_SOFTCAP_FACTOR: u64 = 5;
+const STAGE_BASELINE_WEIGHT: u64 = 16;
 const REPORT_NS: u64 = 5 * SECOND_NS;
 const POSES_PER_MESH: usize = 24;
 const VERTEX_BYTES: usize = 32;
@@ -1483,6 +1486,7 @@ async fn play(
     let mut epoch = None;
     let mut next_frame = 0;
     let mut stats = Timing::default();
+    let mut stage_softcap = StageSoftcap::default();
     let mut fps = PresentedFps::default();
     let mut clear_fps = false;
     let mut receipts = VecDeque::new();
@@ -1561,12 +1565,18 @@ async fn play(
                 )?;
                 let mut lighting_changed = false;
                 if let Playback::Reel(preview) = playback {
+                    terminal.set_skinning_status(
+                        preview.skinning_status(),
+                        preview.skinning_fallback_active(),
+                    )?;
                     let active = preview.lighting_experiments();
                     lighting_changed = active != lighting_experiments;
                     if lighting_changed {
                         lighting_experiments = active;
                         terminal.set_lighting_experiments(active)?;
                     }
+                } else {
+                    terminal.set_skinning_status("CPU (prebaked)", false)?;
                 }
                 if let Some(selected) = terminal.poll()? {
                     levels = selected;
@@ -2029,6 +2039,9 @@ async fn play(
                     samples,
                     levels,
                     outline_levels.level(outline_scene),
+                    |stage_ns, phases, vertices| {
+                        stage_softcap.observe(extent, phase, stage_ns, phases, vertices);
+                    },
                 )
             }
         };
@@ -2224,7 +2237,7 @@ impl PresentedFps {
                 upload_ms,
                 gpu_call_ms,
                 pose_ms,
-                skin_ms,
+                shade_uv_ms,
                 accessory_ms,
                 hair_ms,
                 shadow_ms,
@@ -2234,7 +2247,7 @@ impl PresentedFps {
                 upload_ms,
                 gpu_call_ms,
                 pose_ms,
-                skin_ms,
+                shade_uv_ms,
                 accessory_ms,
                 hair_ms,
                 shadow_ms,
@@ -2253,7 +2266,7 @@ struct FrameBudget {
     upload_ms: f64,
     gpu_call_ms: f64,
     pose_ms: f64,
-    skin_ms: f64,
+    shade_uv_ms: f64,
     accessory_ms: f64,
     hair_ms: f64,
     shadow_ms: f64,
@@ -2280,6 +2293,75 @@ struct StageWork {
     accessory_ns: u64,
     hair_ns: u64,
     shadow_ns: u64,
+}
+
+#[derive(Default)]
+struct StageSoftcap {
+    baseline_ns: u64,
+    extent: (u32, u32),
+    vertices: Option<usize>,
+    last_warning: Option<u64>,
+    suppressed: u32,
+}
+
+impl StageSoftcap {
+    fn observe(
+        &mut self,
+        extent: (u32, u32),
+        phase: Phase,
+        stage_ns: u64,
+        work: StageWork,
+        vertices: Option<usize>,
+    ) {
+        // Per-frame clipping changes the row count slightly. Re-seed for a
+        // coarse workload change and let healthy samples track smaller swings.
+        let geometry_changed = vertices.is_some_and(|count| {
+            self.vertices
+                .is_none_or(|previous| previous.abs_diff(count) > previous / 4)
+        });
+        if self.baseline_ns == 0 || extent != self.extent || geometry_changed {
+            self.baseline_ns = FRAME_BUDGET_NS;
+            self.extent = extent;
+            self.vertices = vertices;
+        }
+        let threshold_ns = self.baseline_ns.saturating_mul(STAGE_SOFTCAP_FACTOR);
+        if stage_ns <= threshold_ns {
+            if vertices.is_some() {
+                let history_ns = self.baseline_ns.saturating_mul(STAGE_BASELINE_WEIGHT - 1);
+                self.baseline_ns = (history_ns.saturating_add(stage_ns) / STAGE_BASELINE_WEIGHT).max(1);
+            }
+            return;
+        }
+        let now = clock::monotonic_nanos();
+        if self.last_warning.is_some_and(|last| now.saturating_sub(last) < REPORT_NS) {
+            self.suppressed = self.suppressed.saturating_add(1);
+            return;
+        }
+        self.last_warning = Some(now);
+        let suppressed = std::mem::take(&mut self.suppressed);
+        let ms = |ns: u64| ns as f64 / 1_000_000.0;
+        let other_ns = stage_ns.saturating_sub(
+            work.pose_ns + work.skin_ns + work.hair_ns + work.shadow_ns + work.accessory_ns,
+        );
+        let (width, height) = extent;
+        let _ = logl::log_record(
+            logl::level::WARN,
+            "emomodel",
+            format_args!(
+                "avatar stage softcap reached phase={} extent={width}x{height} vertices={vertices:?} stage_ms={:.3} baseline_ms={:.3} threshold_ms={:.3} pose_ms={:.3} shade_uv_ms={:.3} hair_ms={:.3} shadow_map_ms={:.3} accessory_ms={:.3} other_ms={:.3} suppressed={suppressed}",
+                phase.name(),
+                ms(stage_ns),
+                ms(self.baseline_ns),
+                ms(threshold_ns),
+                ms(work.pose_ns),
+                ms(work.skin_ns),
+                ms(work.hair_ns),
+                ms(work.shadow_ns),
+                ms(work.accessory_ns),
+                ms(other_ns),
+            ),
+        );
+    }
 }
 
 #[derive(Clone, Copy)]

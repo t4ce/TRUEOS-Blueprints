@@ -114,11 +114,15 @@ extends from one end. Press `4` again to resume playback and restore the previou
 camera view. The prop adds up to 26 triangles to the existing avatar draw.
 
 Press number-row `5` in the avatar window to toggle the experimental Singularity
-scene. From regular playback the camera glides to Full Pose. A 32 px violet point
-circles the avatar at about arm’s length every 4.5 seconds, rising and falling
-from near her feet to her head. Nearby geometry bends toward the point while the
-animation plays at its usual speed. Press `5` again to restore the previous view,
-or press another scene key to exit the experiment.
+scene. From regular playback the camera glides to Full Pose. The Poké Ball spins
+and circles the avatar at about arm’s length every 4.5 seconds, rising and falling
+from near her feet to her head. It uses the model's base colors with the same
+glossy plastic finish as the hair crosses. Her eyes follow the ball as it passes
+in front of her. After 10 seconds, the pull strengthens and draws the whole avatar
+in as the ball keeps orbiting with its button facing her. Three seconds after she
+disappears, it spits her back out in her current pose. The pull cycle repeats every
+15 seconds. Press `5` again to restore the previous view, or press another scene
+key to exit the experiment.
 
 Press `Space` in the avatar window to roll a new length for the plain white
 socks. Each press applies one of eleven cuff heights immediately, spanning

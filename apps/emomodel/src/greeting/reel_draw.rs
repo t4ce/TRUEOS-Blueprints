@@ -7,11 +7,17 @@ use trueos::{
 
 use crate::preview::gpu_error;
 
-use super::floor_material::CLEAR_RGBA;
+use super::{floor_material::CLEAR_RGBA, hybrid_skin::SkinVertexLayout};
 
-pub(super) const VERTEX_BYTES: usize = 5 * size_of::<f32>();
+pub(super) use super::hybrid_skin::VERTEX_BYTES;
 const INDEX_COMPARE_BYTES: usize = 4 * 1024;
 const ATLAS_COMPARE_BYTES: usize = 128 * 1024;
+
+pub(super) struct PackedSkinDraw<'a> {
+    pub(super) palette: &'a [u8],
+    pub(super) view_projection: &'a [f32; 16],
+    pub(super) layout: SkinVertexLayout<'a>,
+}
 
 struct ReelAtlas {
     buffer: Buffer,
@@ -122,7 +128,7 @@ pub(super) struct ReelDraw {
     uploaded_indices: Vec<u8>,
     required_vertex_bytes: usize,
     stream_resources_flag: u32,
-    supports_live_skin: bool,
+    supports_packed_skin: bool,
     draw: IndexedDraw,
 }
 
@@ -165,11 +171,12 @@ impl ReelDraw {
             .context("allocate reel index staging")?;
         let atlas = ReelAtlas::new(device, dynamic_texture_capacity, static_texture)?;
         let info = device.info().ok();
-        let stream_resources_flag = if info.is_some_and(|info| info.supports_indexed_stream_resources()) {
-            vgpu::INDEXED_DRAW_STREAM_RESOURCES
-        } else {
-            0
-        };
+        let stream_resources_flag =
+            if info.is_some_and(|info| info.supports_indexed_stream_resources()) {
+                vgpu::INDEXED_DRAW_STREAM_RESOURCES
+            } else {
+                0
+            };
         let draw = IndexedDraw {
             topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
             sampler_flags: vgpu::SAMPLER_ADDRESS_U_REPEAT | vgpu::SAMPLER_ADDRESS_V_REPEAT,
@@ -190,13 +197,14 @@ impl ReelDraw {
             uploaded_indices: Vec::new(),
             required_vertex_bytes: 0,
             stream_resources_flag,
-            supports_live_skin: info.is_some_and(|info| info.supports_emomodel_live_skin()),
+            supports_packed_skin: stream_resources_flag != 0
+                && info.is_some_and(|info| info.supports_emomodel_packed_skin()),
             draw,
         })
     }
 
-    pub(super) fn supports_live_skin(&self) -> bool {
-        self.supports_live_skin
+    pub(super) fn supports_packed_skin(&self) -> bool {
+        self.supports_packed_skin
     }
 
     pub(super) fn create_live_skin(
@@ -301,7 +309,7 @@ impl ReelDraw {
         [width, height]: [u32; 2],
         samples: u8,
         face_texture: bool,
-        live_skin: Option<(&[u8], &[f32; 16])>,
+        live_skin: Option<PackedSkinDraw<'_>>,
     ) -> std::result::Result<u64, i32> {
         self.set_indices(indices)?;
         let atlas = if face_texture {
@@ -310,8 +318,12 @@ impl ReelDraw {
             &mut self.atlas
         };
         let pitch = atlas.update(self.device, rgba, [width, height])?;
-        if vertices.len() < self.required_vertex_bytes
-            || !vertices.len().is_multiple_of(VERTEX_BYTES)
+        let omitted_bytes = live_skin
+            .as_ref()
+            .map_or(0, |skin| skin.layout.omitted_bytes());
+        let logical_bytes = vertices.len() + omitted_bytes;
+        if logical_bytes < self.required_vertex_bytes
+            || !logical_bytes.is_multiple_of(VERTEX_BYTES)
             || self.draw.index_count == 0
             || width == 0
         {
@@ -322,6 +334,23 @@ impl ReelDraw {
             2 => vgpu::INDEXED_DRAW_MSAA2,
             4 => vgpu::INDEXED_DRAW_MSAA4,
             _ => return Err(vgpu::ERR_UNSUPPORTED),
+        };
+        // The packed ABI stages at byte offset zero and uses vertex_offset
+        // to carry the exact packed length implied by the submitted indices.
+        let (vertices, vertex_offset, skin_flag) = if let Some(skin) = &live_skin {
+            let packed_bytes = skin
+                .layout
+                .byte_offset(self.required_vertex_bytes / VERTEX_BYTES);
+            if packed_bytes + omitted_bytes != self.required_vertex_bytes {
+                return Err(vgpu::ERR_UNSUPPORTED);
+            }
+            (
+                &vertices[..packed_bytes],
+                packed_bytes as u64,
+                vgpu::INDEXED_DRAW_EMOMODEL_PACKED_SKIN,
+            )
+        } else {
+            (vertices, 0, 0)
         };
         write(
             self.device,
@@ -336,11 +365,12 @@ impl ReelDraw {
             texture_height: height,
             texture_pitch: pitch,
             clear_rgba8_srgb: CLEAR_RGBA,
-            texture_reserved: sample_flag | self.stream_resources_flag,
+            vertex_offset,
+            texture_reserved: sample_flag | self.stream_resources_flag | skin_flag,
             ..self.draw
         };
         let started = clock::monotonic_nanos();
-        if let Some((palette, view_projection)) = live_skin {
+        if let Some(skin) = live_skin {
             self.device.submit_ui4_emomodel_live_skin(
                 self.queue,
                 surface,
@@ -348,8 +378,8 @@ impl ReelDraw {
                 self.vertices,
                 self.indices,
                 draw,
-                palette,
-                view_projection,
+                skin.palette,
+                skin.view_projection,
             )?;
         } else {
             self.device.submit_ui4_indexed(
