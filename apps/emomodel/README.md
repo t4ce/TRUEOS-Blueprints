@@ -114,20 +114,29 @@ extends from one end. Press `4` again to resume playback and restore the previou
 camera view. The prop adds up to 26 triangles to the existing avatar draw.
 
 Press number-row `5` in the avatar window to toggle the experimental Singularity
-scene. From regular playback the camera glides to Full Pose. The Poké Ball spins
-and circles the avatar at about arm’s length every 4.5 seconds, rising and falling
-from near her feet to her head. It uses the model's base colors with the same
-glossy plastic finish as the hair crosses. Her eyes follow the ball as it passes
-in front of her. After 10 seconds, the pull strengthens and draws the whole avatar
-in as the ball keeps orbiting with its button facing her. Three seconds after she
-disappears, it spits her back out in her current pose. The pull cycle repeats every
-15 seconds. Press `5` again to restore the previous view, or press another scene
-key to exit the experiment.
+scene. From regular playback the camera glides to Full Pose. The glass marble
+has 2.5 times the Poké Ball's radius. It circles the avatar at about arm's length
+every 4.5 seconds, rising from near her feet to her head. Its clear center
+magnifies scene geometry viewed through it, and its rim and glints reflect the
+sky lighting. The experiment approximates refraction by shifting projected
+vertices in the existing depth-tested draw.
 
-Press `Space` in the avatar window to roll a new length for the plain white
-socks. Each press applies one of eleven cuff heights immediately, spanning
-11.5 to 78 cm above the bind-pose floor. The socks use the posed leg's normals
-with a matte cloth finish, including across the cuff.
+Use `Shift+5` from regular playback for the spinning Poké Ball variant, which
+uses the original base colors and the hair crosses' glossy plastic finish. Her
+eyes follow either prop in front of her. After 10 seconds, the pull strengthens
+and draws her in while the prop keeps orbiting. The Poké Ball turns its button
+toward her during capture and release. Three seconds after she disappears, she
+returns in her current pose. The pull cycle repeats every 15 seconds. Press `5`
+again to restore the previous view, or press another scene key to exit.
+
+Press `Space` in the avatar window to roll a plain white shirt, gloves, and socks.
+Both arms share a rolled center and width for the strip of bare skin between
+the sleeve and glove cuffs. Near either end of the sleeve range, the gap shifts
+inward to keep its width while preserving the shortest sleeve and the
+wrist-length glove. A zero-width gap joins the sleeve and glove. The shirt hem
+rolls independently and the neckline stays fixed. The socks roll one of eleven
+cuff heights from 11.5 to 78 cm above the bind-pose floor. All three use the
+posed body normals and the same matte white finish. Each roll applies immediately.
 
 When **Saiyajin** mode is enabled, number-row `2` starts it in the avatar
 window. The observer sweeps around the avatar for seven seconds, rising behind
@@ -616,9 +625,25 @@ where all correction strengths have zero effect.
 
 The opening hip preview starts with the authored frame-63 Blender sculpt and
 **Center length** at 100%, matching the sculpt's Basis. Toggle **Authored
-shape** to compare at the same frame and slider settings. Its shape key ramps
-in from frame 33 to 54, holds through 65, and releases at frame 86. The mapped
-Body Skin offsets are stored in `assets/AvatarSample_B-opening-hips.bin`.
+shape** to compare at the same frame and slider settings. The edited vertices
+hold their frame-63 shape relative to the pelvis from the start through frame
+65. They ease back into the skinned motion as she rises, with the correction
+gone at frame 86. The mapped Body Skin offsets are stored in
+`assets/AvatarSample_B-opening-hips.bin`. The same correction runs by default
+in native Greeting and the reel opening, including the loop back to Greeting.
+To rebuild its baked position and normal track, append
+`--native-hips apps/emomodel/assets/AvatarSample_B-opening-hips-native.bin`
+to the command above.
+
+To preview the local Awesome Dog dance FBXs on the current avatar, run these
+commands from the Blueprint repository and open the generated HTML in a WebGL 2
+browser. The preview groups the original 60 fps clips and UE 30 fps clips and
+supports orbiting, scrubbing, frame stepping, and body mesh edges.
+
+```sh
+blender --background --factory-startup --python-exit-code 1 --python apps/emomodel/tools/animation-preview/bake_dance.py -- apps/emomodel/assets/dance /tmp/emomodel-dance-tracks.json
+cargo run --release --manifest-path apps/emomodel/tools/animation-preview/Cargo.toml -- --dance /tmp/emomodel-dance-tracks.json /tmp/emomodel-dance.html
+```
 
 ## Host verification
 

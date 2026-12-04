@@ -12,6 +12,8 @@ mod heart_arm;
 mod hip_corrections;
 #[path = "../../../src/greeting/live_butterfly.rs"]
 mod live_butterfly;
+#[path = "../../../src/greeting/opening_hips.rs"]
+mod opening_hips;
 #[path = "../../../src/greeting/reel.rs"]
 pub(super) mod reel;
 #[path = "../../../src/greeting/saiyajin_pose.rs"]
@@ -19,7 +21,7 @@ pub(super) mod saiyajin_pose;
 
 use std::path::Path;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use glam::Vec3;
 use serde_json::{Value, json};
 
@@ -48,13 +50,27 @@ pub(super) fn bake_clips(root: &Path, bake: &mut Bake<'_>) -> Result<[Value; 4]>
     ])
 }
 
-pub(super) fn bake_opening(root: &Path, bake: &mut Bake<'_>) -> Result<(Value, Option<Value>)> {
+pub(super) fn bake_opening(
+    root: &Path,
+    bake: &mut Bake<'_>,
+    native_output: Option<&Path>,
+) -> Result<(Value, Option<Value>)> {
     let mut reel = Reel::load_opening(root, HUMANOID_GLB, &MATERIALS, bake.mesh.body_start)?;
     let authored =
         reel.frame_count() == 328 && (reel.bind_animation().duration() - 7.266_812).abs() < 0.000_1;
+    ensure!(
+        authored || native_output.is_none(),
+        "native hip export requires the authored Greeting clip"
+    );
+    let native = native_output.map(|path| (path, reel.bind_animation().motion_signature()));
     let mut corrections = HipCorrections::new(HUMANOID_GLB, bake.mesh, &bake.skin, authored)?;
     let clip = bake_reel(bake, &mut reel, Some(&mut corrections))?;
-    Ok((clip, corrections.pack()?))
+    let packed = corrections.pack(native)?;
+    ensure!(
+        native.is_none() || packed.is_some(),
+        "opening poses did not produce native hip corrections"
+    );
+    Ok((clip, packed))
 }
 
 fn bake_reel(

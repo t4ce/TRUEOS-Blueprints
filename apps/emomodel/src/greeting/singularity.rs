@@ -20,13 +20,20 @@ const PULL: f32 = 0.90;
 const OFFSCREEN: Vec3 = Vec3::splat(2.0);
 pub(super) const FRAME_HALF_WIDTH: f32 = 0.88;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Prop {
+    Glass,
+    PokeBall,
+}
+
 pub(super) struct Scene {
     started_ns: u64,
+    prop: Prop,
 }
 
 impl Scene {
-    pub(super) fn new(started_ns: u64) -> Self {
-        Self { started_ns }
+    pub(super) fn new(started_ns: u64, prop: Prop) -> Self {
+        Self { started_ns, prop }
     }
 
     pub(super) fn sample(&self, now_ns: u64, hips: Vec3, feet_y: f32, head_y: f32) -> Singularity {
@@ -58,6 +65,7 @@ impl Scene {
             center,
             rotation,
             squeeze,
+            prop: self.prop,
         }
     }
 }
@@ -76,6 +84,7 @@ fn orbit_center(elapsed_ns: u64, hips: Vec3, feet_y: f32, head_y: f32) -> Vec3 {
 pub(super) struct Singularity {
     center: Vec3,
     pub(super) rotation: Quat,
+    pub(super) prop: Prop,
     squeeze: f32,
 }
 
@@ -146,6 +155,7 @@ mod tests {
         let point = Singularity {
             center,
             rotation: Quat::IDENTITY,
+            prop: Prop::Glass,
             squeeze: 0.0,
         };
         let near = project(projection, center + Vec3::X * 0.30);
@@ -164,7 +174,7 @@ mod tests {
     #[test]
     fn cycle_keeps_orbiting_during_every_phase() {
         let start = 2_500_000_000;
-        let scene = Scene::new(start);
+        let scene = Scene::new(start, Prop::Glass);
         let hips = Vec3::new(0.1, 0.9, 0.2);
         for (elapsed, squeeze) in [
             (DRIFT_NS - 1, 0.0),
@@ -191,6 +201,7 @@ mod tests {
         let mut point = Singularity {
             center,
             rotation: Quat::IDENTITY,
+            prop: Prop::Glass,
             squeeze: 0.75,
         };
         let bent = point.bend_clip(far, projection, inverse, true).unwrap();
@@ -211,7 +222,7 @@ mod tests {
 
     #[test]
     fn ball_spins_freely_then_aims_its_button_at_the_avatar() {
-        let scene = Scene::new(0);
+        let scene = Scene::new(0, Prop::PokeBall);
         let hips = Vec3::new(0.1, 0.9, 0.2);
         let head_y = 1.8;
         let chest = hips + Vec3::Y * ((head_y - hips.y) * 0.45);

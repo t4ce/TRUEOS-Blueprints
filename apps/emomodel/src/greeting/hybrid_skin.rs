@@ -46,8 +46,8 @@ impl<'a> SkinVertexLayout<'a> {
 }
 
 /// Sparse skinning input for positions in the live staging buffer.
-/// Face morphs, flexed hair, transient geometry, all UVs, and posed normals
-/// stay in the CPU stream.
+/// Face morphs, authored hip corrections, flexed hair, transient geometry,
+/// all UVs, and posed normals stay in the CPU stream.
 pub(super) struct HybridSkin {
     pub(super) bind: Vec<u8>,
     pub(super) joint_count: u32,
@@ -59,6 +59,7 @@ pub(super) struct HybridSkin {
 }
 
 impl HybridSkin {
+    /// Both predicates use original vertex indices in the flattened mesh.
     pub(super) fn new(
         glb: &[u8],
         binding: &Animation,
@@ -66,6 +67,7 @@ impl HybridSkin {
         compact_sources: &[usize],
         body_tint_sources: impl IntoIterator<Item = usize>,
         skinnable: impl Fn(usize) -> bool,
+        cpu_position: impl Fn(usize) -> bool,
     ) -> Result<Self> {
         let rig = Palette::new(binding, glb, 1)?;
         ensure!(
@@ -85,7 +87,7 @@ impl HybridSkin {
                     "live skin body tint references a non-body vertex"
                 );
             }
-            let gpu_position = tint || skinnable(source);
+            let gpu_position = (tint || skinnable(source)) && !cpu_position(source);
             offset += if gpu_position {
                 VERTEX_BYTES - POSITION_BYTES
             } else {
@@ -190,6 +192,39 @@ mod tests {
     }
 
     #[test]
+    fn cpu_position_excludes_compact_and_tint_slots_for_the_same_source() -> Result<()> {
+        let binding = Animation::procedural(HUMANOID_GLB, &MATERIALS)?;
+        let body_start = binding.bind_positions(0).len();
+        let body = body_start..body_start + binding.bind_positions(1).len();
+        let cpu = body.start;
+        let gpu = body.start + 1;
+        let skin = HybridSkin::new(
+            HUMANOID_GLB,
+            &binding,
+            body.clone(),
+            &[cpu, gpu],
+            [gpu, cpu],
+            |source| body.contains(&source),
+            |source| source == cpu,
+        )?;
+        let layout = skin.layout();
+        assert_eq!(
+            [0, 1, 2, 3].map(|slot| layout.has_gpu_position(slot)),
+            [false, true, true, false]
+        );
+        assert_eq!(layout.omitted_bytes(), 2 * POSITION_BYTES);
+        let (records, tail) = skin.bind.as_chunks::<BIND_BYTES>();
+        assert!(tail.is_empty());
+        assert!(
+            records
+                .iter()
+                .map(|record| decode::<14>(record)[3])
+                .eq([1, 2])
+        );
+        Ok(())
+    }
+
+    #[test]
     #[ignore = "requires all seven retargeted clips (EMOMODEL_MOTION_ROOT/01.glb through 07.glb)"]
     fn scatter_matches_all_reel_frames_with_a_rigid_face_mask() -> Result<()> {
         use super::super::{
@@ -224,6 +259,7 @@ mod tests {
             &sources,
             tint,
             |source| body.contains(&source),
+            |_| false,
         )?;
         let eyes = EyeMotion::new(face.clone(), oral.clone(), 1)?;
         let expressions =
@@ -240,7 +276,15 @@ mod tests {
                     && !eyes.affects_position(source)
                     && !expressions.affects_position(source)
         };
-        let mut gpu = HybridSkin::new(HUMANOID_GLB, &binding, body.clone(), &sources, tint, rigid)?;
+        let mut gpu = HybridSkin::new(
+            HUMANOID_GLB,
+            &binding,
+            body.clone(),
+            &sources,
+            tint,
+            rigid,
+            |_| false,
+        )?;
         sources.extend(tint);
         assert_eq!(gpu.joint_count, 117);
         let (records, tail) = gpu.bind.as_chunks::<BIND_BYTES>();

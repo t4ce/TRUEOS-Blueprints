@@ -12,6 +12,7 @@ use serde_json::json;
 mod animation;
 #[path = "../../../src/autobs.rs"]
 mod autobs;
+mod dance;
 mod greeting;
 #[path = "../../../src/hair_body.rs"]
 mod hair_body;
@@ -192,17 +193,29 @@ fn pack_u16(values: impl IntoIterator<Item = u16>) -> Result<String> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let missing = "usage: emomodel-animation-preview [--opening-hips] <motion-directory> <output.html>\n       emomodel-animation-preview --hammer-curl <output.html>";
+    let missing = "usage: emomodel-animation-preview <motion-directory> <output.html>\n       emomodel-animation-preview --opening-hips <motion-directory> <output.html> [--native-hips <output.bin>]\n       emomodel-animation-preview --hammer-curl <output.html>\n       emomodel-animation-preview --dance <tracks.json> <output.html>";
     let first = args.next().context(missing)?;
     let opening_hips = first == "--opening-hips";
-    let root = PathBuf::from(if opening_hips {
+    let dance = first == "--dance";
+    let root = PathBuf::from(if opening_hips || dance {
         args.next().context(missing)?
     } else {
         first
     });
     let output = PathBuf::from(args.next().context(missing)?);
+    let native_hips = if let Some(flag) = args.next() {
+        ensure!(opening_hips && flag == "--native-hips", "{missing}");
+        let path = PathBuf::from(args.next().context(missing)?);
+        ensure!(
+            path != output,
+            "HTML and native hip outputs require separate paths"
+        );
+        Some(path)
+    } else {
+        None
+    };
     ensure!(args.next().is_none(), "{missing}");
-    if !opening_hips && root.as_os_str() == "--hammer-curl" {
+    if !opening_hips && !dance && root.as_os_str() == "--hammer-curl" {
         return hammer_curl::write(&output);
     }
     let mesh = IndexedMesh::load()?;
@@ -216,8 +229,13 @@ fn main() -> Result<()> {
         max_position_error: 0.0,
         max_normal_error: 0.0,
     };
-    let (clips, hip_corrections) = if opening_hips {
-        let (clip, corrections) = greeting::bake_opening(&root, &mut bake)?;
+    let mut dance_rig = None;
+    let (clips, hip_corrections) = if dance {
+        let (clips, rig) = dance::load(&root)?;
+        dance_rig = Some(rig);
+        (clips, None)
+    } else if opening_hips {
+        let (clip, corrections) = greeting::bake_opening(&root, &mut bake, native_hips.as_deref())?;
         (json!([clip]), corrections)
     } else {
         (json!(greeting::bake_clips(&root, &mut bake)?), None)
@@ -229,18 +247,23 @@ fn main() -> Result<()> {
         "joints": pack_u16(mesh.originals.iter().flat_map(|&i| skin.joints[i]))?,
         "weights": pack_f32(mesh.originals.iter().flat_map(|&i| skin.weights[i]))?,
         "indices": pack_u16(mesh.indices.iter().copied())?,
-        "palette": pack_f32(bake.rows.iter().copied())?,
     });
-    if opening_hips {
+    if !dance {
+        buffers["palette"] = json!(pack_f32(bake.rows.iter().copied())?);
+    }
+    if opening_hips || dance {
         buffers["bodyEdges"] = json!(pack_u16(mesh.body_edges())?);
     }
     if let Some(corrections) = hip_corrections {
         buffers["hipCorrections"] = corrections;
     }
-    let payload = json!({
-        "fps": SAMPLE_HZ, "joints": skin.joint_count(), "frames": bake.frames(),
+    let mut payload = json!({
+        "fps": SAMPLE_HZ, "joints": skin.joint_count(), "frames": if dance { 1 } else { bake.frames() },
         "materialEnds": mesh.ends, "clips": clips, "buffers": buffers,
     });
+    if let Some(rig) = dance_rig {
+        payload["danceRig"] = rig;
+    }
     let template = include_str!("preview.html");
     let (prefix, suffix) = template
         .split_once("<!-- EMOMODEL_PALETTE -->")
@@ -249,7 +272,17 @@ fn main() -> Result<()> {
         fs::File::create(&output).with_context(|| format!("write {}", output.display()))?;
     file.write_all(prefix.as_bytes())?;
     serde_json::to_writer(&mut file, &payload)?;
-    file.write_all(suffix.as_bytes())?;
+    let script = if dance { include_str!("dance.js") } else { "" };
+    file.write_all(suffix.replace("// EMOMODEL_DANCE", script).as_bytes())?;
+    if dance {
+        let clips = payload["clips"].as_array().context("missing dance clips")?;
+        println!(
+            "{} dance clips, {} shared vertices.",
+            clips.len(),
+            mesh.originals.len()
+        );
+        return Ok(());
+    }
     println!(
         "{} poses, {} joints, {} shared vertices, {} palette bytes. CPU parity max position {:.6} mm, normal {:.8}.",
         bake.frames(),

@@ -65,6 +65,17 @@ const INNER_LEG_VERTEX: usize = 3039;
 const LEGACY_LEG_JOINTS: [u16; 4] = [7, 8, 4, 0];
 const LEGACY_LEG_WEIGHTS: [u32; 4] = [0x3f52_0aa3, 0x3e0e_311c, 0x3d26_915b, 0];
 
+pub(crate) fn fingerprint(bytes: &[u8]) -> u64 {
+    extend_fingerprint(0xcbf2_9ce4_8422_2325, bytes)
+}
+
+fn extend_fingerprint(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash = (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
 pub(super) struct Animation {
     duration: f32,
     nodes: Vec<Node>,
@@ -482,6 +493,42 @@ impl Animation {
 
     pub(super) fn duration(&self) -> f32 {
         self.duration
+    }
+
+    /// Identify the decoded motion independently of its GLB mesh and packing.
+    pub(crate) fn motion_signature(&self) -> u64 {
+        let mut channels: Vec<_> = self.channels.iter().collect();
+        channels.sort_unstable_by_key(|channel| {
+            (
+                channel.node,
+                matches!(channel.values, Keyframes::Rotations(_)),
+            )
+        });
+        let mut signature = fingerprint(b"EmoModel decoded motion v1");
+        let mut append = |bytes: &[u8]| signature = extend_fingerprint(signature, bytes);
+        append(&self.duration.to_le_bytes());
+        append(&(channels.len() as u64).to_le_bytes());
+        for channel in channels {
+            append(&(channel.node as u64).to_le_bytes());
+            append(&[u8::from(matches!(channel.values, Keyframes::Rotations(_)))]);
+            append(&(channel.times.len() as u64).to_le_bytes());
+            for time in &channel.times {
+                append(&time.to_le_bytes());
+            }
+            match &channel.values {
+                Keyframes::Translations(values) => {
+                    for value in values {
+                        append(value.to_array().map(f32::to_le_bytes).as_flattened());
+                    }
+                }
+                Keyframes::Rotations(values) => {
+                    for value in values {
+                        append(value.to_array().map(f32::to_le_bytes).as_flattened());
+                    }
+                }
+            }
+        }
+        signature
     }
 
     pub(super) fn compatible_rig(&self, other: &Self) -> bool {
@@ -1129,6 +1176,38 @@ mod tests {
     fn static_avatar_does_not_supply_a_greeting_clip() {
         let avatar = crate::HUMANOID_GLB;
         assert!(Animation::prepare(avatar, avatar, &PREVIEW_MATERIALS).is_err());
+    }
+
+    #[test]
+    fn motion_signature_uses_key_times_and_values_in_channel_order_independently() {
+        let avatar = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
+        let mut motion = Animation::load_rig(&avatar, &PREVIEW_MATERIALS).unwrap();
+        motion.duration = 1.0;
+        motion.channels = vec![
+            Channel {
+                node: 1,
+                times: vec![0.0, 0.5, 1.0],
+                values: Keyframes::Translations(vec![Vec3::ZERO, Vec3::Y, Vec3::ZERO]),
+            },
+            Channel {
+                node: 1,
+                times: vec![0.0],
+                values: Keyframes::Rotations(vec![Quat::IDENTITY]),
+            },
+        ];
+        let original = motion.motion_signature();
+        motion.channels.reverse();
+        assert_eq!(motion.motion_signature(), original);
+
+        motion.channels[1].times[1] = 0.6;
+        assert_ne!(motion.motion_signature(), original);
+        motion.channels[1].times[1] = 0.5;
+        let Keyframes::Translations(values) = &mut motion.channels[1].values else {
+            unreachable!();
+        };
+        values[1] = Vec3::Z;
+        assert_ne!(motion.motion_signature(), original);
+        assert_eq!(fingerprint(b"hello"), 0xa430_d846_80aa_bd0b);
     }
 
     #[test]

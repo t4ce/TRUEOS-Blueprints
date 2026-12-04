@@ -5,7 +5,7 @@ use glam::{Mat4, Quat, Vec3};
 
 #[cfg(target_os = "trueos")]
 use super::pupil::Stage;
-use super::{foot_contact::FootProbe, hand_contact::HandProbe};
+use super::{foot_contact::FootProbe, hand_contact::HandProbe, opening_hips::OpeningHips};
 use crate::{
     animation::{Animation, SAMPLE_HZ},
     mesh::{BODY_MATERIAL, body_contact_index_count},
@@ -245,7 +245,10 @@ pub(super) struct Reel {
     soles: [Vec<usize>; 2],
     greeting_contacts: Vec<Option<ContactAdjustment>>,
     wrap: Option<WrapSteps>,
+    hips: usize,
+    opening_hips: Option<OpeningHips>,
     world_positions: Vec<[f32; 3]>,
+    world_normals: Vec<[f32; 3]>,
 }
 
 impl Reel {
@@ -381,7 +384,10 @@ impl Reel {
             soles,
             greeting_contacts,
             wrap,
+            hips,
+            opening_hips: None,
             world_positions: Vec::new(),
+            world_normals: Vec::new(),
         })
     }
 
@@ -441,6 +447,28 @@ impl Reel {
         Ok(())
     }
 
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn enable_opening_hips(
+        &mut self,
+        glb: &[u8],
+        body: std::ops::Range<usize>,
+    ) -> Result<()> {
+        self.opening_hips = OpeningHips::load(
+            include_bytes!("../../assets/AvatarSample_B-opening-hips-native.bin"),
+            body,
+            self.clips[0].motion_signature(),
+            crate::animation::fingerprint(glb),
+        )?;
+        Ok(())
+    }
+
+    #[cfg(any(target_os = "trueos", test))]
+    pub(super) fn opening_hips_moves(&self, source: usize) -> bool {
+        self.opening_hips
+            .as_ref()
+            .is_some_and(|correction| correction.moves_position(source))
+    }
+
     pub(super) fn sample(&mut self, frame: usize) -> Result<PlacedPose<'_>> {
         let frame = self.frame(frame);
         let Section {
@@ -449,7 +477,7 @@ impl Reel {
             frames,
         } = *self.section(frame);
         let local = frame - start;
-        let (clip, mut offset, anchor, sole_clearance) = match part {
+        let (clip, mut offset, anchor, sole_clearance, hips_sample) = match part {
             Part::Clip(index) => {
                 let clip = &mut self.clips[index];
                 let at = local as f32 / (frames - 1).max(1) as f32;
@@ -468,6 +496,7 @@ impl Reel {
                     offset,
                     None,
                     contact.is_none().then_some(SOLE_CLEARANCE),
+                    (index == 0).then_some((local, 1.0)),
                 )
             }
             Part::Bridge(index) => {
@@ -505,7 +534,13 @@ impl Reel {
                 } else {
                     SOLE_CLEARANCE
                 };
-                (source, offset, self.anchors[index], Some(clearance))
+                (
+                    source,
+                    offset,
+                    self.anchors[index],
+                    Some(clearance),
+                    (next == 0).then_some((0, weight)),
+                )
             }
         };
         let head = clip.head_from_bind().context("missing reel head joint")?;
@@ -525,9 +560,24 @@ impl Reel {
                 .iter()
                 .map(|&p| (Vec3::from_array(p) + offset).to_array()),
         );
+        let normals = match (&self.opening_hips, hips_sample) {
+            (Some(correction), Some((frame, weight))) if correction.has_frame(frame) => {
+                self.world_normals.clear();
+                self.world_normals.extend_from_slice(pose.normals);
+                correction.apply(
+                    frame,
+                    weight,
+                    pose.joint_world[self.hips],
+                    &mut self.world_positions,
+                    &mut self.world_normals,
+                );
+                &self.world_normals
+            }
+            _ => pose.normals,
+        };
         Ok(PlacedPose {
             positions: &self.world_positions,
-            normals: pose.normals,
+            normals,
             head_from_bind: Mat4::from_translation(offset) * head,
             body_yaw,
             joint_world: pose.joint_world,
@@ -785,4 +835,158 @@ fn placement(
     // The wrap returns to the opening world placement rather than accumulating
     // the trajectory's offset each time through the reel.
     (offsets, anchors)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{HUMANOID_GLB, mesh};
+    use std::{ops::Range, path::PathBuf};
+
+    const MATERIALS: [&str; 4] = [
+        mesh::FACE_MATERIAL,
+        mesh::BODY_MATERIAL,
+        mesh::HAIR_MATERIAL,
+        mesh::MOUTH_MATERIAL,
+    ];
+
+    fn fixture() -> Result<(PathBuf, Range<usize>)> {
+        let root = PathBuf::from(
+            std::env::var_os("EMOMODEL_MOTION_ROOT").context("set EMOMODEL_MOTION_ROOT")?,
+        );
+        let binding = Animation::procedural(HUMANOID_GLB, &MATERIALS)?;
+        let start = binding.bind_positions(0).len();
+        Ok((root, start..start + binding.bind_positions(1).len()))
+    }
+
+    #[derive(Debug, PartialEq)]
+    struct Sample {
+        positions: Vec<[f32; 3]>,
+        normals: Vec<[f32; 3]>,
+        hips: Mat4,
+    }
+
+    fn sample(reel: &mut Reel, frame: usize) -> Result<Sample> {
+        let hips = reel.hips;
+        let pose = reel.sample(frame)?;
+        Ok(Sample {
+            positions: pose.positions.to_vec(),
+            normals: pose.normals.to_vec(),
+            hips: pose.joint_world[hips],
+        })
+    }
+
+    #[test]
+    #[ignore = "requires the seven retargeted clips in EMOMODEL_MOTION_ROOT"]
+    fn authored_opening_hips_match_both_players_and_ease_across_reel_wrap() -> Result<()> {
+        let (root, body) = fixture()?;
+        let mut opening = Reel::load_opening(&root, HUMANOID_GLB, &MATERIALS, body.start)?;
+        let mut full = Reel::load(&root, HUMANOID_GLB, &MATERIALS, body.start)?
+            .context("missing full reel fixture")?;
+        let last = full.frame_count() - 1;
+        let wrap = full.section(last).clone();
+        assert!(matches!(wrap.part, Part::Bridge(index) if index + 1 == ACTIONS.len()));
+        let next_action = opening.frame_count();
+        let frames = [
+            0,
+            63,
+            86,
+            next_action - 1,
+            next_action,
+            wrap.start - 1,
+            wrap.start,
+            wrap.start + wrap.frames / 2,
+            last,
+        ];
+        let stock = frames
+            .iter()
+            .map(|&frame| sample(&mut full, frame))
+            .collect::<Result<Vec<_>>>()?;
+        opening.enable_opening_hips(HUMANOID_GLB, body.clone())?;
+        full.enable_opening_hips(HUMANOID_GLB, body.clone())?;
+        let active = frames
+            .iter()
+            .map(|&frame| sample(&mut full, frame))
+            .collect::<Result<Vec<_>>>()?;
+
+        for ((&frame, before), after) in frames.iter().zip(&stock).zip(&active) {
+            if frame < next_action {
+                assert!(
+                    *after == sample(&mut opening, frame)?,
+                    "Greeting and Reel differ at frame {frame}"
+                );
+            }
+            assert_eq!(before.hips, after.hips, "frame {frame}");
+            if matches!(frame, 0 | 63) {
+                assert!(before.positions != after.positions, "frame {frame}");
+                assert!(before.normals != after.normals, "frame {frame}");
+            } else if frame < wrap.start {
+                assert!(before == after, "frame {frame} must use the stock pose");
+            }
+            for source in 0..before.positions.len() {
+                if before.positions[source] != after.positions[source] {
+                    assert!(body.contains(&source) && full.opening_hips_moves(source));
+                }
+                if !body.contains(&source) {
+                    assert_eq!(before.normals[source], after.normals[source]);
+                }
+            }
+        }
+
+        let pelvis_delta = |source, before: &Sample, after: &Sample| {
+            let delta = Vec3::from_array(after.positions[source])
+                - Vec3::from_array(before.positions[source]);
+            before.hips.inverse().transform_vector3(delta)
+        };
+        let (source, initial) = body
+            .map(|index| (index, pelvis_delta(index, &stock[0], &active[0])))
+            .max_by(|(_, a), (_, b)| a.length_squared().total_cmp(&b.length_squared()))
+            .expect("nonempty body");
+        assert!(initial.length() > 0.001);
+        let mut gains = Vec::new();
+        for ((&frame, before), after) in frames.iter().zip(&stock).zip(&active) {
+            if frame >= wrap.start {
+                let delta = pelvis_delta(source, before, after);
+                let gain = delta.dot(initial) / initial.length_squared();
+                assert!((delta - initial * gain).length() < 0.000_002);
+                gains.push(gain);
+            }
+        }
+        assert!(
+            (0.0..0.005).contains(&gains[0]),
+            "first wrap gains {gains:?}"
+        );
+        assert!(
+            (0.45..0.55).contains(&gains[1]),
+            "middle wrap gains {gains:?}"
+        );
+        assert!(
+            (0.999..=1.001).contains(&gains[2]),
+            "final wrap gains {gains:?}"
+        );
+        assert!(sample(&mut full, last + 1)? == active[0]);
+        Ok(())
+    }
+
+    #[test]
+    #[ignore = "requires the retargeted 01.glb and 02.glb in EMOMODEL_MOTION_ROOT"]
+    fn unmatched_opening_hips_signatures_leave_the_stock_pose() -> Result<()> {
+        let (root, body) = fixture()?;
+        let mut opening = Reel::load_opening(&root, HUMANOID_GLB, &MATERIALS, body.start)?;
+        let stock = sample(&mut opening, 63)?;
+        opening.enable_opening_hips(HUMANOID_GLB, body.clone())?;
+        assert!(opening.opening_hips.is_some());
+        opening.enable_opening_hips(b"different avatar", body.clone())?;
+        assert!(opening.opening_hips.is_none());
+        assert_eq!(sample(&mut opening, 63)?, stock);
+
+        let clip = fs::read(root.join("01.glb"))?;
+        let alternate = Animation::prepare(&clip, HUMANOID_GLB, &MATERIALS)?;
+        let mut reel = Reel::from_clips(vec![alternate], HUMANOID_GLB, body.start)?;
+        let stock = sample(&mut reel, 63)?;
+        reel.enable_opening_hips(HUMANOID_GLB, body)?;
+        assert!(reel.opening_hips.is_none());
+        assert_eq!(sample(&mut reel, 63)?, stock);
+        Ok(())
+    }
 }

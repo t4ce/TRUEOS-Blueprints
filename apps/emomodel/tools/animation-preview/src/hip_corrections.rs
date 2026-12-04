@@ -1,19 +1,32 @@
-use std::collections::{BTreeSet, HashMap};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fs,
+    path::Path,
+};
 
 use anyhow::{Context, Result, ensure};
 use glam::{Mat4, Quat, Vec3};
 use serde_json::{Value, json};
 
 use super::reel::PlacedPose;
-use crate::{IndexedMesh, animation::Palette, pack_f32, pack_u16};
+use crate::{
+    HUMANOID_GLB, IndexedMesh,
+    animation::{Palette, fingerprint},
+    pack_f32, pack_u16,
+};
 
 const REFERENCE_FRAME: usize = 86;
+const SCULPT_FRAME: usize = 63;
+const SCULPT_HOLD_END: f32 = 65.0;
+const SCULPT_FOLLOW_FRAME: f32 = 72.0;
 const MAX_FOLD_OFFSET: f32 = 0.016;
 const MAX_REAR_OFFSET: f32 = 0.022;
 const REAR_RADII: [f32; 4] = [0.040, 0.075, 0.115, 0.153];
 // Each position delta is followed by its corresponding normal delta.
 const PROCEDURAL_FLOATS: usize = 16 + 8 * REAR_RADII.len();
 const NO_CORRECTION: u16 = u16::MAX;
+const NATIVE_POSITION_SCALE: f32 = 250_000.0;
+const NATIVE_ROTATION_SCALE: f32 = 8_192.0;
 // Body accessor row, transport donor row, and three bind-space metres.
 const AUTHORED: &[u8] = include_bytes!("../../../assets/AvatarSample_B-opening-hips.bin");
 
@@ -37,6 +50,7 @@ struct Frame {
     points: Vec<Vec3>,
     normals: Vec<Vec3>,
     sculpt_offsets: Vec<Vec3>,
+    placed_hips: Mat4,
     hip_up: Vec3,
     hip_back: Vec3,
     height: f32,
@@ -51,6 +65,7 @@ pub(super) struct HipCorrections {
     neighbors: Vec<Vec<usize>>,
     // Render splits share a correction position and retain their own shading normal.
     affected: Vec<(usize, usize)>,
+    body_start: usize,
     lookup: Vec<u16>,
     frames: Vec<Frame>,
     authored: bool,
@@ -173,15 +188,7 @@ impl HipCorrections {
                     || v.rear_weights[REAR_RADII.len() - 1] > 0.0
             })
             .collect();
-        // A moving triangle also changes the normal at its stationary corners.
-        let mut lit = moved.clone();
-        for triangle in &triangles {
-            if triangle.iter().any(|&i| moved[i]) {
-                for &i in triangle {
-                    lit[i] = true;
-                }
-            }
-        }
+        let lit = normal_support(&moved, &triangles);
         let mut lookup = vec![NO_CORRECTION; mesh.originals.len()];
         let mut affected = Vec::new();
         for row in body {
@@ -205,6 +212,7 @@ impl HipCorrections {
                 .map(|set| set.into_iter().collect())
                 .collect(),
             affected,
+            body_start: mesh.body_start,
             lookup,
             frames: Vec::new(),
             authored,
@@ -228,9 +236,6 @@ impl HipCorrections {
                 let local = inverse.transform_vector3(thigh);
                 (-local.z).atan2(-local.y)
             });
-            let t = frame as f32;
-            // Blender action keys: 0 at 33, 1 at 54 and 65, 0 at 86.
-            let strength = smoothstep(33.0, 54.0, t) * (1.0 - smoothstep(65.0, 86.0, t));
             let sculpt_offsets = self
                 .vertices
                 .iter()
@@ -246,7 +251,6 @@ impl HipCorrections {
                             matrices[usize::from(joint)].transform_vector3(edit.offset) * weight
                         })
                         .sum::<Vec3>()
-                        * strength
                 })
                 .collect();
             self.frames.push(Frame {
@@ -261,6 +265,7 @@ impl HipCorrections {
                     .map(|&(source, _)| Vec3::from_array(pose.normals[source]))
                     .collect(),
                 sculpt_offsets,
+                placed_hips: Mat4::from_translation(pose.world_offset) * hips,
                 hip_up: hips.y_axis.truncate().normalize(),
                 hip_back: hips.z_axis.truncate().normalize(),
                 height: y,
@@ -311,7 +316,7 @@ impl HipCorrections {
         normals.into_iter().map(Vec3::normalize_or_zero).collect()
     }
 
-    pub(super) fn pack(self) -> Result<Option<Value>> {
+    pub(super) fn pack(self, native_export: Option<(&Path, u64)>) -> Result<Option<Value>> {
         let Some(reference) = self.frames.get(REFERENCE_FRAME) else {
             return Ok(None);
         };
@@ -334,6 +339,30 @@ impl HipCorrections {
         if lowest >= reference.height || (0..2).any(|side| peak[side] <= release[side]) {
             return Ok(None);
         }
+        let mut native = native_export
+            .map(|(_, motion)| NativeTable::new(&self, active.len(), motion))
+            .transpose()?;
+        let center_offsets = |frame: &Frame| {
+            let depth = 1.0 - smoothstep(lowest, reference.height, frame.height);
+            self.vertices
+                .iter()
+                .map(|vertex| frame.hip_up * (depth * vertex.lift))
+                .collect::<Vec<_>>()
+        };
+        let held_sculpt = self.authored.then(|| {
+            let sculpt = &self.frames[SCULPT_FRAME];
+            let inverse = sculpt.placed_hips.inverse();
+            // The authored pose was reviewed with Center length at 100%.
+            sculpt
+                .points
+                .iter()
+                .zip(&sculpt.sculpt_offsets)
+                .zip(center_offsets(sculpt))
+                .map(|((&point, &offset), center)| {
+                    inverse.transform_point3(point + offset + center)
+                })
+                .collect::<Vec<_>>()
+        });
         let zero = vec![Vec3::ZERO; self.vertices.len()];
         let frame_floats = PROCEDURAL_FLOATS + 8 * usize::from(self.authored);
         let mut data = vec![0.0; self.affected.len() * active.len() * frame_floats];
@@ -344,11 +373,7 @@ impl HipCorrections {
             });
             let depth = 1.0 - smoothstep(lowest, reference.height, frame.height);
             let fold = self.fold_offsets(frame, gains);
-            let center: Vec<_> = self
-                .vertices
-                .iter()
-                .map(|vertex| frame.hip_up * (depth * vertex.lift))
-                .collect();
+            let center = center_offsets(frame);
             let rear: [Vec<Vec3>; REAR_RADII.len()] = std::array::from_fn(|profile| {
                 self.vertices
                     .iter()
@@ -367,9 +392,47 @@ impl HipCorrections {
             let rear_normals = rear
                 .each_ref()
                 .map(|offsets| self.surface_normals(&frame.points, offsets));
-            let sculpt_normals = self
-                .authored
-                .then(|| self.surface_normals(&frame.points, &frame.sculpt_offsets));
+            let sculpt = held_sculpt.as_ref().map(|held| {
+                let time = frame_index as f32;
+                let hold = 1.0 - smoothstep(SCULPT_HOLD_END, SCULPT_FOLLOW_FRAME, time);
+                let strength = 1.0 - smoothstep(SCULPT_HOLD_END, REFERENCE_FRAME as f32, time);
+                self.vertices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, vertex)| {
+                        if vertex.sculpt.is_none() {
+                            return Vec3::ZERO;
+                        }
+                        // Keep the frame-63 shape attached to the pelvis during the
+                        // crouch, then hand it back to the skinned motion as she rises.
+                        let placed = frame.placed_hips.transform_point3(held[i]);
+                        let locked = placed - (frame.points[i] + center[i]);
+                        (frame.sculpt_offsets[i] * strength).lerp(locked, hold)
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let combined = sculpt.as_ref().map(|offsets| {
+                center
+                    .iter()
+                    .zip(offsets)
+                    .map(|(&lift, &sculpt)| lift + sculpt)
+                    .collect::<Vec<_>>()
+            });
+            let combined_normals = combined
+                .as_ref()
+                .map(|offsets| self.surface_normals(&frame.points, offsets));
+            if let Some(table) = &mut native {
+                table.append_frame(
+                    frame.placed_hips.inverse(),
+                    combined
+                        .as_deref()
+                        .context("missing authored hip offsets")?,
+                    &base_normals,
+                    combined_normals
+                        .as_deref()
+                        .context("missing authored hip normals")?,
+                )?;
+            }
             for (index, (&(_, point), &base)) in
                 self.affected.iter().zip(&frame.normals).enumerate()
             {
@@ -401,9 +464,11 @@ impl HipCorrections {
                         .extend(0.0)
                         .to_array();
                 }
-                if let Some(normals) = &sculpt_normals {
-                    sculpt_texels[0] = frame.sculpt_offsets[point].extend(0.0).to_array();
-                    sculpt_texels[1] = rotated_normal_delta(from, normals[point], base)
+                if let Some((offsets, normals)) = sculpt.as_ref().zip(combined_normals.as_ref()) {
+                    sculpt_texels[0] = offsets[point].extend(0.0).to_array();
+                    // The shader adds the Center contribution before this layer.
+                    sculpt_texels[1] = (rotated_normal_delta(from, normals[point], base)
+                        - center_normal)
                         .extend(0.0)
                         .to_array();
                 }
@@ -416,6 +481,16 @@ impl HipCorrections {
             maximum.into_iter().all(|distance| distance > 0.001),
             "empty hip corrections"
         );
+        if let Some(((path, _), table)) = native_export.zip(native) {
+            fs::write(path, &table.bytes)
+                .with_context(|| format!("write native hip corrections to {}", path.display()))?;
+            println!(
+                "Native hip corrections: {} frames, {} body rows, {} bytes.",
+                active.len(),
+                table.points.len(),
+                table.bytes.len()
+            );
+        }
         println!(
             "Hip correction preview: {} mesh rows, max fold {:.1} mm, center lift {:.1} mm, rear curve {:.1} mm.",
             self.affected.len(),
@@ -432,16 +507,98 @@ impl HipCorrections {
     }
 }
 
+struct NativeTable {
+    points: Vec<usize>,
+    bytes: Vec<u8>,
+}
+
+impl NativeTable {
+    fn new(corrections: &HipCorrections, frames: usize, motion: u64) -> Result<Self> {
+        let moved: Vec<_> = corrections
+            .vertices
+            .iter()
+            .map(|vertex| vertex.lift > 0.0 || vertex.sculpt.is_some())
+            .collect();
+        let lit = normal_support(&moved, &corrections.triangles);
+        let mut rows = corrections
+            .affected
+            .iter()
+            .filter(|&&(_, point)| lit[point])
+            .map(|&(source, point)| Ok((u16::try_from(source - corrections.body_start)?, point)))
+            .collect::<Result<Vec<_>>>()?;
+        rows.sort_unstable_by_key(|&(source, _)| source);
+        ensure!(!rows.is_empty(), "missing native hip rows");
+
+        let mut bytes = Vec::with_capacity(24 + (2 + 12 * frames) * rows.len());
+        bytes.extend_from_slice(b"HIP1");
+        bytes.extend_from_slice(&u16::try_from(frames)?.to_le_bytes());
+        bytes.extend_from_slice(&u16::try_from(rows.len())?.to_le_bytes());
+        bytes.extend_from_slice(&motion.to_le_bytes());
+        bytes.extend_from_slice(&fingerprint(HUMANOID_GLB).to_le_bytes());
+        let points = rows
+            .into_iter()
+            .map(|(source, point)| {
+                bytes.extend_from_slice(&source.to_le_bytes());
+                point
+            })
+            .collect();
+        Ok(Self { points, bytes })
+    }
+
+    fn append_frame(
+        &mut self,
+        pelvis_from_world: Mat4,
+        offsets: &[Vec3],
+        base_normals: &[Vec3],
+        corrected_normals: &[Vec3],
+    ) -> Result<()> {
+        for &point in &self.points {
+            let rotation = normal_rotation(base_normals[point], corrected_normals[point]);
+            for (vector, scale) in [
+                (offsets[point], NATIVE_POSITION_SCALE),
+                (rotation.to_scaled_axis(), NATIVE_ROTATION_SCALE),
+            ] {
+                let local = pelvis_from_world.transform_vector3(vector) * scale;
+                for value in local.to_array().map(f32::round) {
+                    ensure!(
+                        (f32::from(i16::MIN)..=f32::from(i16::MAX)).contains(&value),
+                        "native hip sample exceeds i16 range"
+                    );
+                    self.bytes.extend_from_slice(&(value as i16).to_le_bytes());
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn normal_support(moved: &[bool], triangles: &[[usize; 3]]) -> Vec<bool> {
+    // A moving triangle also changes the normal at its stationary corners.
+    let mut lit = moved.to_vec();
+    for triangle in triangles {
+        if triangle.iter().any(|&i| moved[i]) {
+            for &i in triangle {
+                lit[i] = true;
+            }
+        }
+    }
+    lit
+}
+
 fn triangle_normal(points: &[Vec3], offsets: &[Vec3], triangle: [usize; 3]) -> Vec3 {
     let [a, b, c] = triangle.map(|i| points[i] + offsets[i]);
     (b - a).cross(c - a)
 }
 
 fn rotated_normal_delta(from: Vec3, to: Vec3, normal: Vec3) -> Vec3 {
+    normal_rotation(from, to) * normal - normal
+}
+
+fn normal_rotation(from: Vec3, to: Vec3) -> Quat {
     if from == Vec3::ZERO || to == Vec3::ZERO || from.abs_diff_eq(to, 1e-6) {
-        return Vec3::ZERO;
+        return Quat::IDENTITY;
     }
-    Quat::from_rotation_arc(from, to) * normal - normal
+    Quat::from_rotation_arc(from, to)
 }
 
 fn smoothstep(low: f32, high: f32, value: f32) -> f32 {

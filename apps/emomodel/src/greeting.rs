@@ -49,6 +49,7 @@ mod belly_detail;
 mod body_tint;
 mod butterfly;
 mod camera_projection;
+mod clothes;
 mod dance;
 mod dress;
 mod ear_detail;
@@ -67,6 +68,7 @@ mod fire_light;
 mod floor;
 mod floor_material;
 mod foot_contact;
+mod glass;
 mod hair_crosses;
 mod hair_stars;
 mod hairband;
@@ -83,6 +85,7 @@ mod locomotion;
 mod metal_wire;
 mod mouth_motion;
 mod normal_detail;
+mod opening_hips;
 mod outline_level;
 mod pelvis_detail;
 mod poke_ball;
@@ -105,7 +108,6 @@ mod skirt_heart;
 mod sky_controls;
 pub(super) mod sky_light;
 mod sky_palette;
-mod socks;
 mod window_light;
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -152,6 +154,7 @@ const TOP_ROW_4: u16 = 0x21;
 const TOP_ROW_5: u16 = 0x22;
 const TOP_ROW_6: u16 = 0x23;
 const TOP_ROW_7: u16 = 0x24;
+const HID_SHIFT: u8 = (1 << 1) | (1 << 5);
 const TAB: u16 = 0x2b;
 const SPACE: u16 = 0x2c;
 const SAIYAJIN_BLUE: [u8; 3] = [53, 140, 213];
@@ -1538,7 +1541,7 @@ async fn play(
     let mut locomotion_requested = false;
     let mut plask_requested = false;
     let mut light_sword_requested = false;
-    let mut singularity_requested = false;
+    let mut singularity_requested = None;
     let mut camera_before_locomotion = None;
     let mut camera_before_plask = None;
     let mut camera_before_light_sword = None;
@@ -1663,7 +1666,9 @@ async fn play(
                 match frame.take_physical_keyboard_event() {
                     Ok(Some(event))
                         if event.kind == input::KEYBOARD_OUTPUT_KIND_PHYSICAL
-                            && event.modifiers == 0
+                            && (event.modifiers == 0
+                                || (event.key_code == TOP_ROW_5
+                                    && event.modifiers & !HID_SHIFT == 0))
                             && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0 =>
                     {
                         match event.key_code {
@@ -1671,7 +1676,15 @@ async fn play(
                             TOP_ROW_2 => saiyajin_requested = !saiyajin_requested,
                             TOP_ROW_3 => locomotion_requested = !locomotion_requested,
                             TOP_ROW_4 => light_sword_requested = !light_sword_requested,
-                            TOP_ROW_5 => singularity_requested = !singularity_requested,
+                            TOP_ROW_5 => {
+                                let prop = if event.modifiers == 0 {
+                                    singularity::Prop::Glass
+                                } else {
+                                    singularity::Prop::PokeBall
+                                };
+                                singularity_requested =
+                                    (singularity_requested != Some(prop)).then_some(prop);
+                            }
                             TOP_ROW_6 => plask_requested = !plask_requested,
                             TOP_ROW_7 => {
                                 if let Playback::Reel(preview) = &mut *playback {
@@ -1693,7 +1706,7 @@ async fn play(
                             }
                             SPACE => {
                                 if let Playback::Reel(preview) = &mut *playback {
-                                    preview.roll_socks();
+                                    preview.roll_clothes();
                                 }
                             }
                             _ => (),
@@ -1778,15 +1791,17 @@ async fn play(
                 let other_mode_requested =
                     other_gesture_requested || plask_toggle || light_sword_toggle;
                 let locomotion_toggle = std::mem::take(&mut locomotion_requested);
-                let singularity_toggle = std::mem::take(&mut singularity_requested);
+                let singularity_toggle = singularity_requested.take();
                 let other_scene_requested = other_mode_requested || locomotion_toggle;
-                if singularity_toggle || other_scene_requested {
+                if singularity_toggle.is_some() || other_scene_requested {
                     if let Some(preset) = camera_before_singularity.take() {
                         preview.set_singularity(None);
                         observer.select_preset(preset, now);
-                    } else if singularity_toggle && !other_scene_requested {
+                    } else if let Some(prop) = singularity_toggle
+                        && !other_scene_requested
+                    {
                         camera_before_singularity = Some(observer.selected_preset());
-                        preview.set_singularity(Some(now));
+                        preview.set_singularity(Some(singularity::Scene::new(now, prop)));
                         camera_requested = None;
                         observer.select_preset(CameraPreset::FullPose, now);
                     }

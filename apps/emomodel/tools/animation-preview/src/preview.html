@@ -14,7 +14,8 @@
     cursor: grab;
     touch-action: pan-y;
   }
-  .hips-inspection canvas:active { cursor: grabbing; }
+  .dance-preview canvas { cursor: grab; touch-action: pan-y; }
+  .hips-inspection canvas:active, .dance-preview canvas:active { cursor: grabbing; }
   .controls { display: flex; align-items: center; flex-wrap: wrap; gap: .65rem; margin: .75rem 0; }
   button, select { padding: .4rem .6rem; font: inherit; color: inherit; background: #252c40; border: 1px solid #424b66; border-radius: .3rem; }
   button[aria-pressed="true"] { background: #423a66; border-color: #b9adeb; }
@@ -40,6 +41,9 @@
     <button id="full-body" type="button" aria-pressed="false" hidden>Full body</button>
     <button id="mesh-edges" type="button" aria-pressed="false" hidden>Mesh edges</button>
     <button id="authored-hips" type="button" aria-pressed="false" hidden>Authored shape</button>
+    <select id="speed" aria-label="Playback speed" hidden>
+      <option value="1">1× speed</option><option value="0.5">½× speed</option><option value="0.25">¼× speed</option>
+    </select>
     <input id="pose" type="range" min="0" value="0" aria-label="Pose" disabled>
     <datalist id="low-pose-marks"></datalist>
   </div>
@@ -78,6 +82,8 @@
   const button = document.querySelector("#play");
   const scrub = document.querySelector("#pose");
   const status = document.querySelector("output");
+
+  // EMOMODEL_DANCE
 
   async function decode(base64, Type) {
     const raw = Uint8Array.from(atob(base64), char => char.charCodeAt(0));
@@ -236,8 +242,9 @@
     void main() { color = vec4(1.0, 0.81, 0.52, 1.0); }`;
 
   async function start() {
-    const { fps, joints, frames, materialEnds, clips, buffers } =
+    const { fps: reelFps, joints, frames, materialEnds, clips, buffers, danceRig } =
       JSON.parse(document.querySelector("#payload").textContent);
+    const danceSkin = danceRig && createDanceSkin(danceRig);
     const hipsView = clips.length === 1 ? clips[0].hipsView : undefined;
     const hipCorrections = hipsView && buffers.hipCorrections;
     const rearProfiles = hipCorrections?.rear ?? 0;
@@ -257,8 +264,8 @@
       decode(buffers.joints, Uint16Array),
       decode(buffers.weights, Float32Array),
       decode(buffers.indices, Uint16Array),
-      decode(buffers.palette, Float32Array),
-      hipsView && buffers.bodyEdges ? decode(buffers.bodyEdges, Uint16Array) : undefined,
+      danceSkin ? new Float32Array(joints * 12) : decode(buffers.palette, Float32Array),
+      buffers.bodyEdges ? decode(buffers.bodyEdges, Uint16Array) : undefined,
       hipCorrections ? decode(hipCorrections.lookup, Uint16Array) : undefined,
       hipCorrections ? decode(hipCorrections.data, Float32Array) : undefined,
     ]);
@@ -342,6 +349,9 @@
     if (gl.getError() !== gl.NO_ERROR) throw new Error("Unable to allocate the WebGL animation resources.");
 
     let current = 0;
+    let fps = reelFps;
+    let speed = 1;
+    let loading = false;
     let play = true;
     let at = 0;
     let previous;
@@ -359,18 +369,49 @@
     let rearSpread = 0.35;
     let rearCurve = 0;
     let authoredHips = hasAuthoredHips;
-    for (const [index, clip] of clips.entries()) options.add(new Option(clip.title, index));
+    const sourceGroups = new Map();
+    for (const [index, clip] of clips.entries()) {
+      if (clip.source && !sourceGroups.has(clip.source)) {
+        const group = document.createElement("optgroup");
+        group.label = clip.source;
+        sourceGroups.set(clip.source, group);
+        options.append(group);
+      }
+      (sourceGroups.get(clip.source) ?? options).append(new Option(clip.title, index));
+    }
     for (const control of [options, button, scrub]) control.disabled = false;
 
     function selectClip(index, useTrigger = false) {
       if (current === 0) reelTime = at;
       trigger = useTrigger && index !== 0 ? lastPose : undefined;
       current = index;
+      fps = clips[index].fps ?? reelFps;
       options.value = index;
       if (index === 0) at = useTrigger ? reelTime : 0;
       else at = 0;
       scrub.max = clips[index].frames - 1 + Math.round((clips[index].orbitSeconds ?? 0) * fps);
       lastDraw = undefined;
+    }
+
+    let selection = 0;
+    async function selectDance(index) {
+      const request = ++selection;
+      loading = true;
+      for (const control of [scrub, button]) control.disabled = true;
+      status.textContent = "Loading motion…";
+      const clip = clips[index];
+      try {
+        const samples = clip.samples ?? await decodeDance(clip);
+        if (request !== selection) return;
+        delete clips[current].samples;
+        clip.samples = samples;
+        clip.offsets = new Map(clip.mapping.map((node, slot) => [node, 3 + slot * 4]));
+        selectClip(index);
+        loading = false;
+        for (const control of [scrub, button]) control.disabled = false;
+      } catch (error) {
+        if (request === selection) status.textContent = error.message;
+      }
     }
 
     function setPlaying(value) {
@@ -385,8 +426,9 @@
       setPlaying(false);
     }
 
-    selectClip(0);
-    options.onchange = () => selectClip(Number(options.value));
+    if (danceSkin) await selectDance(0);
+    else selectClip(0);
+    options.onchange = () => danceSkin ? selectDance(Number(options.value)) : selectClip(Number(options.value));
     button.onclick = () => {
       if (hipsView && !play && inspectedFrame === clips[0].frames - 1) seekInspection(0);
       setPlaying(!play);
@@ -402,6 +444,25 @@
     };
     const previousFrame = document.querySelector("#previous-frame");
     const nextFrame = document.querySelector("#next-frame");
+    const front = document.querySelector("#front-view");
+    const wire = document.querySelector("#mesh-edges");
+    if (danceSkin) {
+      document.title = "Dance motion preview · EmoModel";
+      document.querySelector("main").classList.add("dance-preview");
+      document.querySelector("h1").textContent = "EmoModel dance preview";
+      canvas.setAttribute("aria-label", "EmoModel dancing. Drag left or right to rotate the view.");
+      scrub.setAttribute("aria-label", "Dance frame");
+      const speedControl = document.querySelector("#speed");
+      speedControl.onchange = () => { speed = Number(speedControl.value); };
+      for (const control of [previousFrame, nextFrame, front, speedControl]) control.hidden = false;
+      const step = direction => {
+        if (loading) return;
+        scrub.value = Number(scrub.value) + direction;
+        scrub.oninput();
+      };
+      previousFrame.onclick = () => step(-1);
+      nextFrame.onclick = () => step(1);
+    }
     if (hipsView) {
       document.title = "Opening hips · EmoModel";
       document.querySelector("main").classList.add("hips-inspection");
@@ -416,13 +477,17 @@
         marks.append(new Option(frame === hipsView.lowest ? "Lowest" : "Near lowest", frame));
       }
       const lowest = document.querySelector("#lowest");
-      const front = document.querySelector("#front-view");
       const full = document.querySelector("#full-body");
-      const wire = document.querySelector("#mesh-edges");
       for (const control of [previousFrame, nextFrame, lowest, front, full]) control.hidden = false;
       previousFrame.onclick = () => seekInspection(inspectedFrame - 1);
       nextFrame.onclick = () => seekInspection(inspectedFrame + 1);
       lowest.onclick = () => seekInspection(hipsView.lowest);
+      full.onclick = () => {
+        fullBody = !fullBody;
+        full.setAttribute("aria-pressed", fullBody);
+      };
+    }
+    if (hipsView || danceSkin) {
       front.onclick = () => { orbitYaw = 0; };
       let dragPointer = null;
       let dragX;
@@ -431,7 +496,7 @@
         canvas.setPointerCapture(event.pointerId);
         dragPointer = event.pointerId;
         dragX = event.clientX;
-        setPlaying(false);
+        if (hipsView) setPlaying(false);
       };
       canvas.onpointermove = event => {
         if (event.pointerId !== dragPointer) return;
@@ -442,10 +507,6 @@
       };
       canvas.onlostpointercapture = event => {
         if (event.pointerId === dragPointer) dragPointer = null;
-      };
-      full.onclick = () => {
-        fullBody = !fullBody;
-        full.setAttribute("aria-pressed", fullBody);
       };
       if (bodyEdges) {
         wire.hidden = false;
@@ -497,10 +558,10 @@
         reference.onclick = () => seekInspection(hipCorrections.frames);
         document.querySelector("#hip-corrections").hidden = false;
       }
-      setPlaying(false);
     }
+    if (hipsView) setPlaying(false);
     document.addEventListener("keydown", event => {
-      if (event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
+      if (danceSkin || event.repeat || event.ctrlKey || event.metaKey || event.altKey) return;
       if (event.code === "Digit3" && clips.length >= 3) selectClip(1 + Math.floor(Math.random() * 2), true);
       else if (event.code === "Digit5" && clips.length >= 4) selectClip(current === 3 ? 0 : 3, true);
       else return;
@@ -512,6 +573,11 @@
       return t * t * (3 - 2 * t);
     };
     function draw(now) {
+      if (loading) {
+        previous = now;
+        requestAnimationFrame(draw);
+        return;
+      }
       if (previous !== undefined && play) {
         const elapsed = (now - previous) / 1000;
         if (hipsView) {
@@ -522,7 +588,7 @@
           inspectedFrame = Math.min(last, inspectedFrame + wholeFrames);
           if (inspectedFrame === last) setPlaying(false);
         } else {
-          at += elapsed;
+          at += elapsed * speed;
         }
       }
       previous = now;
@@ -533,13 +599,13 @@
       if (hipsView) at = inspectedFrame / fps;
       const orbit = clip.orbitSeconds ?? 0;
       const seconds = at - orbit;
-      const segment = Math.max(0, Math.floor(seconds * fps));
+      const segment = Math.max(0, Math.floor(seconds * fps + (danceSkin ? 1e-6 : 0)));
       const frame = hipsView ? inspectedFrame : clip.loop ? segment % clip.frames : Math.min(segment, clip.frames - 1);
       const end = (clip.frames - 1) / fps;
       let phase = clip.phases.findLast(([start]) => start <= frame)[1];
       const hips = hipsView?.poses[frame];
       const crop = hips && !fullBody;
-      let yaw = hips ? hips[3] + orbitYaw : clip.ribbons.length ? 0 : -0.36;
+      let yaw = danceSkin ? orbitYaw : hips ? hips[3] + orbitYaw : clip.ribbons.length ? 0 : -0.36;
       let lift = 0;
       if (orbit) {
         yaw = -0.36 + 2 * Math.PI * ease(at / orbit) + 0.36 * ease((at - orbit) / 1.8);
@@ -566,6 +632,13 @@
         }
         status.dataset.view = crop ? "hips" : "full";
         status.dataset.edges = showEdges;
+      } else if (danceSkin) {
+        if (status.dataset.pose !== String(frame) || status.dataset.phase !== phase) {
+          scrub.value = frame;
+          previousFrame.disabled = frame === 0;
+          nextFrame.disabled = frame === clip.frames - 1;
+          status.textContent = `${phase} · Frame ${frame + 1} of ${clip.frames} · ${(frame / fps).toFixed(2)} s`;
+        }
       } else {
         const currentFrame = Math.min(Math.floor(at * fps), Number(scrub.max));
         if (Number(scrub.value) !== currentFrame || clip.loop) scrub.value = clip.loop ? frame : currentFrame;
@@ -589,7 +662,12 @@
         }
         const fit = crop ? 2 * Math.min(w, h) / 0.72 : 0.90 * Math.min(w, h);
         const scale = [-fit / w, fit / h, 0.25];
-        const center = hips ? [hips[0], crop ? hips[1] + 0.09 : 0.94, hips[2]] : [0, 0.94, 0];
+        let center = hips ? [hips[0], crop ? hips[1] + 0.09 : 0.94, hips[2]] : [0, 0.94, 0];
+        if (danceSkin) {
+          const pose = danceSkin(clip, frame);
+          center = pose.center;
+          gl.texSubImage2D(gl.TEXTURE_2D, 0, 0, 0, row, 1, gl.RGBA, gl.FLOAT, pose.rows);
+        }
         const sky = orbit ? ease((at - 4.5) / 2.5) : 0;
         gl.viewport(0, 0, w, h);
         gl.clearColor(0.129 + 0.078 * sky, 0.153 + 0.396 * sky, 0.231 + 0.592 * sky, 1);
@@ -599,7 +677,8 @@
         gl.uniform3fv(uScale, scale);
         gl.uniform3fv(uCenter, center);
         gl.uniform1f(uYaw, yaw);
-        gl.uniform2i(uFrames, blend === 1 ? lastPose : trigger, lastPose);
+        const from = blend === 1 ? lastPose : trigger;
+        gl.uniform2i(uFrames, danceSkin ? 0 : from, danceSkin ? 0 : lastPose);
         gl.uniform1f(uBlend, blend === 1 ? 0 : blend);
         gl.uniform1f(uLift, lift);
         gl.uniform4f(uHipAmounts, hipFold, centerLength, rearCurve, rearSpread * Math.max(0, rearProfiles - 1));

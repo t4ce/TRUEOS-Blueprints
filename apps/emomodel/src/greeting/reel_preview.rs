@@ -13,6 +13,7 @@ use super::{
     body_tint::{self, BodyTint},
     butterfly::Butterfly,
     camera_projection::{is_perspective, project},
+    clothes::{Clothes, Garment},
     dance::Dance,
     dress::{self, Dress},
     eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
@@ -26,6 +27,7 @@ use super::{
     fire_light::FireLight,
     floor, floor_material,
     foot_contact::FootProbe,
+    glass,
     hair_crosses::{self, HairCrosses},
     hair_stars::{self, HairStars},
     hairband::{self, Hairband},
@@ -50,14 +52,13 @@ use super::{
     saiyajin_cloud,
     saiyajin_pose::SaiyajinPose,
     saiyajin_ride,
-    singularity::Scene as SingularityScene,
+    singularity::{Prop as SingularityProp, Scene as SingularityScene},
     skin_contour::SkinContour,
     skin_study::{self, Lighting, Material},
     skirt_heart,
     sky_controls::LightingExperiments,
     sky_light::{Key, Levels, SkyLight},
     sky_palette,
-    socks::Socks,
     window_light::{self, WindowLight},
 };
 use crate::{
@@ -70,7 +71,7 @@ use crate::{
     hair_body::{BodyBack, upper_body_pose},
     light,
     mesh::{
-        FINGERNAIL_COUNT, Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count,
+        Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count,
         white_nail_rim_step,
     },
     short_hair::ShortHair,
@@ -629,7 +630,7 @@ pub(super) struct Preview<'a> {
     mouth_ramp: Vec<u8>,
     teeth_ramp: Vec<u8>,
     dress_visible: bool,
-    socks: Socks,
+    clothes: Clothes,
     vertices: Vec<u8>,
     indices: Vec<u8>,
     geometry_index_bytes: usize,
@@ -683,6 +684,9 @@ impl<'a> Preview<'a> {
         })
         .await?;
         let body_start = mesh.material_vertices[1].start;
+        if let Motion::Reel(reel) = &mut motion {
+            reel.enable_opening_hips(glb, mesh.material_vertices[1].clone())?;
+        }
         let feet = FootProbe::new(glb, body_start)?;
         let hands = HandProbe::new(glb, body_start)?;
         let face_texture = match FaceTexture::new(glb, mesh.material_vertices[0].clone()) {
@@ -802,7 +806,7 @@ impl<'a> Preview<'a> {
         let strand_count = hair.guide_count();
         back_hair::settle(&mut hair, initial.head_from_bind, initial.body_yaw, &body);
         let hair = LiveHair::new(hair, body, body_indices);
-        let socks = Socks::new(
+        let clothes = Clothes::new(
             mesh,
             blend_rig.bind_positions(1).collect(),
             &compact_indices,
@@ -822,13 +826,13 @@ impl<'a> Preview<'a> {
         let vertex_count = geometry_vertices as usize
             + nail_outlines.len() * NAIL_OUTLINE_VERTICES
             + strand_count * back_hair::LIVE_VERTICES_PER_GUIDE
-            + socks.vertex_capacity()
+            + clothes.vertex_capacity()
             + dress.vertex_count()
             + dress.heart().vertex_count()
             + 4 * floor::CONTACTS
             + 2 * stroke_pairs
             + SPARK_VERTICES
-            + poke_ball.vertices.len()
+            + poke_ball.vertices.len().max(glass::VERTEX_CAPACITY)
             + light_sword::VERTEX_CAPACITY
             + window_light::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
@@ -837,11 +841,11 @@ impl<'a> Preview<'a> {
             + skin_contours.iter().map(SkinContour::vertex_capacity).sum::<usize>();
         let transient_indices = floor::CONTACTS * 6
             + nail_triangles.len() * 3
-            + socks.index_capacity()
+            + clothes.index_capacity()
             + strand_count * back_hair::LIVE_INDICES_PER_GUIDE
             + stroke_indices
             + SPARK_INDICES
-            + poke_ball.indices.len()
+            + poke_ball.indices.len().max(glass::VERTEX_CAPACITY)
             + light_sword::INDEX_CAPACITY
             + window_light::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
@@ -942,6 +946,7 @@ impl<'a> Preview<'a> {
                             && !eyes.affects_position(index)
                             && !expressions.affects_position(index))
                 },
+                |index| matches!(&motion, Motion::Reel(reel) if reel.opening_hips_moves(index)),
             ) {
                 Ok(skin) => Some(skin),
                 Err(error) => {
@@ -1065,7 +1070,7 @@ impl<'a> Preview<'a> {
             mouth_ramp: skin_study::color_lookup_rgba(floor_material::MOUTH_SRGB),
             teeth_ramp: skin_study::color_lookup_rgba(floor_material::TEETH_SRGB),
             dress_visible: false,
-            socks,
+            clothes,
             vertices: Vec::with_capacity(vertex_count * VERTEX_BYTES),
             indices,
             geometry_index_bytes,
@@ -1128,13 +1133,26 @@ impl<'a> Preview<'a> {
         }
     }
 
-    pub(super) fn roll_socks(&mut self) {
-        let step = trueos::rng::u64() % 11;
-        self.socks.set_length(step as f32 / 10.0, &mut self.indices);
+    pub(super) fn roll_clothes(&mut self) {
+        let roll = trueos::rng::u64();
+        let socks = roll % 11;
+        let gap_center = (roll / 11) % 11;
+        let hem = (roll / (11 * 11)) % 11;
+        let gap_width = (roll / (11 * 11 * 11)) % 11;
+        self.clothes.roll(
+            socks as f32 / 10.0,
+            gap_center as f32 / 10.0,
+            gap_width as f32 / 10.0,
+            hem as f32 / 10.0,
+            &mut self.indices,
+        );
         if let Some(mode) = &mut self.saiyajin {
             mode.temporary_socks = false;
         }
-        report(format_args!("avatar socks length={}%", step * 10));
+        report(format_args!(
+            "avatar socks length={}% arm gap roll center={}% width={}% shirt hem={}%",
+            socks * 10, gap_center * 10, gap_width * 10, hem * 10,
+        ));
     }
 
     pub(super) fn saiyajin_active(&self) -> bool {
@@ -1229,7 +1247,7 @@ impl<'a> Preview<'a> {
             .take()
             .is_some_and(|mode| mode.temporary_socks)
         {
-            self.socks.clear(&mut self.indices);
+            self.clothes.set_socks(None, &mut self.indices);
         }
         self.clock.select(self.dance_clue.is_some(), elapsed_ns);
         self.blend_from_displayed(elapsed_ns);
@@ -1247,8 +1265,8 @@ impl<'a> Preview<'a> {
             return;
         };
         let elapsed = now_ns.saturating_sub(mode.started_ns);
-        if elapsed >= SAIYAJIN_BACKDROP_CUE_NS && !self.socks.active() {
-            self.socks.set_length(0.5, &mut self.indices);
+        if elapsed >= SAIYAJIN_BACKDROP_CUE_NS && !self.clothes.socks_active() {
+            self.clothes.set_socks(Some(0.5), &mut self.indices);
             mode.temporary_socks = true;
         }
         if elapsed >= SAIYAJIN_ORBIT_NS && mode.wind.is_none() {
@@ -1361,11 +1379,11 @@ impl<'a> Preview<'a> {
         self.hair_texture_enabled
     }
 
-    pub(super) fn set_singularity(&mut self, started_ns: Option<u64>) {
-        self.singularity = started_ns.map(SingularityScene::new);
+    pub(super) fn set_singularity(&mut self, scene: Option<SingularityScene>) {
+        self.singularity = scene;
         report(format_args!(
             "avatar singularity active={}",
-            started_ns.is_some()
+            self.singularity.is_some()
         ));
     }
 
@@ -1946,6 +1964,9 @@ impl<'a> Preview<'a> {
                 .transform_point3(Vec3::new(0.0, 1.52, -0.015));
             scene.sample(now_ns, hips, feet_y, head.y)
         });
+        let poke_ball_visible = singularity
+            .as_ref()
+            .is_some_and(|point| point.prop == SingularityProp::PokeBall);
         self.live_butterflies
             .retain(|butterfly| !butterfly.has_departed(now_ns));
         let view_projection = Mat4::from_cols_array(&camera.view_projection);
@@ -2084,7 +2105,7 @@ impl<'a> Preview<'a> {
         if saiyajin_socks {
             self.navy_palette.update(sky.key, firefly_colors);
         }
-        if singularity.is_some() {
+        if poke_ball_visible {
             for palette in &mut self.poke_ball_palettes {
                 palette.update(sky.key, firefly_colors);
             }
@@ -2140,14 +2161,16 @@ impl<'a> Preview<'a> {
                 .zip(&self.cross_palettes)
                 .chain([(WHITE_COLOR_COLUMN, &self.white_palette)])
                 .chain(saiyajin_socks.then_some((NAVY_COLOR_COLUMN, &self.navy_palette)))
-                .chain(singularity.iter().flat_map(|_| {
-                    self.poke_ball_palettes
-                        .iter()
+                .chain(
+                    poke_ball_visible
+                        .then_some(&self.poke_ball_palettes)
+                        .into_iter()
+                        .flatten()
                         .enumerate()
                         .map(|(index, palette)| {
                             (POKE_BALL_COLOR_COLUMN + index * sky_palette::WIDTH, palette)
-                        })
-                }))
+                        }),
+                )
                 .map(|(column, palette)| {
                     (
                         column,
@@ -2671,20 +2694,20 @@ impl<'a> Preview<'a> {
             "fixed avatar vertex count differs from the index base"
         );
         self.indices.truncate(self.geometry_index_bytes);
-        let (sock_palette, sock_column) = if saiyajin_socks {
-            (&self.navy_palette, NAVY_COLOR_COLUMN)
-        } else {
-            (&self.white_palette, WHITE_COLOR_COLUMN)
-        };
-        self.socks.append(
-            |source| {
+        self.clothes.append(
+            |garment, source| {
+                let (palette, column) = if saiyajin_socks && garment == Garment::Socks {
+                    (&self.navy_palette, NAVY_COLOR_COLUMN)
+                } else {
+                    (&self.white_palette, WHITE_COLOR_COLUMN)
+                };
                 lit_surface_uv(
                     Vec3::from_array(pose.positions[source]),
                     Vec3::from_array(pose.normals[source]),
-                    Some(Material::SOCK_CLOTH),
+                    Some(Material::CLOTH),
                     false,
-                    sock_palette,
-                    [sock_column, ACCESSORY_COLOR_ROW],
+                    palette,
+                    [column, ACCESSORY_COLOR_ROW],
                 )
             },
             layout,
@@ -2696,8 +2719,8 @@ impl<'a> Preview<'a> {
         let project_nail =
             |source| project(view_projection, Vec3::from_array(pose.positions[source]));
         let half_extent = Vec2::new(viewport.0 as f32, viewport.1 as f32) * 0.5;
-        for (index, [center, rim @ ..]) in self.nail_outlines.iter().enumerate() {
-            if index >= FINGERNAIL_COUNT && self.socks.covers(*center) {
+        for [center, rim @ ..] in &self.nail_outlines {
+            if self.clothes.covers(*center) {
                 continue;
             }
             // Pick the detail level from each nail's projected outline.
@@ -2751,7 +2774,7 @@ impl<'a> Preview<'a> {
             phases.hair_ns += clock::monotonic_nanos() - hair_started;
         }
         if let Some(contour_uv) = contour_uv {
-            let skin_visible = |index: u32| !self.socks.covers(index as usize);
+            let skin_visible = |index: u32| !self.clothes.covers(index as usize);
             for contour in &self.skin_contours {
                 next_vertex = contour.append(
                     back,
@@ -2980,6 +3003,17 @@ impl<'a> Preview<'a> {
         }
         if let Some(singularity) = singularity {
             let inverse = Mat4::from_cols_array(&camera.inverse_view_projection);
+            let marble = if singularity.prop == SingularityProp::Glass {
+                let [x, y, z, _] = camera.position_near;
+                glass::Marble::new(
+                    view_projection,
+                    Mat4::from_cols_array(&camera.view),
+                    Vec3::new(x, y, z),
+                    singularity.center(),
+                )
+            } else {
+                None
+            };
             for (index, vertex) in output
                 .as_chunks_mut::<VERTEX_BYTES>()
                 .0
@@ -2992,33 +3026,59 @@ impl<'a> Preview<'a> {
                 let words = vertex.as_chunks_mut::<4>().0;
                 let clip =
                     Vec3::from_array(std::array::from_fn(|axis| f32::from_le_bytes(words[axis])));
-                if let Some(bent) = singularity.bend_clip(clip, view_projection, inverse, attached)
-                {
-                    for (word, value) in words.iter_mut().zip(bent.to_array()) {
+                let warped = singularity.bend_clip(clip, view_projection, inverse, attached);
+                let transmitted = marble
+                    .as_ref()
+                    .and_then(|marble| marble.refract(warped.unwrap_or(clip)));
+                if let Some(position) = transmitted.or(warped) {
+                    for (word, value) in words.iter_mut().zip(position.to_array()) {
                         *word = value.to_le_bytes();
                     }
                 }
             }
             // Draw the prop at the field center after bending the rest of the scene.
-            for vertex in &self.poke_ball.vertices {
-                let position = singularity.center()
-                    + singularity.rotation * (vertex.position * poke_ball::RADIUS);
-                let normal = singularity.rotation * vertex.normal;
-                let uv = plastic_uv(
-                    position,
-                    normal,
-                    &self.poke_ball_palettes[vertex.color],
-                    POKE_BALL_COLOR_COLUMN + vertex.color * sky_palette::WIDTH,
+            if let Some(marble) = marble {
+                let key_color = sky.key.color();
+                let glass_tint = Vec3::new(0.35, 0.67, 0.87);
+                marble.triangles(diffuse_direction, |triangle| {
+                    for vertex in triangle {
+                        let reflection =
+                            sky.material_environment(vertex.normal, Vec3::ZERO, Vec3::ZERO, 0.82);
+                        let glint = vertex.highlight;
+                        let color = reflection * (0.25 + 0.36 * glint)
+                            + glass_tint * (0.012 + 0.09 * glint)
+                            + key_color * (0.75 * glint.powi(3));
+                        let [u, v] = self.white_palette.coordinates(color);
+                        let uv = [
+                            (WHITE_COLOR_COLUMN as f32 + u) / width as f32,
+                            (ACCESSORY_COLOR_ROW as f32 + v) / height as f32,
+                        ];
+                        append_clip_vertex(output, vertex.clip, uv);
+                        self.indices.extend_from_slice(&next_vertex.to_le_bytes());
+                        next_vertex += 1;
+                    }
+                });
+            } else if poke_ball_visible {
+                for vertex in &self.poke_ball.vertices {
+                    let position = singularity.center()
+                        + singularity.rotation * (vertex.position * poke_ball::RADIUS);
+                    let normal = singularity.rotation * vertex.normal;
+                    let uv = plastic_uv(
+                        position,
+                        normal,
+                        &self.poke_ball_palettes[vertex.color],
+                        POKE_BALL_COLOR_COLUMN + vertex.color * sky_palette::WIDTH,
+                    );
+                    append_clip_vertex(output, project(view_projection, position), uv);
+                }
+                self.indices.extend(
+                    self.poke_ball
+                        .indices
+                        .iter()
+                        .flat_map(|&index| (next_vertex + index).to_le_bytes()),
                 );
-                append_clip_vertex(output, project(view_projection, position), uv);
+                next_vertex += self.poke_ball.vertices.len() as u32;
             }
-            self.indices.extend(
-                self.poke_ball
-                    .indices
-                    .iter()
-                    .flat_map(|&index| (next_vertex + index).to_le_bytes()),
-            );
-            next_vertex += self.poke_ball.vertices.len() as u32;
         }
         append_camera_bars(
             output,

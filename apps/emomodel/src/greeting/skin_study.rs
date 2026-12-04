@@ -39,7 +39,7 @@ impl Material {
         sky_sheen: 1.0,
     };
     #[cfg(target_os = "trueos")]
-    pub(super) const SOCK_CLOTH: Self = Self {
+    pub(super) const CLOTH: Self = Self {
         roughness: 1.0,
         sky_sheen: 0.15,
     };

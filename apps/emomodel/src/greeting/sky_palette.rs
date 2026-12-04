@@ -24,6 +24,7 @@ const MIN_KELVIN_TINT: f32 = -0.48;
 const MIN_FIREFLY_TINT: f32 = -0.72;
 const MAX_TINT: f32 = 0.36;
 const MAX_ENERGY: f32 = 2.15;
+const BLACK_REFLECTION_REFERENCE: Vec3 = Vec3::splat(0.06);
 const FIREFLY_NEUTRAL_ROW: usize = HEIGHT * 2 / 3;
 const ALIGNED_FIREFLY_MIN_TINT: f32 =
     -MAX_TINT * FIREFLY_NEUTRAL_ROW as f32 / (HEIGHT - 1 - FIREFLY_NEUTRAL_ROW) as f32;
@@ -36,6 +37,7 @@ enum PaletteSource {
 
 pub(super) struct Palette {
     pub(super) base: Vec3,
+    lookup_base: Vec3,
     source: PaletteSource,
     key: Key,
     firefly: Option<[[u8; 3]; 2]>,
@@ -58,17 +60,24 @@ impl Palette {
     }
 
     fn with_firefly(source: PaletteSource, key: Key, firefly: Option<[[u8; 3]; 2]>) -> Self {
-        let (base, min_firefly_tint, tint_scale) = match source {
-            PaletteSource::Surface(rgb) => {
-                let base = linear_rgb(rgb);
-                // Match tint resolution to the base color's brightness. A fixed
-                // tint step would dominate dark materials in shadow.
-                let tint_scale = base.dot(LUMA) / linear_rgb(SKIN_SRGB).dot(LUMA);
-                (base, MIN_FIREFLY_TINT, tint_scale)
-            }
-            PaletteSource::Material(rgb) => (linear_rgb(rgb), ALIGNED_FIREFLY_MIN_TINT, 1.0),
+        let (rgb, min_firefly_tint) = match source {
+            PaletteSource::Surface(rgb) => (rgb, MIN_FIREFLY_TINT),
+            PaletteSource::Material(rgb) => (rgb, ALIGNED_FIREFLY_MIN_TINT),
         };
-        let luma_scale = base.dot(LUMA).max(f32::EPSILON).recip();
+        let base = linear_rgb(rgb);
+        // A black surface can still reflect the sky. Give that light its own
+        // lookup range while keeping the diffuse base at zero.
+        let lookup_base = if base == Vec3::ZERO {
+            BLACK_REFLECTION_REFERENCE
+        } else {
+            base
+        };
+        let tint_scale = match source {
+            // A fixed tint step would dominate dark materials in shadow.
+            PaletteSource::Surface(_) => lookup_base.dot(LUMA) / linear_rgb(SKIN_SRGB).dot(LUMA),
+            PaletteSource::Material(_) => 1.0,
+        };
+        let luma_scale = lookup_base.dot(LUMA).recip();
         let min_tint = match (key, firefly) {
             (_, Some(_)) => min_firefly_tint,
             (Key::Neutral, None) => MIN_TINT,
@@ -79,8 +88,8 @@ impl Palette {
         // On the warm side, fit the sunlit skin hue at the same luminance.
         // Both axes use the same blue coordinate and meet at neutral skin.
         let chroma = |light: Vec3| {
-            let lit = base * light;
-            lit - base * (lit.dot(LUMA) * luma_scale)
+            let lit = lookup_base * light;
+            lit - lookup_base * (lit.dot(LUMA) * luma_scale)
         };
         let sunlight = chroma(SUNRISE_RGB);
         let mut warm_axis = sunlight / sunlight.z;
@@ -113,12 +122,13 @@ impl Palette {
             };
             for column in 0..WIDTH {
                 let energy = MAX_ENERGY * column as f32 / (WIDTH - 1) as f32;
-                rgba.extend(encode_rgb(base * energy + axis * tint));
+                rgba.extend(encode_rgb(lookup_base * energy + axis * tint));
                 rgba.push(255);
             }
         }
         Self {
             base,
+            lookup_base,
             source,
             key,
             firefly,
@@ -148,7 +158,7 @@ impl Palette {
         // The existing textured draw interpolates two values. Store brightness and
         // the warm/cool variation of the sky in those two coordinates.
         let energy = color.dot(LUMA) * self.luma_scale;
-        let chroma = color - self.base * energy;
+        let chroma = color - self.lookup_base * energy;
         let tint = if self.firefly.is_some() {
             chroma.dot(self.firefly_axis)
         } else if self.key != Key::Neutral {
@@ -157,8 +167,7 @@ impl Palette {
             chroma.dot(TINT) / TINT.length_squared()
         };
         let u = (energy / MAX_ENERGY).clamp(0.0, 1.0);
-        let tint_range = (self.max_tint - self.min_tint).max(f32::EPSILON);
-        let v = ((tint - self.min_tint) / tint_range).clamp(0.0, 1.0);
+        let v = ((tint - self.min_tint) / (self.max_tint - self.min_tint)).clamp(0.0, 1.0);
         [u * (WIDTH - 1) as f32 + 0.5, v * (HEIGHT - 1) as f32 + 0.5]
     }
 }
