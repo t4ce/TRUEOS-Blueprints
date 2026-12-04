@@ -58,7 +58,7 @@ use super::{
     skirt_heart,
     sky_controls::LightingExperiments,
     sky_light::{Key, Levels, SkyLight},
-    sky_palette,
+    sky_palette, vector_sphere,
     window_light::{self, WindowLight},
 };
 use crate::{
@@ -70,10 +70,7 @@ use crate::{
     cutout::Cutout,
     hair_body::{BodyBack, upper_body_pose},
     light,
-    mesh::{
-        Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count,
-        white_nail_rim_step,
-    },
+    mesh::{Mesh, NAIL_OUTLINE_VERTICES, body_contact_index_count, white_nail_rim_step},
     short_hair::ShortHair,
     short_hair_texture,
     speech_mouth::MouthShape,
@@ -114,6 +111,7 @@ const CROSS_COLOR_COLUMNS: [usize; 2] = [0, sky_palette::WIDTH];
 const WHITE_COLOR_COLUMN: usize = 2 * sky_palette::WIDTH;
 const NAVY_COLOR_COLUMN: usize = WHITE_COLOR_COLUMN + sky_palette::WIDTH;
 const POKE_BALL_COLOR_COLUMN: usize = NAVY_COLOR_COLUMN + sky_palette::WIDTH;
+const VECTOR_SPHERE_RED_COLUMN: usize = ATLAS_WIDTHS[0] - sky_palette::WIDTH;
 const CONTACT_ROW: usize = ACCESSORY_COLOR_ROW + sky_palette::HEIGHT;
 const HAIR_PALETTE_COLUMN: usize = BODY_MARKS_COLUMN;
 const HAIR_PALETTE_ROW: usize = HAIRBAND_ROW + body_tint::MARKS_EXTENT[1] + 1;
@@ -622,6 +620,7 @@ pub(super) struct Preview<'a> {
     white_palette: sky_palette::Palette,
     navy_palette: sky_palette::Palette,
     poke_ball_palettes: Vec<sky_palette::Palette>,
+    vector_sphere_red: sky_palette::Palette,
     dress: Dress,
     dress_ramp: Vec<u8>,
     dress_firefly_palette: sky_palette::Palette,
@@ -814,7 +813,8 @@ impl<'a> Preview<'a> {
         );
         let poke_ball = poke_ball::Mesh::load()?;
         ensure!(
-            POKE_BALL_COLOR_COLUMN + poke_ball.colors.len() * sky_palette::WIDTH <= ATLAS_WIDTHS[0],
+            POKE_BALL_COLOR_COLUMN + poke_ball.colors.len() * sky_palette::WIDTH
+                <= VECTOR_SPHERE_RED_COLUMN,
             "Poké Ball color palettes exceed the accessory atlas",
         );
         let poke_ball_palettes = poke_ball
@@ -833,6 +833,7 @@ impl<'a> Preview<'a> {
             + 2 * stroke_pairs
             + SPARK_VERTICES
             + poke_ball.vertices.len().max(glass::VERTEX_CAPACITY)
+            + vector_sphere::VERTEX_CAPACITY
             + light_sword::VERTEX_CAPACITY
             + window_light::VERTEX_CAPACITY
             + 8 // Aura and cloud billboards.
@@ -846,6 +847,7 @@ impl<'a> Preview<'a> {
             + stroke_indices
             + SPARK_INDICES
             + poke_ball.indices.len().max(glass::VERTEX_CAPACITY)
+            + vector_sphere::VERTEX_CAPACITY / 4 * 6
             + light_sword::INDEX_CAPACITY
             + window_light::INDEX_CAPACITY
             + 12 // Aura and cloud billboards.
@@ -1062,6 +1064,7 @@ impl<'a> Preview<'a> {
             white_palette: sky_palette::Palette::for_surface(floor_material::WHITE_SRGB),
             navy_palette: sky_palette::Palette::for_surface(floor_material::SAIYAJIN_SOCK_SRGB),
             poke_ball_palettes,
+            vector_sphere_red: sky_palette::Palette::for_surface(poke_ball::RED_SRGB),
             dress,
             dress_ramp: light::diffuse_lookup_with_peak(dress::PINK, DRESS_PROJECTION_PEAK),
             dress_firefly_palette: sky_palette::Palette::for_firefly(dress::PINK),
@@ -1151,7 +1154,10 @@ impl<'a> Preview<'a> {
         }
         report(format_args!(
             "avatar socks length={}% arm gap roll center={}% width={}% shirt hem={}%",
-            socks * 10, gap_center * 10, gap_width * 10, hem * 10,
+            socks * 10,
+            gap_center * 10,
+            gap_width * 10,
+            hem * 10,
         ));
     }
 
@@ -1379,8 +1385,16 @@ impl<'a> Preview<'a> {
         self.hair_texture_enabled
     }
 
-    pub(super) fn set_singularity(&mut self, scene: Option<SingularityScene>) {
-        self.singularity = scene;
+    pub(super) fn singularity_prop(&self) -> Option<SingularityProp> {
+        self.singularity.as_ref().map(|scene| scene.prop)
+    }
+
+    pub(super) fn set_singularity(&mut self, prop: Option<SingularityProp>, now_ns: u64) {
+        if let (Some(prop), Some(scene)) = (prop, &mut self.singularity) {
+            scene.prop = prop;
+        } else {
+            self.singularity = prop.map(|prop| SingularityScene::new(now_ns, prop));
+        }
         report(format_args!(
             "avatar singularity active={}",
             self.singularity.is_some()
@@ -2110,6 +2124,9 @@ impl<'a> Preview<'a> {
                 palette.update(sky.key, firefly_colors);
             }
         }
+        if singularity.is_some() {
+            self.vector_sphere_red.update(sky.key, firefly_colors);
+        }
         let skin_palette = &self.sky_palette;
         let scalp_palette = &self.scalp_palette;
         let curl_accent_palette = &self.curl_accent_palette;
@@ -2161,6 +2178,11 @@ impl<'a> Preview<'a> {
                 .zip(&self.cross_palettes)
                 .chain([(WHITE_COLOR_COLUMN, &self.white_palette)])
                 .chain(saiyajin_socks.then_some((NAVY_COLOR_COLUMN, &self.navy_palette)))
+                .chain(
+                    singularity
+                        .is_some()
+                        .then_some((VECTOR_SPHERE_RED_COLUMN, &self.vector_sphere_red)),
+                )
                 .chain(
                     poke_ball_visible
                         .then_some(&self.poke_ball_palettes)
@@ -3003,11 +3025,12 @@ impl<'a> Preview<'a> {
         }
         if let Some(singularity) = singularity {
             let inverse = Mat4::from_cols_array(&camera.inverse_view_projection);
+            let view = Mat4::from_cols_array(&camera.view);
             let marble = if singularity.prop == SingularityProp::Glass {
                 let [x, y, z, _] = camera.position_near;
                 glass::Marble::new(
                     view_projection,
-                    Mat4::from_cols_array(&camera.view),
+                    view,
                     Vec3::new(x, y, z),
                     singularity.center(),
                 )
@@ -3079,6 +3102,33 @@ impl<'a> Preview<'a> {
                 );
                 next_vertex += self.poke_ball.vertices.len() as u32;
             }
+            // Both orbiting props are staged after the field has warped the scene.
+            let center = singularity.vector_center;
+            vector_sphere::rasterize(
+                view_projection,
+                inverse,
+                view,
+                viewport,
+                center,
+                |quad, red| {
+                    let (palette, column) = if red {
+                        (&self.vector_sphere_red, VECTOR_SPHERE_RED_COLUMN)
+                    } else {
+                        (&self.white_palette, WHITE_COLOR_COLUMN)
+                    };
+                    for vertex in quad {
+                        let world = center + vertex.normal * poke_ball::RADIUS;
+                        let uv = plastic_uv(world, vertex.normal, palette, column);
+                        append_clip_vertex(output, vertex.clip, uv);
+                    }
+                    self.indices.extend(
+                        [0, 1, 2, 2, 1, 3]
+                            .into_iter()
+                            .flat_map(|index| (next_vertex + index).to_le_bytes()),
+                    );
+                    next_vertex += 4;
+                },
+            );
         }
         append_camera_bars(
             output,

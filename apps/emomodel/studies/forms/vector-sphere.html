@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Emomodel Vector Sphere</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      font: 15px/1.5 system-ui, sans-serif;
+      color: #edeef0;
+      background: #101216;
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; }
+    main { max-width: 1340px; margin: auto; padding: clamp(20px, 5vw, 64px); }
+    h1 { margin: 0; font-size: clamp(34px, 6vw, 56px); letter-spacing: -.055em; line-height: 1.03; }
+    h2 { margin: 0 0 10px; font-size: 17px; font-weight: 650; letter-spacing: -.015em; }
+    p { margin: 0; }
+    .intro { margin-top: 12px; color: #b7bcc5; }
+    .study { display: grid; grid-template-columns: minmax(0, 1fr) 265px; gap: 16px; margin-top: 26px; }
+    .panel { display: flex; flex-direction: column; min-width: 0; background: #191c22; border: 1px solid #343943; border-radius: 12px; overflow: hidden; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; padding: 11px 15px; border-bottom: 1px solid #343943; }
+    label, .zoom-control { display: flex; align-items: center; gap: 8px; color: #c1c6ce; font-size: 13px; }
+    select, button { font: inherit; font-size: 13px; color: #edeef0; background: #242832; border: 1px solid #434957; border-radius: 6px; padding: 5px 8px; }
+    select, button, input { cursor: pointer; }
+    button:hover, select:hover { background: #303541; }
+    button { margin-left: auto; }
+    input[type="range"] { accent-color: #dd637c; width: clamp(88px, 14vw, 150px); }
+    output { color: #eceef2; min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums; }
+    canvas { display: block; width: 100%; height: clamp(280px, 56vh, 640px); background: #111419; touch-action: none; cursor: grab; }
+    canvas:active { cursor: grabbing; }
+    :focus-visible { outline: 2px solid #ee9bad; outline-offset: -2px; }
+    .footer { margin-top: auto; border-top: 1px solid #343943; padding: 9px 15px; color: #b7bcc5; font-size: 13px; }
+    aside { padding: 17px 18px; }
+    aside p { font-size: 13px; color: #b7bcc5; }
+    svg { display: block; width: 100%; max-height: 260px; margin: 12px 0 18px; }
+    .axis { stroke: #59616e; stroke-dasharray: 4 5; fill: none; }
+    .handles { stroke: #989da9; stroke-dasharray: 2 4; fill: none; }
+    .arc { fill: none; stroke-width: 3; }
+    svg text { fill: #b7bcc5; font: 11px system-ui, sans-serif; }
+    @media (max-width: 720px) {
+      .study { grid-template-columns: minmax(0, 1fr); }
+      aside svg { max-height: 210px; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Vector sphere</h1>
+    <p class="intro">Two rational Bézier arcs revolved around a single axis.</p>
+  </header>
+  <div class="study">
+    <section class="panel" aria-label="Sphere viewer">
+      <div class="controls">
+        <label>Projection
+          <select id="projection">
+            <option value="perspective">Perspective</option>
+            <option value="orthographic">Orthographic</option>
+          </select>
+        </label>
+        <div class="zoom-control">
+          <label for="zoom">Zoom</label>
+          <input id="zoom" type="range" min="-0.5108256" max="1.7917595" step="0.000001" value="0">
+          <output id="zoom-value" for="zoom">100%</output>
+        </div>
+        <button id="reset" type="button">Reset view</button>
+      </div>
+      <canvas id="sphere" tabindex="0" aria-label="Sphere with a red upper hemisphere and a white lower hemisphere" aria-describedby="instructions"></canvas>
+      <p class="footer" id="instructions">Drag or use the arrow keys to orbit. Scroll or use the zoom slider to zoom.</p>
+      <p class="footer" id="render-error" role="alert" hidden></p>
+    </section>
+    <aside class="panel">
+      <h2>Meridian controls</h2>
+      <svg id="profile" viewBox="0 0 200 215" role="img" aria-label="Two circular arcs, their weighted control points, and the vertical axis of revolution">
+        <line class="axis" x1="48" x2="48" y1="16" y2="195"/>
+        <line class="axis" x1="35" x2="138" y1="105" y2="105"/>
+        <text x="57" y="21">axis</text>
+        <text x="121" y="109">equator</text>
+      </svg>
+      <p>Each corner handle has weight 1/√2. The weighted arcs are exact quarter circles. The equator divides the red and white surfaces.</p>
+    </aside>
+  </div>
+</main>
+<script src="vector-sphere.js"></script>
+<script>
+  "use strict";
+
+  const canvas = document.querySelector("#sphere");
+  const projection = document.querySelector("#projection");
+  const zoom = document.querySelector("#zoom");
+  const zoomValue = document.querySelector("#zoom-value");
+  const error = document.querySelector("#render-error");
+  const defaults = { yaw: 20, pitch: 13, zoom: 1, perspective: true };
+  const view = { ...defaults };
+
+  function drawProfile(profile) {
+    const diagram = document.querySelector("#profile");
+    const ns = "http://www.w3.org/2000/svg";
+    const scale = 66;
+    const origin = [48, 105];
+    const colors = ["#edf0f5", "#e26780"];
+    const map = ([radial, height]) => [origin[0] + scale * radial, origin[1] - scale * height];
+    const add = (tag, properties) => {
+      const element = document.createElementNS(ns, tag);
+      for (const [name, value] of Object.entries(properties)) element.setAttribute(name, value);
+      diagram.append(element);
+      return element;
+    };
+    for (const [index, segment] of profile.entries()) {
+      const [start, handle, end] = segment.points.map(map);
+      add("polyline", { class: "handles", points: [start, handle, end].join(" ") });
+      add("path", { class: "arc", stroke: colors[index], d: `M${start} A${scale} ${scale} 0 0 0 ${end}` });
+      add("rect", { x: handle[0] - 4, y: handle[1] - 4, width: 8, height: 8, fill: "#191c22", stroke: colors[index] });
+      add("text", { x: handle[0] + 10, y: handle[1] + 4 }).textContent = "1/√2";
+    }
+    for (const point of [profile[0].points[0], profile[0].points[2], profile[1].points[2]]) {
+      const [cx, cy] = map(point);
+      add("circle", { cx, cy, r: 3, fill: "#dadde4" });
+    }
+  }
+
+  try {
+    const renderer = VectorSphere.create(canvas);
+    drawProfile(VectorSphere.profile);
+    let queued = 0;
+    function render() {
+      if (queued) return;
+      queued = requestAnimationFrame(() => {
+        queued = 0;
+        zoomValue.value = `${Math.round(view.zoom * 100)}%`;
+        renderer.draw(view);
+      });
+    }
+
+    function setZoom(value) {
+      view.zoom = Math.max(0.6, Math.min(6, value));
+      zoom.value = Math.log(view.zoom);
+      render();
+    }
+
+    function orbit(dx, dy) {
+      view.yaw = (view.yaw + dx) % 360;
+      view.pitch = Math.max(-85, Math.min(85, view.pitch + dy));
+      render();
+    }
+
+    projection.addEventListener("change", () => {
+      view.perspective = projection.value === "perspective";
+      render();
+    });
+    zoom.addEventListener("input", () => setZoom(Math.exp(zoom.valueAsNumber)));
+    document.querySelector("#reset").addEventListener("click", () => {
+      Object.assign(view, defaults);
+      projection.value = "perspective";
+      setZoom(view.zoom);
+    });
+    canvas.addEventListener("wheel", (event) => {
+      event.preventDefault();
+      const delta = event.deltaMode === 1 ? event.deltaY * 16 : event.deltaY;
+      setZoom(view.zoom * Math.exp(-delta * 0.0016));
+    }, { passive: false });
+
+    let drag;
+    canvas.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0 || drag) return;
+      drag = { id: event.pointerId, x: event.clientX, y: event.clientY };
+      canvas.setPointerCapture(event.pointerId);
+    });
+    canvas.addEventListener("pointermove", (event) => {
+      if (event.pointerId !== drag?.id) return;
+      orbit((drag.x - event.clientX) * 0.33, (event.clientY - drag.y) * 0.33);
+      drag.x = event.clientX;
+      drag.y = event.clientY;
+    });
+    canvas.addEventListener("lostpointercapture", () => { drag = undefined; });
+    canvas.addEventListener("keydown", (event) => {
+      switch (event.key) {
+        case "ArrowLeft": orbit(-5, 0); break;
+        case "ArrowRight": orbit(5, 0); break;
+        case "ArrowUp": orbit(0, 5); break;
+        case "ArrowDown": orbit(0, -5); break;
+        case "+": case "=": setZoom(view.zoom * 1.12); break;
+        case "-": setZoom(view.zoom / 1.12); break;
+        default: return;
+      }
+      event.preventDefault();
+    });
+    new ResizeObserver(render).observe(canvas);
+    render();
+  } catch (problem) {
+    error.textContent = `The sphere renderer could not start. ${problem.message}`;
+    error.hidden = false;
+  }
+</script>
+</body>
+</html>

@@ -113,9 +113,10 @@ on the floor, and it arcs into her hand. After she closes her grip, a yellow bla
 extends from one end. Press `4` again to resume playback and restore the previous
 camera view. The prop adds up to 26 triangles to the existing avatar draw.
 
-Press number-row `5` in the avatar window to toggle the experimental Singularity
-scene. From regular playback the camera glides to Full Pose. The glass marble
-has 2.5 times the Poké Ball's radius. It circles the avatar at about arm's length
+Press number-row `5` in the avatar window to cycle the experimental Singularity
+from Glass to Poké Ball to Off. From regular playback the camera glides to Full
+Pose. The glass marble has 2.5 times the Poké Ball's radius. It circles the avatar
+at about arm's length
 every 4.5 seconds, rising from near her feet to her head. Its clear center
 magnifies scene geometry viewed through it, and its rim and glints reflect the
 sky lighting. The experiment approximates refraction by shifting projected
@@ -126,8 +127,15 @@ uses the original base colors and the hair crosses' glossy plastic finish. Her
 eyes follow either prop in front of her. After 10 seconds, the pull strengthens
 and draws her in while the prop keeps orbiting. The Poké Ball turns its button
 toward her during capture and release. Three seconds after she disappears, she
-returns in her current pose. The pull cycle repeats every 15 seconds. Press `5`
-again to restore the previous view, or press another scene key to exit.
+returns in her current pose. The pull cycle repeats every 15 seconds and
+continues when switching props. Off restores the previous camera view. Another
+scene key also exits the experiment.
+
+A second red-and-white sphere orbits half a turn away throughout both
+Singularity variants. Two rational Bézier arcs define its meridian, and the
+renderer evaluates the surface and its normals analytically before drawing it
+after the warp. The standalone study gives a closer view of the control points
+and both hemispheres. [Vector sphere study](studies/forms/vector-sphere.html).
 
 Press `Space` in the avatar window to roll a plain white shirt, gloves, and socks.
 Both arms share a rolled center and width for the strip of bare skin between

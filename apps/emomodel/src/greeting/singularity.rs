@@ -28,7 +28,7 @@ pub(super) enum Prop {
 
 pub(super) struct Scene {
     started_ns: u64,
-    prop: Prop,
+    pub(super) prop: Prop,
 }
 
 impl Scene {
@@ -63,6 +63,12 @@ impl Scene {
             * Quat::from_rotation_z(0.24 * roll.sin());
         Singularity {
             center,
+            vector_center: orbit_center(
+                elapsed_ns.saturating_add(ORBIT_NS / 2),
+                hips,
+                feet_y,
+                head_y,
+            ),
             rotation,
             squeeze,
             prop: self.prop,
@@ -83,6 +89,7 @@ fn orbit_center(elapsed_ns: u64, hips: Vec3, feet_y: f32, head_y: f32) -> Vec3 {
 
 pub(super) struct Singularity {
     center: Vec3,
+    pub(super) vector_center: Vec3,
     pub(super) rotation: Quat,
     pub(super) prop: Prop,
     squeeze: f32,
@@ -154,6 +161,7 @@ mod tests {
         let center = Vec3::new(0.1, 0.0, -2.0);
         let point = Singularity {
             center,
+            vector_center: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             prop: Prop::Glass,
             squeeze: 0.0,
@@ -187,6 +195,9 @@ mod tests {
         ] {
             let point = scene.sample(start + elapsed, hips, 0.2, 1.8);
             assert_eq!(point.center, orbit_center(elapsed, hips, 0.2, 1.8));
+            assert!(
+                (point.center.xz() + point.vector_center.xz()).abs_diff_eq(2.0 * hips.xz(), 1e-6)
+            );
             assert_eq!(point.squeeze, squeeze);
         }
     }
@@ -200,6 +211,7 @@ mod tests {
         let far = project(projection, world);
         let mut point = Singularity {
             center,
+            vector_center: Vec3::ZERO,
             rotation: Quat::IDENTITY,
             prop: Prop::Glass,
             squeeze: 0.75,

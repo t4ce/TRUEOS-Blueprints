@@ -108,6 +108,7 @@ mod skirt_heart;
 mod sky_controls;
 pub(super) mod sky_light;
 mod sky_palette;
+mod vector_sphere;
 mod window_light;
 
 const SECOND_NS: u64 = 1_000_000_000;
@@ -1794,16 +1795,27 @@ async fn play(
                 let singularity_toggle = singularity_requested.take();
                 let other_scene_requested = other_mode_requested || locomotion_toggle;
                 if singularity_toggle.is_some() || other_scene_requested {
-                    if let Some(preset) = camera_before_singularity.take() {
-                        preview.set_singularity(None);
-                        observer.select_preset(preset, now);
-                    } else if let Some(prop) = singularity_toggle
-                        && !other_scene_requested
-                    {
-                        camera_before_singularity = Some(observer.selected_preset());
-                        preview.set_singularity(Some(singularity::Scene::new(now, prop)));
-                        camera_requested = None;
-                        observer.select_preset(CameraPreset::FullPose, now);
+                    let current = preview.singularity_prop();
+                    let next = if other_scene_requested {
+                        None
+                    } else {
+                        match current {
+                            None => singularity_toggle,
+                            Some(singularity::Prop::Glass) => Some(singularity::Prop::PokeBall),
+                            Some(singularity::Prop::PokeBall) => None,
+                        }
+                    };
+                    if next != current {
+                        preview.set_singularity(next, now);
+                        if current.is_none() {
+                            camera_before_singularity = Some(observer.selected_preset());
+                            camera_requested = None;
+                            observer.select_preset(CameraPreset::FullPose, now);
+                        } else if next.is_none()
+                            && let Some(preset) = camera_before_singularity.take()
+                        {
+                            observer.select_preset(preset, now);
+                        }
                     }
                 }
                 let locomotion_active = preview.locomotion_active();

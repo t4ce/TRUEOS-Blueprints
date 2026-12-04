@@ -9,6 +9,7 @@ const MODEL: &[u8] = include_bytes!("../../assets/poke-ball.bin");
 const VERTEX_BYTES: usize = 6 * size_of::<f32>();
 const TRIANGLE_BYTES: usize = 4 + 3 * VERTEX_BYTES;
 pub(super) const RADIUS: f32 = 0.045;
+pub(super) const RED_SRGB: [u8; 3] = [211, 64, 89];
 
 pub(super) struct Vertex {
     pub(super) position: Vec3,
@@ -83,7 +84,7 @@ mod tests {
     #[test]
     fn baked_ball_keeps_the_authored_colors_and_button_orientation() {
         let mesh = Mesh::load().unwrap();
-        for color in [[255, 255, 255], [216, 242, 184], [211, 64, 89], [0, 0, 0]] {
+        for color in [[255, 255, 255], [216, 242, 184], RED_SRGB, [0, 0, 0]] {
             assert!(mesh.colors.contains(&color));
         }
         let lock = mesh
