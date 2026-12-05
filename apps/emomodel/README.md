@@ -521,14 +521,14 @@ mesh` installs it from the executable without network access. `setup` also
 installs it before preparing the expression model. Both use `--root` when
 provided. The default path is `/apps/emomodel/AvatarSample_B.glb`.
 
-The GLB contains 22,400 triangles in three meshes and six material sections.
+The GLB contains 22,412 triangles in three meshes and six material sections.
 The `csurface` shell contributes 230 opaque triangles, including small rim
 faces that follow the original outline at the curl joins. The 15 front curls
 contribute 693 triangles with authored UVs for their alpha cutouts. The
 retained bind positions pin the curls while they flex and keep the hair
 compatible with installed motion clips.
 Body skin uses the welded `AvatarSample_B-Hair-body-weld-review.blend` as its
-base geometry, with the spine, upper-leg, and upper-torso edits from
+base geometry, with the spine, upper-leg, upper-torso, and neck edits from
 `source/AvatarSample_B.blend`. New control vertices take their skin weights
 from the corresponding surface in the native rig. The GLB preserves separate
 render vertices where UVs, normals, or skin weights differ. The renderer
@@ -538,7 +538,7 @@ and inverse bind matrices. TRUEOS reads that rig and applies joint poses at
 runtime. The authoring `.blend` contains the modeling meshes and curves. The
 GLB uses plain materials and carries no textures, morph targets, or animation
 clips. Blink and mouth morphs ship as separate vertex-offset assets. The body
-and face sections total 13,740 triangles and can be selected
+and face sections total 13,752 triangles and can be selected
 for a body-only preview. The twenty authored `SurfCircle` outlines have a white
 base color and receive the live scene lights. The fingernails follow their
 fingertip joints, and the toenails follow their foot's ToeBase joint.

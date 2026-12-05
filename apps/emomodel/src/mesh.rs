@@ -33,7 +33,7 @@ const BACK_HAIR_FACE: &[u8] = include_bytes!("../assets/AvatarSample_B-back-hair
 pub(super) const AUTHORED_FACE_TRIANGLES: usize = 3_488;
 pub(super) const LEGACY_FACE_VERTICES: usize = 4_171;
 pub(super) const AUTHORED_FACE_VERTICES: usize = LEGACY_FACE_VERTICES + 42;
-const BODY_TRIANGLES_BEFORE_TOENAILS: usize = 10_012;
+const BODY_TRIANGLES_BEFORE_TOENAILS: usize = 10_024;
 #[cfg(any(target_os = "trueos", test))]
 const AUTHORED_BODY_TRIANGLES: usize =
     BODY_TRIANGLES_BEFORE_TOENAILS + TOENAIL_COUNT * WHITE_NAIL_FAN_TRIANGLES;
@@ -50,7 +50,8 @@ pub(super) const LEGACY_BODY_VERTICES: usize = 8_535;
 pub(super) const BODY_VERTICES_WITH_TOENAILS: usize =
     LEGACY_BODY_VERTICES + TOENAIL_COUNT * NAIL_OUTLINE_VERTICES;
 pub(super) const BODY_VERTICES_BEFORE_TORSO: usize = BODY_VERTICES_WITH_TOENAILS + 34;
-pub(super) const AUTHORED_BODY_VERTICES: usize = BODY_VERTICES_BEFORE_TORSO + 46;
+pub(super) const BODY_VERTICES_BEFORE_NECK: usize = BODY_VERTICES_BEFORE_TORSO + 46;
+pub(super) const AUTHORED_BODY_VERTICES: usize = BODY_VERTICES_BEFORE_NECK + 54;
 #[cfg(any(target_os = "trueos", test))]
 const _: () = assert!(BACK_HAIR_SKIN.len() == BODY_TRIANGLES_BEFORE_TOENAILS.div_ceil(8));
 #[cfg(any(target_os = "trueos", test))]

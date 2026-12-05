@@ -631,8 +631,8 @@ impl Animation {
 
     fn adapt_legacy_clip_body(&self, clip: &mut Self, materials: &[&str]) {
         use crate::mesh::{
-            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_BEFORE_TORSO,
-            BODY_VERTICES_WITH_TOENAILS, LEGACY_BODY_VERTICES,
+            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_BEFORE_NECK,
+            BODY_VERTICES_BEFORE_TORSO, BODY_VERTICES_WITH_TOENAILS, LEGACY_BODY_VERTICES,
         };
 
         let Some(body) = materials.iter().position(|&name| name == BODY_MATERIAL) else {
@@ -653,10 +653,13 @@ impl Animation {
         }
         if matches!(
             legacy.len(),
-            LEGACY_BODY_VERTICES | BODY_VERTICES_WITH_TOENAILS | BODY_VERTICES_BEFORE_TORSO
+            LEGACY_BODY_VERTICES
+                | BODY_VERTICES_WITH_TOENAILS
+                | BODY_VERTICES_BEFORE_TORSO
+                | BODY_VERTICES_BEFORE_NECK
         ) && canonical.len() == AUTHORED_BODY_VERTICES
         {
-            // Installed clips can predate the added toes, leg, or torso vertices.
+            // Installed clips can predate the added toe, leg, torso, or neck vertices.
             // Their existing skin records are still checked against the embedded rig.
             legacy.extend_from_slice(&canonical[legacy.len()..]);
         }
@@ -1326,8 +1329,8 @@ mod tests {
     #[test]
     fn legacy_motion_fills_known_body_suffixes_and_still_checks_the_existing_skin() {
         use crate::mesh::{
-            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_BEFORE_TORSO,
-            BODY_VERTICES_WITH_TOENAILS, LEGACY_BODY_VERTICES,
+            AUTHORED_BODY_VERTICES, BODY_MATERIAL, BODY_VERTICES_BEFORE_NECK,
+            BODY_VERTICES_BEFORE_TORSO, BODY_VERTICES_WITH_TOENAILS, LEGACY_BODY_VERTICES,
         };
 
         let asset = gltf::Gltf::from_slice(crate::HUMANOID_GLB).unwrap();
@@ -1338,6 +1341,7 @@ mod tests {
             LEGACY_BODY_VERTICES,
             BODY_VERTICES_WITH_TOENAILS,
             BODY_VERTICES_BEFORE_TORSO,
+            BODY_VERTICES_BEFORE_NECK,
         ] {
             let mut legacy = Animation::load_rig(&asset, &materials).unwrap();
             legacy.sections[0].vertices.truncate(prefix);

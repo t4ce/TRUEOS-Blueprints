@@ -19,6 +19,8 @@ UPPER_LEG_VERTICES = 34
 UPPER_LEG_BODY_TRIANGLES = 9_980
 UPPER_TORSO_VERTICES = 46
 UPPER_TORSO_BODY_TRIANGLES = 10_012
+NECK_VERTICES = 54
+NECK_BODY_TRIANGLES = 10_024
 TOE_COUNT = 10
 RIM_POINTS = 24
 
@@ -91,13 +93,15 @@ def append_toes(document, binary):
 
     toe_end = BASE_VERTICES + len(positions)
     leg_end = toe_end + UPPER_LEG_VERTICES
+    torso_end = leg_end + UPPER_TORSO_VERTICES
     position_accessor = document["accessors"][body["attributes"]["POSITION"]]
     vertex_count = position_accessor["count"]
     triangles_by_layout = {
         BASE_VERTICES: LEGACY_BODY_TRIANGLES,
         toe_end: LEGACY_BODY_TRIANGLES,
         leg_end: UPPER_LEG_BODY_TRIANGLES,
-        leg_end + UPPER_TORSO_VERTICES: UPPER_TORSO_BODY_TRIANGLES,
+        torso_end: UPPER_TORSO_BODY_TRIANGLES,
+        torso_end + NECK_VERTICES: NECK_BODY_TRIANGLES,
     }
     base_triangles = triangles_by_layout.get(vertex_count)
     if base_triangles is None:
@@ -128,7 +132,7 @@ def append_toes(document, binary):
             raise ValueError(f"unexpected body attribute size for {attribute}")
         prefix = bytes(data[:BASE_VERTICES * layout.size])
         toes = b"".join(layout.pack(*row) for row in rows)
-        # The upper-leg and torso rows follow the original toe slots.
+        # The later body edits follow the original toe slots.
         suffix = bytes(data[toe_end * layout.size:])
         replace_accessor(replacements, accessor, layout, prefix + toes + suffix)
     return replacements
