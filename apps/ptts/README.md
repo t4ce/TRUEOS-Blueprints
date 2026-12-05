@@ -39,7 +39,7 @@ speech and audio handoff probe. These timings exclude Blueprint installation.
 
 TRUEOS Codex uses `ptts` for read-aloud. Codex starts the speech Blueprint
 headlessly at TUI startup or reuses a healthy service with protocol `ptts-v1`.
-The normal `cargo bp codex-cli` bundle requires SQLite, Lily and `ptts.bp`.
+The normal `cargo bp codex-cli` bundle requires SQLite, Lily, `ptts.bp` and `callex.bp`.
 
 Codex can submit a plain opening sentence as soon as an item marked as a final
 answer starts streaming, then submits the rest when the item completes. It

@@ -1,0 +1,29 @@
+[package]
+name = "callex"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+description = "Independent WebRTC media worker for TRUEOS Codex voice"
+
+[workspace]
+resolver = "3"
+
+[package.metadata.trueos-blueprint]
+entry-abi = "argv-v1"
+replicatable = false
+rewrite-std-imports = false
+
+[dependencies]
+codex-realtime-webrtc = { path = "../../../codex/codex-rs/realtime-webrtc", features = ["callex-protocol"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["io-util", "macros", "net", "rt", "sync", "time"] }
+
+[target.'cfg(target_os = "trueos")'.dependencies]
+anyhow = "1"
+codex-realtime-webrtc = { path = "../../../codex/codex-rs/realtime-webrtc", features = ["native-media"] }
+trueos = { path = "../../api" }
+
+[profile.release]
+panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }
