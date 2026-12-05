@@ -310,6 +310,9 @@ The three star clips use the authored [wire curves](assets/hair-star-curves.bin)
 with the same metal shading as the skirt heart and a silver base color.
 The two front clips follow the short lock beneath them. Star3 follows the
 outer ribbon at its attachment.
+Each isolated vertex in Blender's `buttons` collection places a silver ear
+bead with the same diameter and shading as the star wire. The beads follow
+the head and share the star clips' draw.
 
 The animated previews pair AvatarSample_B's eye decorations with one embedded
 [Lily iris atlas](assets/lily-eyes-clean.png). The crossed and uncrossed Lily
@@ -351,10 +354,14 @@ The eyebrow strokes follow the authored `EyeLCurve` and `EyeRCurve` paths
 and share the short-hair color. `EyeLTriSmallBrow` and `EyeRTriSmallBrow`
 add half-width strokes that follow the selected Outline color.
 `EyeLPink`, `EyeRPink`, `EyeLBlack`, and `EyeRBlack` define the colored eyelid
-strokes. They use 2.5 times the main brow width and follow the lids during
-blinks.
+strokes. Each Bézier supplies the centerline of a flat, tapered strip, up to
+2.1 mm wide for pink and 2.6 mm for black. The strip stays perpendicular to
+the centerline as the lid moves during a blink or expression.
 Each eye's five lower lash marks use the authored black triangles from
 `EyeLTri` and `EyeRTri` and follow the nearby skin during blinks.
+The five marks in Blender's `face-stars` collection use the same face
+attachment and flat draw. The pink and blue swatches come from the packed
+`Hair` image on `Short Hair but not`.
 In live scenes the eyes rest at their authored center. After a 3–6 second
 pause they glance briefly to one side with a small vertical variation and
 ease back to center.

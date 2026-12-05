@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, ensure};
+use anyhow::{Result, ensure};
 use glam::{Mat4, Vec3};
 
 use super::face_expressions::{EMOTION_COUNT, ExpressionPose};
@@ -20,6 +20,9 @@ const EXPRESSION_CURVES: &[u8; EMOTION_COUNT * POSITION_BYTES] =
 const WIDTH: f32 = 0.0013;
 const END_WIDTH: f32 = 0.00055;
 const END_TAPER: f32 = 0.005;
+const PINK_LID_WIDTH: f32 = 0.0021;
+const BLACK_LID_WIDTH: f32 = 0.0026;
+const LID_TIP_RATIO: f32 = 0.30;
 pub(super) const VERTEX_COUNT: u32 = (CURVE_COUNT * SAMPLES * 2) as u32;
 pub(super) const INDEX_COUNT: usize = CURVE_COUNT * (SAMPLES - 1) * 6;
 
@@ -31,27 +34,25 @@ pub(super) enum Stroke {
     Black,
 }
 
-impl Stroke {
-    fn width_scale(self) -> f32 {
-        match self {
-            Self::Hair => 1.0,
-            Self::Outline => 0.5,
-            Self::Pink | Self::Black => 2.5,
-        }
-    }
+enum Curve {
+    Brow([[Vec3; 2]; SAMPLES]),
+    Lid {
+        centers: [Vec3; SAMPLES],
+        half_widths: [f32; SAMPLES],
+    },
 }
 
 pub(super) struct EyeHighlightCurves {
-    strips: [[[Vec3; 2]; SAMPLES]; CURVE_COUNT],
+    paths: Vec<Curve>,
     blink_deltas: [[Vec3; SAMPLES]; CURVE_COUNT],
     expression_deltas: [[[Vec3; SAMPLES]; CURVE_COUNT]; EMOTION_COUNT],
 }
 
 impl EyeHighlightCurves {
     pub(super) fn new() -> Result<Self> {
-        let mut strips = [[[Vec3::ZERO; 2]; SAMPLES]; CURVE_COUNT];
-        let (paths, lid_deltas) = CURVES.split_at(POSITION_BYTES);
-        let (paths, _) = paths.as_chunks::<PATH_BYTES>();
+        let mut paths = Vec::with_capacity(CURVE_COUNT);
+        let (bind_paths, lid_deltas) = CURVES.split_at(POSITION_BYTES);
+        let (bind_paths, _) = bind_paths.as_chunks::<PATH_BYTES>();
         let (lid_deltas, _) = lid_deltas.as_chunks::<PATH_BYTES>();
         let (brow_deltas, _) = BROW_BLINK.as_chunks::<PATH_BYTES>();
         let mut blink_deltas = [[Vec3::ZERO; SAMPLES]; CURVE_COUNT];
@@ -68,36 +69,58 @@ impl EyeHighlightCurves {
                 .all(|delta| delta.is_finite() && delta.length_squared() < 0.04 * 0.04),
             "invalid eye stroke blink offset"
         );
-        for (curve, (path, strip)) in paths.iter().zip(&mut strips).enumerate() {
-            let points = read_path(path);
+        for (curve, path) in bind_paths.iter().enumerate() {
+            let centers = read_path(path);
             ensure!(
-                points.iter().all(|point| point.is_finite()),
+                centers.iter().all(|point| point.is_finite()),
                 "nonfinite eye curve"
+            );
+            let sides: [Vec3; SAMPLES] =
+                std::array::from_fn(|index| across(&centers, index).normalize_or_zero());
+            ensure!(
+                sides.iter().all(|side| *side != Vec3::ZERO),
+                "collapsed eye curve tangent"
             );
 
             let mut distance = [0.0; SAMPLES];
             for index in 1..SAMPLES {
-                distance[index] = distance[index - 1] + points[index].distance(points[index - 1]);
+                distance[index] = distance[index - 1] + centers[index].distance(centers[index - 1]);
             }
             let total = distance[SAMPLES - 1];
-            let width_scale = STROKES[curve / 2].width_scale();
-            for (index, pair) in strip.iter_mut().enumerate() {
-                let before = points[index.saturating_sub(1)];
-                let after = points[(index + 1).min(SAMPLES - 1)];
-                let side = (after - before)
-                    .cross(Vec3::NEG_Z)
-                    .try_normalize()
-                    .context("collapsed eye curve tangent")?;
-                let tip_distance = distance[index].min(total - distance[index]);
-                let t = (tip_distance / END_TAPER).min(1.0);
-                let width = END_WIDTH + (WIDTH - END_WIDTH) * t * t * (3.0 - 2.0 * t);
-                let offset = side * (width * width_scale * 0.5);
-                *pair = [points[index] - offset, points[index] + offset];
-            }
+            let stroke = STROKES[curve / 2];
+            let shape = match stroke {
+                Stroke::Pink | Stroke::Black => {
+                    let peak = if stroke == Stroke::Pink {
+                        PINK_LID_WIDTH
+                    } else {
+                        BLACK_LID_WIDTH
+                    };
+                    let half_widths = distance.map(|along| {
+                        let t = along / total;
+                        let taper = LID_TIP_RATIO + (1.0 - LID_TIP_RATIO) * 4.0 * t * (1.0 - t);
+                        0.5 * peak * taper
+                    });
+                    Curve::Lid {
+                        centers,
+                        half_widths,
+                    }
+                }
+                Stroke::Hair | Stroke::Outline => {
+                    let half_scale = if stroke == Stroke::Hair { 0.5 } else { 0.25 };
+                    Curve::Brow(std::array::from_fn(|index| {
+                        let tip = distance[index].min(total - distance[index]);
+                        let t = (tip / END_TAPER).min(1.0);
+                        let width = END_WIDTH + (WIDTH - END_WIDTH) * t * t * (3.0 - 2.0 * t);
+                        let offset = sides[index] * (width * half_scale);
+                        [centers[index] - offset, centers[index] + offset]
+                    }))
+                }
+            };
+            paths.push(shape);
         }
-        let paths = EXPRESSION_CURVES.as_chunks::<PATH_BYTES>().0;
+        let expression_paths = EXPRESSION_CURVES.as_chunks::<PATH_BYTES>().0;
         let expression_deltas = std::array::from_fn(|shape| {
-            std::array::from_fn(|curve| read_path(&paths[shape * CURVE_COUNT + curve]))
+            std::array::from_fn(|curve| read_path(&expression_paths[shape * CURVE_COUNT + curve]))
         });
         ensure!(
             expression_deltas
@@ -108,7 +131,7 @@ impl EyeHighlightCurves {
             "invalid eye expression curve offset"
         );
         Ok(Self {
-            strips,
+            paths,
             blink_deltas,
             expression_deltas,
         })
@@ -121,26 +144,41 @@ impl EyeHighlightCurves {
         expression: ExpressionPose,
     ) -> impl Iterator<Item = (Vec3, Stroke)> + '_ {
         let (shape, weight) = expression.curves();
-        self.strips
+        self.paths
             .iter()
             .zip(&self.blink_deltas)
             .zip(&self.expression_deltas[shape])
             .enumerate()
-            .flat_map(move |(curve, ((strip, deltas), expression_deltas))| {
+            .flat_map(move |(curve, ((path, deltas), expression_deltas))| {
                 let stroke = STROKES[curve / 2];
-                let strength = if curve < LID_CURVE_START {
-                    weight
-                } else {
-                    weight * (1.0 - blink)
+                let offset = |index: usize, strength: f32| {
+                    deltas[index] * blink + expression_deltas[index] * strength
                 };
-                strip.iter().zip(deltas).zip(expression_deltas).flat_map(
-                    move |((pair, &delta), &expression_delta)| {
-                        let offset = delta * blink + expression_delta * strength;
-                        pair.iter().map(move |&point| {
-                            (head_from_bind.transform_point3(point + offset), stroke)
+                let strip: [[Vec3; 2]; SAMPLES] = match path {
+                    Curve::Brow(strip) => {
+                        std::array::from_fn(|index| strip[index].map(|p| p + offset(index, weight)))
+                    }
+                    Curve::Lid {
+                        centers,
+                        half_widths,
+                    } => {
+                        let strength = weight * (1.0 - blink);
+                        let posed =
+                            std::array::from_fn(|index| centers[index] + offset(index, strength));
+                        // Keep the ribbon perpendicular to the current curve through the blink.
+                        std::array::from_fn(|index| {
+                            let side = across(&posed, index)
+                                .try_normalize()
+                                .unwrap_or_else(|| across(centers, index).normalize());
+                            let edge = side * half_widths[index];
+                            [posed[index] - edge, posed[index] + edge]
                         })
-                    },
-                )
+                    }
+                };
+                strip
+                    .into_iter()
+                    .flatten()
+                    .map(move |point| (head_from_bind.transform_point3(point), stroke))
             })
     }
 
@@ -153,6 +191,12 @@ impl EyeHighlightCurves {
             })
         })
     }
+}
+
+fn across(points: &[Vec3; SAMPLES], index: usize) -> Vec3 {
+    let before = points[index.saturating_sub(1)];
+    let after = points[(index + 1).min(SAMPLES - 1)];
+    (after - before).cross(Vec3::NEG_Z)
 }
 
 fn read_path(path: &[u8; PATH_BYTES]) -> [Vec3; SAMPLES] {
@@ -184,8 +228,15 @@ mod tests {
             );
         }
 
-        for (curve, strip) in curves.strips.iter().enumerate() {
-            let scale = STROKES[curve / 2].width_scale();
+        for (curve, path) in curves.paths[..LID_CURVE_START].iter().enumerate() {
+            let Curve::Brow(strip) = path else {
+                panic!("expected a brow strip");
+            };
+            let scale = if STROKES[curve / 2] == Stroke::Hair {
+                1.0
+            } else {
+                0.5
+            };
             let width = |index: usize| strip[index][0].distance(strip[index][1]);
             assert!((width(0) - END_WIDTH * scale).abs() < 1e-6);
             assert!((width(SAMPLES / 2) - WIDTH * scale).abs() < 1e-6);
@@ -224,5 +275,48 @@ mod tests {
             }
         }
         assert!(brow_motion.next().is_none());
+    }
+
+    #[test]
+    fn lid_width_tapers_and_stays_perpendicular_through_the_blink() {
+        let curves = EyeHighlightCurves::new().unwrap();
+        for blink in [0.0, 0.5, 1.0] {
+            let vertices: Vec<_> = curves
+                .vertices(Mat4::IDENTITY, blink, ExpressionPose::NEUTRAL)
+                .collect();
+            for (curve, strip) in vertices.chunks_exact(2 * SAMPLES).enumerate() {
+                let Curve::Lid {
+                    centers,
+                    half_widths,
+                } = &curves.paths[curve]
+                else {
+                    continue;
+                };
+                let peak = if STROKES[curve / 2] == Stroke::Pink {
+                    PINK_LID_WIDTH
+                } else {
+                    BLACK_LID_WIDTH
+                };
+                let posed = std::array::from_fn(|index| {
+                    centers[index] + curves.blink_deltas[curve][index] * blink
+                });
+                assert!((half_widths[0] * 2.0 - peak * LID_TIP_RATIO).abs() < 1e-6);
+                assert_eq!(half_widths.first(), half_widths.last());
+                assert!(half_widths.iter().copied().fold(0.0, f32::max) * 2.0 > peak * 0.98);
+                for (index, pair) in strip.chunks_exact(2).enumerate() {
+                    let [start, end] = [pair[0].0, pair[1].0];
+                    let edge = end - start;
+                    assert!(((start + end) * 0.5).abs_diff_eq(posed[index], 1e-6));
+                    assert!(edge.abs_diff_eq(
+                        across(&posed, index).normalize() * (2.0 * half_widths[index]),
+                        1e-6
+                    ));
+                }
+            }
+            for triangle in EyeHighlightCurves::triangles(0) {
+                let [a, b, c] = triangle.map(|index| vertices[index as usize].0);
+                assert!((b - a).cross(c - a).dot(Vec3::NEG_Z) > 0.0);
+            }
+        }
     }
 }

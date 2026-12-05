@@ -52,6 +52,7 @@ mod camera_projection;
 mod clothes;
 mod dance;
 mod dress;
+mod ear_buttons;
 mod ear_detail;
 mod eye_cast;
 mod eye_highlight_curves;
@@ -63,6 +64,7 @@ mod eye_sprite;
 mod eye_surface;
 mod face_expressions;
 mod face_lighting;
+mod face_stars;
 mod face_texture;
 mod fire_light;
 mod floor;
@@ -140,10 +142,11 @@ const CROSS_COLUMN: usize = HAIRBAND_COLUMN + hairband::WIDTH + 1;
 const STAR_METAL_COLUMN: usize = floor_material::SWATCH_COUNT * 4;
 const STAR_METAL_ROW: usize = 1;
 const SMALL_BROW_COLUMN: usize = STAR_METAL_COLUMN + metal_wire::RAMP_WIDTH;
+const FACE_STAR_COLUMN: usize = SMALL_BROW_COLUMN + 1;
 const _: () = assert!(RETAINED_EYE_PAIRS_PER_ROW * 2 * eye_sprite::SIZE <= 512);
 const _: () = assert!(CROSS_COLUMN + metal_wire::RAMP_WIDTH <= 512);
 const _: () = assert!(hair_crosses::PALETTE_ROWS <= hairband::HEIGHT);
-const _: () = assert!(SMALL_BROW_COLUMN < 512);
+const _: () = assert!(FACE_STAR_COLUMN + face_stars::COLORS.len() <= 512);
 const _: () = assert!(eye_sprite::SIZE + back_hair::PALETTE_HEIGHT <= hairband::HEIGHT);
 // Surface import and render completion can forward UI4's missing-window status.
 const UI4_SURFACE_GONE: i32 = -3;
@@ -581,6 +584,18 @@ fn quad_indices(base: u32, count: u32) -> impl Iterator<Item = u32> {
     })
 }
 
+fn face_star_uvs(
+    palette: &mut floor_material::Palette,
+    column: usize,
+    row: usize,
+) -> [[f32; 2]; face_stars::COLORS.len()] {
+    std::array::from_fn(|slot| {
+        let column = column + slot;
+        palette.set(column, row, face_stars::COLORS[slot]);
+        palette.texel_uv(column, row)
+    })
+}
+
 fn section_indices<'a>(
     mesh: &'a Mesh,
     indices: &'a [u32],
@@ -632,12 +647,14 @@ impl AvatarRenderer {
         let eye_curves = eye_highlight_curves::EyeHighlightCurves::new()?;
         let lash_triangles =
             eye_lash_triangles::EyeLashTriangles::new(sequence.nod.bind_positions(0))?;
+        let face_stars = face_stars::FaceStars::new(sequence.nod.bind_positions(0))?;
         let mut iris = eye_sprite::EyeSprite::load(eyes, sequence.nod.bind_positions(0)).await?;
         let hairband = hairband::Hairband::load(glb, mesh).await?;
         let hair_stars = hair_stars::HairStars::new(
             sequence.nod.bind_positions(2),
             mesh.material_vertices[2].start,
         )?;
+        let ear_buttons = ear_buttons::EarButtons::new()?;
         let hair_crosses = hair_crosses::HairCrosses::new(
             sequence.nod.bind_positions(2),
             mesh.material_vertices[2].start,
@@ -783,6 +800,7 @@ impl AvatarRenderer {
         );
         let small_brow_uv = palette.texel_uv(SMALL_BROW_COLUMN, STAR_METAL_ROW);
         let pink_eye_uv = palette.swatch(floor_material::PINK_EYE_SLOT);
+        let face_star_uvs = face_star_uvs(&mut palette, FACE_STAR_COLUMN, STAR_METAL_ROW);
         for (row, ramp) in hair_crosses.palette().iter().enumerate() {
             for (column, &[r, g, b, _]) in ramp.iter().enumerate() {
                 palette.set(CROSS_COLUMN + column, accessory_row + row, [r, g, b]);
@@ -833,9 +851,11 @@ impl AvatarRenderer {
         let hair_cutout_base = u32::try_from(source_vertices.len())?;
         let eye_base = hair_cutout_base + u32::try_from(hair_cutout.len())?;
         let lash_base = eye_base + eye_sprite::VERTEX_COUNT;
-        let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT;
+        let face_star_base = lash_base + eye_lash_triangles::VERTEX_COUNT;
+        let hairband_base = face_star_base + face_stars::VERTEX_COUNT;
         let star_base = hairband_base + u32::try_from(hairband.len())?;
-        let cross_base = star_base + u32::try_from(hair_stars.vertex_count())?;
+        let ear_button_base = star_base + u32::try_from(hair_stars.vertex_count())?;
+        let cross_base = ear_button_base + u32::try_from(ear_buttons.vertex_count())?;
         let eye_curves_base = cross_base + u32::try_from(hair_crosses.vertex_count())?;
         let first_strand_vertex = eye_curves_base + eye_highlight_curves::VERTEX_COUNT;
         // Keep the iris and authored details visible on both sides of
@@ -868,7 +888,14 @@ impl AvatarRenderer {
             ))
             .flat_map(|[a, b, c]| [a, b, c, a, c, b])
             .chain(eye_lash_triangles::EyeLashTriangles::triangles(lash_base).flatten())
+            .chain(face_stars::FaceStars::triangles(face_star_base).flatten())
             .chain(hair_stars.indices().iter().map(|index| star_base + index))
+            .chain(
+                ear_buttons
+                    .indices()
+                    .iter()
+                    .map(|index| ear_button_base + index),
+            )
             .collect();
         let [hair_vertex_count, hair_index_count] = RetainedHair::capacity(strand_count);
         let mut retained_hair = RetainedHair {
@@ -1027,12 +1054,19 @@ impl AvatarRenderer {
                 for position in lash_triangles.vertices(head, |index| sample.positions[index]) {
                     append_vertex(position.to_array(), Vec3::NEG_Z.to_array(), eye_black);
                 }
+                for (position, slot) in face_stars.vertices(head, |index| sample.positions[index]) {
+                    append_vertex(
+                        position.to_array(),
+                        Vec3::NEG_Z.to_array(),
+                        face_star_uvs[slot],
+                    );
+                }
                 for (position, uv) in hairband.vertices(sample.positions) {
                     append_vertex(position, Vec3::NEG_Z.to_array(), hairband_uv(uv));
                 }
-                for (position, normal) in
-                    hair_stars.vertices(|index| Vec3::from_array(sample.positions[index]))?
-                {
+                let star_vertices =
+                    hair_stars.vertices(|index| Vec3::from_array(sample.positions[index]))?;
+                for (position, normal) in star_vertices.chain(ear_buttons.vertices(head)) {
                     let column = metal_wire::column(normal, metal_key, metal_half, back);
                     append_vertex(
                         position.to_array(),

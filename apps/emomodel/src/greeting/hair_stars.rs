@@ -15,7 +15,7 @@ const MOUNTS: [([usize; 3], Vec3); STAR_COUNT] = [
     ([263, 270, 258], Vec3::new(0.75044, 0.24956, 0.0)),
 ];
 const MOUNT_VERTEX_COUNT: usize = 1561;
-const WIDTH_RADIUS: f32 = 0.00085 * 4.0 / 3.0;
+pub(super) const WIDTH_RADIUS: f32 = 0.00085 * 4.0 / 3.0;
 const PROFILE: Profile = Profile {
     width: WIDTH_RADIUS,
     depth: WIDTH_RADIUS * 0.8,

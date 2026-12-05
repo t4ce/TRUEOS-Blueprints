@@ -16,13 +16,15 @@ use super::{
     clothes::{Clothes, Garment},
     dance::Dance,
     dress::{self, Dress},
+    ear_buttons::EarButtons,
     eye_highlight_curves::{self, EyeHighlightCurves, Stroke},
     eye_lash_triangles::{self, EyeLashTriangles},
     eye_motion::{EyeMotion, GAZE_TRANSITION, GazeMode},
     eye_rim_tint::{self, EyeRimTint},
     eye_sprite::{self, EyeSprite},
     face_expressions::FaceExpressions,
-    face_lighting,
+    face_lighting, face_star_uvs,
+    face_stars::{self, FaceStars},
     face_texture::{self, FaceTexture},
     fire_light::FireLight,
     floor, floor_material,
@@ -123,6 +125,7 @@ const EYE_CAST_COLUMNS: [usize; 2] = [CROSS_COLUMN, CROSS_COLUMN + eye_sprite::S
 const DRESS_COLUMN: usize = (WINDOW_EMITTER_SLOT + 1) * 4;
 const HEART_METAL_ROW: usize = 1;
 const STAR_METAL_ROW: usize = 2;
+const FACE_STAR_COLUMN: usize = ATLAS_WIDTHS[0] - face_stars::COLORS.len();
 const ORAL_MATERIAL_ROW: usize = 3;
 const MOUTH_COLOR_COLUMN: usize = DRESS_COLUMN;
 const TEETH_COLOR_COLUMN: usize = MOUTH_COLOR_COLUMN + LIGHT_SIZE;
@@ -168,6 +171,7 @@ const _: () = assert!(saiyajin_cloud::WIDTH <= saiyajin_aura::WIDTH);
 const _: () = assert!(DRESS_COLUMN + light::DIFFUSE_WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(NAVY_COLOR_COLUMN + sky_palette::WIDTH <= ATLAS_WIDTHS[0]);
 const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= SKIN_CONTOUR_COLUMN);
+const _: () = assert!(DRESS_COLUMN + metal_wire::RAMP_WIDTH <= FACE_STAR_COLUMN);
 const _: () = assert!(SKIN_CONTOUR_COLUMN < TEXTURED_ATLAS_WIDTHS[0]);
 const _: () = assert!(HEART_METAL_ROW < LIGHT_ROW);
 const _: () = assert!(STAR_METAL_ROW < LIGHT_ROW);
@@ -590,11 +594,13 @@ pub(super) struct Preview<'a> {
     hairband: Hairband,
     hair_crosses: HairCrosses,
     hair_stars: HairStars,
+    ear_buttons: EarButtons,
     short_hair: ShortHair,
     hair_cutout: Cutout,
     hair_texture_enabled: bool,
     eye_curves: EyeHighlightCurves,
     lash_triangles: EyeLashTriangles,
+    face_stars: FaceStars,
     iris: EyeSprite,
     eyes: EyeMotion,
     mouth: MouthMotion,
@@ -699,6 +705,7 @@ impl<'a> Preview<'a> {
         };
         let eye_curves = EyeHighlightCurves::new()?;
         let lash_triangles = EyeLashTriangles::new(blend_rig.bind_positions(0))?;
+        let face_stars = FaceStars::new(blend_rig.bind_positions(0))?;
         let iris = EyeSprite::load(eyes, blend_rig.bind_positions(0)).await?;
         let eyes = EyeMotion::new(
             mesh.material_vertices[0].clone(),
@@ -731,6 +738,7 @@ impl<'a> Preview<'a> {
         let hairband = Hairband::load(glb, mesh).await?;
         let hair_stars =
             HairStars::new(blend_rig.bind_positions(2), mesh.material_vertices[2].start)?;
+        let ear_buttons = EarButtons::new()?;
         let hair_crosses =
             HairCrosses::new(blend_rig.bind_positions(2), mesh.material_vertices[2].start)?;
         let short_hair = ShortHair::new(glb, mesh.material_vertices[2].clone())?;
@@ -760,9 +768,11 @@ impl<'a> Preview<'a> {
         let hair_cutout_base = eye_rim_base + eye_rim_tint.vertex_count();
         let eye_base = hair_cutout_base + hair_cutout.len();
         let lash_base = eye_base + eye_sprite::VERTEX_COUNT as usize;
-        let hairband_base = lash_base + eye_lash_triangles::VERTEX_COUNT as usize;
+        let face_star_base = lash_base + eye_lash_triangles::VERTEX_COUNT as usize;
+        let hairband_base = face_star_base + face_stars::VERTEX_COUNT as usize;
         let star_base = hairband_base + hairband.len();
-        let cross_base = star_base + hair_stars.vertex_count();
+        let ear_button_base = star_base + hair_stars.vertex_count();
+        let cross_base = ear_button_base + ear_buttons.vertex_count();
         let eye_curves_base = u32::try_from(cross_base + hair_crosses.vertex_count())?;
         let geometry_vertices = eye_curves_base + eye_highlight_curves::VERTEX_COUNT;
         let skin_materials = studying_skin
@@ -861,9 +871,11 @@ impl<'a> Preview<'a> {
                 + hair_cutout.indices().len()
                 + eye_sprite::INDEX_COUNT
                 + eye_lash_triangles::INDEX_COUNT
+                + face_stars::INDEX_COUNT
                 + eye_highlight_curves::INDEX_COUNT
                 + hairband.indices().len()
                 + hair_stars.indices().len()
+                + ear_buttons.indices().len()
                 + hair_crosses.indices().len()
                 + transient_indices)
                 * size_of::<u32>(),
@@ -886,6 +898,11 @@ impl<'a> Preview<'a> {
                 .flatten()
                 .flat_map(u32::to_le_bytes),
         );
+        indices.extend(
+            FaceStars::triangles(u32::try_from(face_star_base)?)
+                .flatten()
+                .flat_map(u32::to_le_bytes),
+        );
         let hairband_base = u32::try_from(hairband_base)?;
         indices.extend(
             hairband
@@ -899,6 +916,13 @@ impl<'a> Preview<'a> {
                 .indices()
                 .iter()
                 .flat_map(|&index| (star_base + index).to_le_bytes()),
+        );
+        let ear_button_base = u32::try_from(ear_button_base)?;
+        indices.extend(
+            ear_buttons
+                .indices()
+                .iter()
+                .flat_map(|&index| (ear_button_base + index).to_le_bytes()),
         );
         let cross_base = u32::try_from(cross_base)?;
         indices.extend(
@@ -1034,11 +1058,13 @@ impl<'a> Preview<'a> {
             hairband,
             hair_crosses,
             hair_stars,
+            ear_buttons,
             short_hair,
             hair_cutout,
             hair_texture_enabled: false,
             eye_curves,
             lash_triangles,
+            face_stars,
             iris,
             eyes,
             mouth,
@@ -2061,6 +2087,7 @@ impl<'a> Preview<'a> {
             );
             palette.texel_uv(SKIN_CONTOUR_COLUMN, HEART_METAL_ROW)
         });
+        let face_star_uvs = face_star_uvs(&mut palette, FACE_STAR_COLUMN, STAR_METAL_ROW);
         let hair_colors = back_hair::saiyajin_colors(hair_power);
         if self.hair_enabled {
             let colors = sky.satin_line_colors(hair_colors, pose.head_from_bind.z_axis.truncate());
@@ -2623,6 +2650,9 @@ impl<'a> Preview<'a> {
         {
             append(position, eye_black);
         }
+        for (position, slot) in self.face_stars.vertices(pose.head_from_bind, position_at) {
+            append(position, face_star_uvs[slot]);
+        }
         let band_vertices = self
             .hairband
             .vertices_at(|index| self.short_hair.position_at(index, pose.positions));
@@ -2659,9 +2689,12 @@ impl<'a> Preview<'a> {
                 (row as f32 + 0.5) / height as f32,
             ]
         };
-        for (position, normal) in self.hair_stars.vertices(|index| {
+        let star_vertices = self.hair_stars.vertices(|index| {
             Vec3::from_array(self.short_hair.position_at(index, pose.positions))
-        })? {
+        })?;
+        for (position, normal) in
+            star_vertices.chain(self.ear_buttons.vertices(pose.head_from_bind))
+        {
             append(position, metal_uv(normal, STAR_METAL_ROW));
         }
         let plastic_uv = |position, normal, palette, column| {

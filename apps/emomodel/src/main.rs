@@ -31,6 +31,7 @@ mod greeting {
     mod clothes;
     mod dance;
     mod dress;
+    mod ear_buttons;
     mod eye_cast;
     mod eye_highlight_curves;
     mod eye_lash_triangles;
@@ -41,6 +42,7 @@ mod greeting {
     mod eye_surface;
     mod face_expressions;
     mod face_lighting;
+    mod face_stars;
     mod face_texture;
     mod fire_light;
     mod foot_contact;
