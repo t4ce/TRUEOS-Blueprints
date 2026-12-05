@@ -36,6 +36,7 @@ mod codex_native_c_overlay;
 mod codex_native_archive_overlay;
 mod codex_native_terminal_overlay;
 mod codex_native_socket_overlay;
+mod codex_native_webrtc_overlay;
 mod check_only;
 mod xerj_native_dependency_overlays;
 mod xerj_fs_err_overlay;
@@ -2480,6 +2481,34 @@ fn source_overlay_patches(
     let uses_zune_jpeg = manifest_or_lock_mentions_crate(app_dir, manifest_path, "zune-jpeg")?;
 
     add_blueprint_vendor_patches(app_dir, &mut out)?;
+    if matches!(build_settings.flavor, BuildFlavor::TokioStd)
+        && manifest_or_lock_mentions_crate(app_dir, manifest_path, "rtc")?
+    {
+        // The upstream RTC stack requires bytes 1.12 or newer. Resolve it
+        // from the application's lockfile instead of pinning it to 1.11.
+        out.retain(|patch| patch.name != "bytes");
+        out.push(CratePatch::new(
+            "rtc-shared",
+            codex_native_webrtc_overlay::stage_rtc_shared(work_dir)?,
+        ));
+        if manifest_or_lock_mentions_crate(app_dir, manifest_path, "webrtc")? {
+            out.push(CratePatch::alias(
+                "quinn_udp_0_6",
+                "quinn-udp",
+                codex_native_webrtc_overlay::stage_quinn_udp(work_dir)?,
+            ));
+            out.push(CratePatch::new(
+                "webrtc",
+                codex_native_webrtc_overlay::stage_webrtc(work_dir)?,
+            ));
+        }
+        if manifest_or_lock_mentions_crate(app_dir, manifest_path, "opusic-sys")? {
+            out.push(CratePatch::new(
+                "opusic-sys",
+                codex_native_webrtc_overlay::stage_opus(work_dir)?,
+            ));
+        }
+    }
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
         if !packages.iter().any(|package| package.name == "terminal_size" && package.version == "0.4.3") {

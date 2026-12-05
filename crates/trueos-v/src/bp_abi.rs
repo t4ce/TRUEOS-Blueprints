@@ -1512,6 +1512,7 @@ unsafe extern "C" {
 
     /// Progressive stereo s16le/48 kHz playback. Action 0 begins and returns
     /// a token. Actions 1 (append), 2 (finish), and 3 (abort) take that token.
+    /// Action 10 begins private analog playback for a running Codex Blueprint.
     /// Only append takes PCM. Negative results are errors.
     pub fn trueos_cabi_http_audio_stream_v1(
         action: u32,
