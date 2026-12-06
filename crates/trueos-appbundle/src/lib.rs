@@ -124,15 +124,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn codex_installs_default_services_without_xerj() {
+    fn codex_installs_its_required_services() {
         let bundles = AppBundles::parse(include_bytes!("../../../appbundle.json")).unwrap();
         assert_eq!(
             bundles.members("codex.bp").unwrap(),
-            ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "codex.bp"]
+            ["sqlite.bp", "ptts.bp", "callex.bp", "codex.bp"]
         );
         assert_eq!(
             bundles.members("CODEX.bp").unwrap(),
-            ["sqlite.bp", "lily2vec.bp", "ptts.bp", "callex.bp", "CODEX.bp"]
+            ["sqlite.bp", "ptts.bp", "callex.bp", "CODEX.bp"]
         );
         assert_eq!(bundles.members("sqlite.bp").unwrap(), ["sqlite.bp"]);
         assert_eq!(bundles.members("callex.bp").unwrap(), ["callex.bp"]);

@@ -20,7 +20,11 @@ tokio = { version = "=1.54.1", default-features = false, features = ["io-util", 
 [target.'cfg(target_os = "trueos")'.dependencies]
 anyhow = "1"
 codex-realtime-webrtc = { path = "../../../codex/codex-rs/realtime-webrtc", features = ["native-media"] }
-trueos = { path = "../../api" }
+ptts-cue-assets = { path = "../ptts/assets" }
+trueos = { path = "../../api", features = ["native-c-alloc"] }
+
+[dev-dependencies]
+ptts-cue-assets = { path = "../ptts/assets" }
 
 [profile.release]
 panic = "abort"

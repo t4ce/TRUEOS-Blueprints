@@ -2,6 +2,8 @@
 mod control;
 #[cfg(target_os = "trueos")]
 mod media;
+#[cfg(any(target_os = "trueos", test))]
+mod tones;
 
 #[cfg(target_os = "trueos")]
 #[tokio::main(flavor = "current_thread")]

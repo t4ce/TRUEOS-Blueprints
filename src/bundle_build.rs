@@ -126,7 +126,7 @@ mod tests {
     }
 
     #[test]
-    fn codex_builds_its_runtime_companions_in_install_order_without_xerj() {
+    fn codex_builds_its_runtime_companions_in_install_order() {
         let fixture = Fixture::new();
         for name in ["sqlite", "lily2vec", "ptts", "callex"] {
             fixture.package(name, None);
@@ -144,7 +144,7 @@ mod tests {
                 .iter()
                 .map(|package| package.name.as_str())
                 .collect::<Vec<_>>(),
-            ["sqlite", "lily2vec", "ptts", "callex", "codex-cli"]
+            ["sqlite", "ptts", "callex", "codex-cli"]
         );
         assert_eq!(fixture.resolve("ptts").unwrap().len(), 1);
         let callex = fixture.resolve("callex").unwrap();

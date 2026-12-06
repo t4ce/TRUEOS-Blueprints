@@ -41,6 +41,7 @@ pub async fn run() -> Result<()> {
     let writer = write_replies(&mut output, receive_replies);
     tokio::pin!(writer);
     let mut media = NativeVoice::default();
+    let mut started = false;
 
     let outcome = tokio::select! {
         biased;
@@ -48,12 +49,12 @@ pub async fn run() -> Result<()> {
             result.context("reading the Callex control socket").map(|()| None)
         }
         result = &mut writer => result.and_then(|()| bail!("Callex reply channel closed")),
-        result = run_session(&mut media, &replies, receive_commands) => result.map(Some),
+        result = run_session(&mut media, &replies, receive_commands, &mut started) => result.map(Some),
     };
 
-    // Keep the address reserved while media is live. Release it before the
-    // terminal reply so an immediate retry can launch a new worker.
-    let closed = timeout(CLOSE, media.close()).await;
+    let end_cue = (started && outcome.is_ok()).then_some(crate::tones::STOP);
+    let closed = timeout(CLOSE, media.close(end_cue)).await;
+    // Release the address before a terminal reply so Codex can retry immediately.
     drop(listener);
     let reply = outcome?;
     closed.context("timed out closing Callex media")??;
@@ -92,6 +93,7 @@ async fn run_session(
     media: &mut NativeVoice,
     replies: &mpsc::Sender<Message>,
     mut commands: mpsc::Receiver<Message>,
+    started: &mut bool,
 ) -> Result<Message> {
     queue_reply(replies, Message::Ready {})?;
     let mut phase = Phase::Ready;
@@ -147,8 +149,10 @@ async fn run_session(
                     peaks.speaker_peak = 0;
                 }
                 if phase == Phase::DevicesOpened {
+                    media.play_cue(crate::tones::START);
                     timer.reset_immediately();
                     phase = Phase::Active;
+                    *started = true;
                 }
                 Message::AudioControlsApplied {}
             }

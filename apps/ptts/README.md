@@ -39,7 +39,7 @@ speech and audio handoff probe. These timings exclude Blueprint installation.
 
 TRUEOS Codex uses `ptts` for read-aloud. Codex starts the speech Blueprint
 headlessly at TUI startup or reuses a healthy service with protocol `ptts-v1`.
-The normal `cargo bp codex-cli` bundle requires SQLite, Lily, `ptts.bp` and `callex.bp`.
+The normal `cargo bp codex-cli` bundle requires SQLite, `ptts.bp` and `callex.bp`.
 
 Codex can submit a plain opening sentence as soon as an item marked as a final
 answer starts streaming, then submits the rest when the item completes. It
@@ -48,13 +48,13 @@ model supplies one. History, raw reasoning, tool output and realtime delegated
 voice replies are excluded.
 
 Codex submits utterances in FIFO order. Waiting text above 1 KiB produces a
-warning and stays queued. Pocket asks the local Lily service for the label of
-each utterance before generating its audio.
+warning and stays queued. Codex requests PTTS's default tone explicitly.
+Other clients can omit the label to use the standalone Lily service.
 
 Each live turn can use the three notification samples in `assets/`:
 `startthink` before its first spoken summary, `starttalk` before its first
 spoken answer, and `done` after all that turn's answer audio. An intro starts
-after text preparation, before Lily classification and generation. Its full
+after text preparation, before classification and generation. Its full
 two-second sample precedes speech in the same PCM stream, so inference runs
 while the notification plays. This makes the cue audible sooner; it does not
 make inference faster and can postpone the first spoken word until the intro
