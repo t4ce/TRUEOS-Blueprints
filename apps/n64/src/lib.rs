@@ -2,6 +2,11 @@ use std::io;
 
 use sha2::{Digest, Sha256};
 
+pub mod compositor;
+mod edge_geometry;
+pub mod roms;
+pub mod storage;
+
 pub fn embedded_rom() -> io::Result<&'static [u8]> {
     let rom = &include_bytes!("../assets/gamejam2024.z64")[..];
     validate_rom(rom)?;
@@ -72,25 +77,44 @@ mod tests {
     }
 
     #[test]
-    fn homebrew_reaches_first_live_rdp_submission() {
+    fn homebrew_runs_live_frames_to_triangle_commands() {
         let mut machine = Machine::new(embedded_rom().unwrap()).unwrap();
         machine.boot_to_entry(50_000_000).unwrap();
-        assert!(machine.run_to_rdp(0).is_err());
-        let submission = machine.run_to_rdp(100_000_000).unwrap();
-        eprintln!("first live RDP submission: {submission:?}");
-        assert!(submission.instructions > 0);
-        assert!(submission.end > submission.start);
-        assert!(!submission.xbus);
-        let bytes: Vec<u8> = (submission.start..submission.end)
-            .map(|address| machine.read_rdram_byte(address as usize).unwrap())
-            .collect();
-        assert_eq!(
-            bytes,
-            [
-                0xff, 0x88, 0x1c, 0x07, 0x00, 0x80, 0x00, 0x00, 0xf7, 0x00, 0x00, 0x00, 0x00, 0x00,
-                0x00, 0x00
-            ]
+        let mut commands = Vec::new();
+        let mut compositor = compositor::Compositor::default();
+        assert!(machine.run_frame(0, &mut commands).is_err());
+        let mut frames_with_triangles = 0;
+        let mut total_edges = 0;
+        let mut colored_edges = 0;
+        let mut max_color_runs = 0;
+        for frame in 0..1800 {
+            let (instructions, scanout) = machine.run_frame(10_000_000, &mut commands).unwrap();
+            assert!(instructions > 0);
+            compositor.apply(&commands).unwrap();
+            let lines = compositor.scanout(scanout);
+            colored_edges += lines
+                .iter()
+                .filter(|line| line.color != n64_headless_core::DEFAULT_OUTLINE_COLOR)
+                .count();
+            let runs = usize::from(!lines.is_empty())
+                + lines
+                    .windows(2)
+                    .filter(|pair| pair[0].color != pair[1].color)
+                    .count();
+            max_color_runs = max_color_runs.max(runs);
+            if !lines.is_empty() {
+                if frames_with_triangles == 0 {
+                    eprintln!("first live triangles in frame {frame}: {}", lines.len());
+                }
+                frames_with_triangles += 1;
+                total_edges += lines.len();
+            }
+        }
+        eprintln!(
+            "live frames with triangles: {frames_with_triangles}, edges: {total_edges}, \
+             colored edges: {colored_edges}, max ordered color runs: {max_color_runs}"
         );
-        assert!(machine.run_to_rdp(1).is_err());
+        assert!(frames_with_triangles > 1);
+        assert!(colored_edges > 0);
     }
 }

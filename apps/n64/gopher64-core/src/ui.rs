@@ -53,12 +53,36 @@ pub mod storage {
     pub struct Storage {
         pub saves: Saves,
         pub save_type: Vec<SaveTypes>,
+        pub eeprom_backend: Option<Box<dyn crate::EepromStorage>>,
+        pub error: Option<String>,
     }
-    pub fn schedule_save(_: &mut device::Device, _: SaveTypes) {
-        panic!("persistent cartridge saves are not supported by the headless boot");
+    pub fn schedule_save(device: &mut device::Device, save_type: SaveTypes) {
+        if save_type == SaveTypes::Romsave
+            && !device::cart::rom::romsave_persists(device.cart.cic_seed)
+        {
+            return;
+        }
+        let storage = &mut device.ui.storage;
+        let result = match save_type {
+            SaveTypes::Eeprom4k | SaveTypes::Eeprom16k => {
+                storage.saves.eeprom.write_pending = true;
+                match storage.eeprom_backend.as_mut() {
+                    Some(backend) => backend.save(&storage.saves.eeprom.data),
+                    None => Err(std::io::Error::other("no EEPROM storage configured")),
+                }
+            }
+            _ => Err(std::io::Error::other("unsupported cartridge save type")),
+        };
+        match result {
+            Ok(()) => storage.saves.eeprom.write_pending = false,
+            Err(error) => {
+                storage.error = Some(error.to_string());
+                device.cpu.running = false;
+            }
+        }
     }
     pub fn save_event(_: &mut device::Device) {
-        panic!("persistent cartridge saves are not supported by the headless boot");
+        panic!("unexpected deferred save event in headless boot");
     }
 }
 

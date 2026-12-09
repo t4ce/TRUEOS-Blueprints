@@ -4,5 +4,8 @@ the GNU General Public License, version 3; see LICENSE.
 
 The desktop frontend, save-state serialization, and optional peripheral support
 were removed. The CPU, memory, RSP and boot logic are adapted for the N64
-Blueprint. RDP submission, persistent saves, and cartridge RTC calendar reads
-explicitly stop the boot rather than pretending to emulate those operations.
+Blueprint. The RDP command parser and approximate interrupt timing are adapted
+from Gopher64's parallel-rdp interface; only triangle edges are emitted, not
+framebuffer rendering. EEPROM persistence is provided by the Blueprint's storage adapter.
+Unsupported save types and cartridge RTC calendar reads explicitly stop instead
+of pretending to emulate those operations.

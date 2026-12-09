@@ -175,6 +175,49 @@ mod tests {
     }
 
     #[test]
+    fn live_game_edges_build_existing_line_geometry() {
+        let mut machine = n64_headless_core::Machine::new(embedded_rom().unwrap()).unwrap();
+        machine.boot_to_entry(50_000_000).unwrap();
+        let mut commands = Vec::new();
+        let mut edges = Vec::new();
+        let mut colors = Vec::new();
+        let mut vertices = Vec::new();
+        let mut indices = Vec::new();
+        let mut ranges = Vec::new();
+        for _ in 0..180 {
+            machine.run_frame(10_000_000, &mut commands).unwrap();
+            edges.clear();
+            colors.clear();
+            for command in &commands {
+                if let n64_headless_core::RdpCommand::Triangle { words, color } = command {
+                    append_words(&mut edges, words);
+                    colors.push(*color);
+                }
+            }
+            if !edges.is_empty() {
+                let count = edge_lines::build(&edges, &mut vertices, &mut indices).unwrap();
+                assert_eq!(count as usize, edges.len() / 32 * 16);
+                assert!(vertices.len() > 36);
+                edge_lines::color_ranges(&colors, &mut ranges).unwrap();
+                assert_eq!(
+                    ranges
+                        .iter()
+                        .map(|range| range.index_count as usize)
+                        .sum::<usize>(),
+                    count as usize
+                );
+                if colors
+                    .iter()
+                    .any(|color| *color != n64_headless_core::DEFAULT_OUTLINE_COLOR)
+                {
+                    return;
+                }
+            }
+        }
+        panic!("no shade-colored live triangles within 180 frames");
+    }
+
+    #[test]
     fn embedded_rom_validation_rejects_bad_data() {
         assert!(validate_rom(&[0x80, 0x37, 0x12, 0x40]).is_err());
         let mut rom = embedded_rom().unwrap().to_vec();

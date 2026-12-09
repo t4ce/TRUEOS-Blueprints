@@ -1,34 +1,50 @@
 use std::io;
 
+#[path = "edge_geometry.rs"]
+mod edge_geometry;
+use edge_geometry::{LINE_INDICES, edge_points};
+
 const EDGE_BYTES: usize = 32;
 const POINTS_PER_EDGE: u32 = 7;
-const LINE_INDICES: [u32; 16] = [0, 2, 2, 5, 1, 3, 4, 6, 0, 1, 2, 3, 2, 4, 5, 6];
 pub const MAX_EDGES: usize = 65_536;
+// The kernel's indexed V2 submission uses the resident renderer's 340 draw slots.
+pub const MAX_BATCH_DRAWS: usize = 340;
 
-fn signed_bits(value: u32, bits: u32) -> i32 {
-    let sign = 1u32 << (bits - 1);
-    (((value & ((1 << bits) - 1)) ^ sign) as i32) - sign as i32
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ColorRange {
+    pub first_index: u32,
+    pub index_count: u32,
+    pub color: u32,
 }
 
-fn edge_points(words: &[u32; 8]) -> [[f32; 2]; 7] {
-    let yh = signed_bits(words[1], 14);
-    let ym = signed_bits(words[1] >> 16, 14);
-    let yl = signed_bits(words[0], 14);
-    let x = |value| signed_bits(value, 28) as f32 / 65536.0;
-    let slope = |value| signed_bits(value >> 2, 28) as f32 / 65536.0;
-    let top = (yh & !3) as f32;
-    let major = |y| x(words[4]) + slope(words[5]) * (y as f32 - top);
-    let upper = |y| x(words[6]) + slope(words[7]) * (y as f32 - top);
-    let y = |value| value as f32 * 0.25;
-    [
-        [major(yh), y(yh)],
-        [upper(yh), y(yh)],
-        [major(ym), y(ym)],
-        [upper(ym), y(ym)],
-        [x(words[2]), y(ym)],
-        [major(yl), y(yl)],
-        [x(words[2]) + slope(words[3]) * (yl - ym) as f32, y(yl)],
-    ]
+pub fn color_ranges(colors: &[u32], ranges: &mut Vec<ColorRange>) -> io::Result<()> {
+    if colors.len() > MAX_EDGES {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "too many outline colors",
+        ));
+    }
+    ranges.clear();
+    ranges
+        .try_reserve(colors.len())
+        .map_err(|error| io::Error::other(format!("outline color allocation: {error}")))?;
+    for (index, &color) in colors.iter().enumerate() {
+        if let Some(last) = ranges.last_mut().filter(|last| last.color == color) {
+            last.index_count += LINE_INDICES.len() as u32;
+        } else {
+            ranges.push(ColorRange {
+                first_index: 3 + (index * LINE_INDICES.len()) as u32,
+                index_count: LINE_INDICES.len() as u32,
+                color,
+            });
+        }
+    }
+    Ok(())
+}
+
+pub fn batch_end(start: usize, total: usize) -> usize {
+    let capacity = MAX_BATCH_DRAWS - usize::from(start == 0);
+    start.saturating_add(capacity).min(total)
 }
 
 /// Build one background triangle and eight line segments per edge setup.
@@ -69,7 +85,7 @@ pub fn build(words: &[u8], vertices: &mut Vec<u8>, indices: &mut Vec<u8>) -> io:
         }
         let base = 3 + instance as u32 * POINTS_PER_EDGE;
         for index in LINE_INDICES {
-            indices.extend_from_slice(&(base + index).to_le_bytes());
+            indices.extend_from_slice(&(base + index as u32).to_le_bytes());
         }
     }
     Ok((count * LINE_INDICES.len()) as u32)
@@ -113,7 +129,7 @@ mod tests {
             .chunks_exact(4)
             .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
             .collect();
-        assert_eq!(lines, LINE_INDICES.map(|index| index + 3));
+        assert_eq!(lines, LINE_INDICES.map(|index| index as u32 + 3));
         words.extend_from_within(..32);
         assert_eq!(build(&words, &mut vertices, &mut indices).unwrap(), 32);
         assert_eq!(
@@ -138,6 +154,43 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn color_ranges_preserve_order_and_cover_every_line() {
+        let mut ranges = Vec::new();
+        color_ranges(&[1, 1, 2, 1], &mut ranges).unwrap();
+        assert_eq!(
+            ranges,
+            [
+                ColorRange {
+                    first_index: 3,
+                    index_count: 32,
+                    color: 1
+                },
+                ColorRange {
+                    first_index: 35,
+                    index_count: 16,
+                    color: 2
+                },
+                ColorRange {
+                    first_index: 51,
+                    index_count: 16,
+                    color: 1
+                },
+            ]
+        );
+        color_ranges(&[], &mut ranges).unwrap();
+        assert!(ranges.is_empty());
+        assert!(color_ranges(&vec![1; MAX_EDGES + 1], &mut ranges).is_err());
+    }
+
+    #[test]
+    fn batches_leave_space_for_background_and_cover_all_ranges() {
+        assert_eq!(batch_end(0, 0), 0);
+        assert_eq!(batch_end(0, 800), 339);
+        assert_eq!(batch_end(339, 800), 679);
+        assert_eq!(batch_end(679, 800), 800);
     }
 
     #[test]

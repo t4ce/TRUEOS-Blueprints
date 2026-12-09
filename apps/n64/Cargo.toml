@@ -5,6 +5,9 @@ edition = "2024"
 publish = false
 description = "Headless N64 homebrew ROM boot using Gopher64's core"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }
+
 [[bin]]
 name = "n64"
 path = "src/main.rs"

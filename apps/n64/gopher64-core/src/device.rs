@@ -47,7 +47,8 @@ pub mod unmapped;
 pub mod vi;
 
 pub struct Device {
-    pub rdp_requested: bool,
+    pub capture_frames: bool,
+    pub frame_ready: bool,
     pub ui: ui::Ui,
     pub byte_swap: usize,
     pub cpu: cpu::Cpu,
@@ -97,7 +98,8 @@ impl Device {
             byte_swap = 3;
         }
         Box::new(Device {
-            rdp_requested: false,
+            capture_frames: false,
+            frame_ready: false,
             ui: if with_ui {
                 ui::Ui::new()
             } else {
@@ -297,6 +299,10 @@ impl Device {
                 regs_dps: [0; rdp::DPS_REGS_COUNT],
                 wait_frozen: false,
                 last_status_value: 0,
+                command_words: Vec::new(),
+                frame_commands: Vec::new(),
+                error: None,
+                timing: rdp::Timing::default(),
             },
             mi: mi::Mi {
                 regs: [0; mi::MI_REGS_COUNT],

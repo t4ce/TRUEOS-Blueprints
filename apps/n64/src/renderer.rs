@@ -1,15 +1,18 @@
+use n64::compositor::{self, ColorRange};
 use trueos::{
     clock,
     ui4_scene::{Damage, Error as UiError, Frame},
     vgpu::{
-        self, Buffer, Device, IndexedBatchDrawV2, IndexedDrawBatchV2, Queue, QueueClass,
-        RenderPipeline,
+        self, Buffer, Device, IndexedBatchDrawV2, IndexedDraw, IndexedDrawBatchV2, Queue,
+        QueueClass, RenderPipeline,
     },
     vsys,
 };
 
 const RETRY_NS: u64 = 2_000_000_000;
 const UI4_IMPORT_BUSY: i32 = -7;
+// This V2 ABI flag is present in the kernel; the Blueprint API predates its name.
+const INDEXED_BATCH_V2_LOAD_COLOR: u32 = 1 << 31;
 
 #[derive(Debug)]
 pub(crate) enum RenderError {
@@ -27,6 +30,7 @@ pub(crate) struct Renderer {
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
+    colored_lines: bool,
     vertices: Option<(Buffer, usize)>,
     indices: Option<(Buffer, usize)>,
 }
@@ -36,11 +40,23 @@ impl Renderer {
         let queue = device
             .create_queue(QueueClass::Render)
             .map_err(RenderError::Gpu)?;
+        let colored_lines = device
+            .info()
+            .map_err(RenderError::Gpu)?
+            .supports_colored_line_stream();
+        let (package, stride) = if colored_lines {
+            (vgpu::SHADER_PACKAGE_VOXY_HEADLESS_FNV1A64, 32)
+        } else {
+            (
+                vgpu::SHADER_PACKAGE_CLIP_POSITION3_IMMEDIATE_RGBA_FNV1A64,
+                12,
+            )
+        };
         let shader = device
-            .create_shader_module(vgpu::SHADER_PACKAGE_CLIP_POSITION3_IMMEDIATE_RGBA_FNV1A64)
+            .create_shader_module(package)
             .map_err(RenderError::Gpu)?;
         let pipeline = device
-            .create_render_pipeline(shader, 12, 0)
+            .create_render_pipeline(shader, stride, 0)
             .map_err(RenderError::Gpu);
         device
             .destroy_shader_module(shader)
@@ -49,9 +65,14 @@ impl Renderer {
             device,
             queue,
             pipeline: pipeline?,
+            colored_lines,
             vertices: None,
             indices: None,
         })
+    }
+
+    pub(crate) fn colored_lines(&self) -> bool {
+        self.colored_lines
     }
 
     fn upload(
@@ -85,8 +106,11 @@ impl Renderer {
         frame: &mut Frame,
         vertices: &[u8],
         indices: &[u8],
-        line_indices: u32,
+        ranges: &[ColorRange],
     ) -> Result<(), RenderError> {
+        if self.colored_lines {
+            return self.draw_colored(frame, vertices, indices);
+        }
         let vertex_buffer = Self::upload(
             self.device,
             &mut self.vertices,
@@ -99,26 +123,117 @@ impl Renderer {
             vgpu::BUFFER_USAGE_INDEX,
             indices,
         )?;
-        let mut batch = IndexedDrawBatchV2 {
-            clear_rgba8_srgb: u32::from_le_bytes([0, 0, 0, 255]),
-            draw_count: if line_indices == 0 { 1 } else { 2 },
-            ..Default::default()
-        };
-        batch.draws[0] = IndexedBatchDrawV2 {
-            index_count: 3,
-            rgba8_srgb: u32::from_le_bytes([0, 0, 0, 255]),
-            topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-            ..Default::default()
-        };
-        if line_indices != 0 {
-            batch.draws[1] = IndexedBatchDrawV2 {
-                first_index: 3,
-                index_count: line_indices,
-                rgba8_srgb: u32::from_le_bytes([215, 215, 215, 255]),
-                topology: vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
-                ..Default::default()
-            };
+        let deadline = clock::monotonic_nanos().saturating_add(RETRY_NS);
+        'frame: loop {
+            match frame.begin_gpu_frame() {
+                Ok(()) => (),
+                Err(UiError::Busy) if clock::monotonic_nanos() < deadline => {
+                    vsys::sleep_ms(1);
+                    continue;
+                }
+                Err(error) => return Err(error.into()),
+            }
+            let mut start = 0;
+            loop {
+                let first = start == 0;
+                let end = compositor::batch_end(start, ranges.len());
+                let mut batch = IndexedDrawBatchV2 {
+                    clear_rgba8_srgb: u32::from_le_bytes([0, 0, 0, 255]),
+                    draw_count: (end - start + usize::from(first)) as u32,
+                    ..Default::default()
+                };
+                if first {
+                    batch.draws[0] = IndexedBatchDrawV2 {
+                        index_count: 3,
+                        rgba8_srgb: u32::from_le_bytes([0, 0, 0, 255]),
+                        topology: vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                        ..Default::default()
+                    };
+                }
+                for (draw, range) in batch.draws[usize::from(first)..]
+                    .iter_mut()
+                    .zip(&ranges[start..end])
+                {
+                    *draw = IndexedBatchDrawV2 {
+                        first_index: range.first_index,
+                        index_count: range.index_count,
+                        base_vertex: range.base_vertex,
+                        rgba8_srgb: range.color,
+                        topology: vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
+                        ..Default::default()
+                    };
+                }
+                if !first {
+                    batch.draws[0].reserved = INDEXED_BATCH_V2_LOAD_COLOR;
+                }
+                let surface = loop {
+                    match self.device.acquire_ui4_surface(frame.window_id()) {
+                        Ok(surface) => break surface,
+                        Err(vgpu::ERR_BUSY | UI4_IMPORT_BUSY)
+                            if clock::monotonic_nanos() < deadline =>
+                        {
+                            vsys::sleep_ms(1)
+                        }
+                        Err(code) => return Err(RenderError::Gpu(code)),
+                    }
+                };
+                match self.device.submit_ui4_indexed_batch_v2(
+                    self.queue,
+                    surface,
+                    self.pipeline,
+                    vertex_buffer,
+                    index_buffer,
+                    batch,
+                ) {
+                    Ok(_) => (),
+                    Err(vgpu::ERR_BUSY) if clock::monotonic_nanos() < deadline => {
+                        vsys::sleep_ms(1);
+                        continue 'frame;
+                    }
+                    Err(code) => return Err(RenderError::Gpu(code)),
+                }
+                if end == ranges.len() {
+                    break 'frame;
+                }
+                start = end;
+            }
         }
+        let damage = Damage::full(frame.width(), frame.height());
+        loop {
+            match frame.publish(damage) {
+                Ok(()) => return Ok(()),
+                Err(UiError::Busy) if clock::monotonic_nanos() < deadline => vsys::sleep_ms(1),
+                Err(error) => return Err(error.into()),
+            }
+        }
+    }
+
+    fn draw_colored(
+        &mut self,
+        frame: &mut Frame,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<(), RenderError> {
+        let buffers = if indices.is_empty() {
+            None
+        } else {
+            Some((
+                Self::upload(
+                    self.device,
+                    &mut self.vertices,
+                    vgpu::BUFFER_USAGE_VERTEX,
+                    vertices,
+                )?,
+                Self::upload(
+                    self.device,
+                    &mut self.indices,
+                    vgpu::BUFFER_USAGE_INDEX,
+                    indices,
+                )?,
+            ))
+        };
+        let index_count = u32::try_from(indices.len() / 4)
+            .map_err(|_| RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
         let deadline = clock::monotonic_nanos().saturating_add(RETRY_NS);
         loop {
             match frame.begin_gpu_frame() {
@@ -135,19 +250,31 @@ impl Renderer {
                     Err(vgpu::ERR_BUSY | UI4_IMPORT_BUSY)
                         if clock::monotonic_nanos() < deadline =>
                     {
-                        vsys::sleep_ms(1)
+                        vsys::sleep_ms(1);
                     }
                     Err(code) => return Err(RenderError::Gpu(code)),
                 }
             };
-            match self.device.submit_ui4_indexed_batch_v2(
-                self.queue,
-                surface,
-                self.pipeline,
-                vertex_buffer,
-                index_buffer,
-                batch,
-            ) {
+            let clear = u32::from_le_bytes([0, 0, 0, 255]);
+            let submitted = if let Some((vertex_buffer, index_buffer)) = buffers {
+                self.device.submit_ui4_indexed(
+                    self.queue,
+                    surface,
+                    self.pipeline,
+                    vertex_buffer,
+                    index_buffer,
+                    IndexedDraw {
+                        vertex_offset: 80,
+                        index_count,
+                        clear_rgba8_srgb: clear,
+                        topology: vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
+                        ..Default::default()
+                    },
+                )
+            } else {
+                self.device.submit_ui4_clear(self.queue, surface, clear)
+            };
+            match submitted {
                 Ok(_) => break,
                 Err(vgpu::ERR_BUSY) if clock::monotonic_nanos() < deadline => vsys::sleep_ms(1),
                 Err(code) => return Err(RenderError::Gpu(code)),

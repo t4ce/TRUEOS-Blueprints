@@ -9,11 +9,11 @@ const VI_CURRENT_REG: usize = 4;
 const VI_V_SYNC_REG: usize = 6;
 const VI_H_SYNC_REG: usize = 7;
 //const VI_LEAP_REG: usize = 8;
-//const VI_H_START_REG: usize = 9;
+const VI_H_START_REG: usize = 9;
 const VI_V_START_REG: usize = 10;
 //const VI_V_BURST_REG: usize = 11;
-//const VI_X_SCALE_REG: usize = 12;
-//const VI_Y_SCALE_REG: usize = 13;
+const VI_X_SCALE_REG: usize = 12;
+const VI_Y_SCALE_REG: usize = 13;
 const VI_REGS_COUNT: usize = 14;
 const VI_V_MASK: u32 = 0x3ff;
 const VI_TYPE_MASK: u32 = 3;
@@ -173,7 +173,36 @@ pub fn write_regs(device: &mut device::Device, address: u64, value: u32, mask: u
     }
 }
 
-pub fn update_screen(_: &mut device::Device) {}
+pub fn update_screen(device: &mut device::Device) {
+    if device.capture_frames {
+        device.frame_ready = true;
+        device.cpu.running = false;
+    }
+}
+
+pub fn scanout(device: &device::Device) -> crate::Scanout {
+    let regs = &device.vi.regs;
+    let span = |reg: u32| {
+        let start = (reg >> 16) & 0x3ff;
+        let end = reg & 0x3ff;
+        end.checked_sub(start).filter(|span| *span > 0)
+    };
+    let source_extent = span(regs[VI_H_START_REG])
+        .zip(span(regs[VI_V_START_REG]))
+        .and_then(|(horizontal, vertical)| {
+            let x_scale = regs[VI_X_SCALE_REG] & 0xfff;
+            let y_scale = regs[VI_Y_SCALE_REG] & 0xfff;
+            (x_scale != 0 && y_scale != 0).then_some([
+                horizontal as f32 * x_scale as f32 / 1024.0,
+                vertical as f32 * y_scale as f32 / 2048.0,
+            ])
+        });
+    crate::Scanout {
+        origin: regs[VI_ORIGIN_REG] & 0x00ff_ffff,
+        pixel_size: regs[VI_STATUS_REG] & VI_TYPE_MASK,
+        source_extent,
+    }
+}
 
 pub fn field_event(device: &mut device::Device) {
     let start = device.cpu.next_event_count;
@@ -202,4 +231,28 @@ pub fn init(device: &mut device::Device) {
     device.vi.regs[VI_V_INTR_REG] = VI_V_MASK;
     device.vi.regs[VI_H_SYNC_REG] = 0x7ff;
     schedule_field(device, device.cpu.cop0.regs[device::cop0::COP0_COUNT_REG]);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scanout_extent_follows_vi_ranges_and_scale() {
+        let mut device = device::Device::new(false);
+        device.vi.regs[VI_H_START_REG] = 0x006c_02ec;
+        device.vi.regs[VI_V_START_REG] = 0x0025_01ff;
+        device.vi.regs[VI_X_SCALE_REG] = 0x200;
+        device.vi.regs[VI_Y_SCALE_REG] = 0x400;
+        assert_eq!(scanout(&device).source_extent, Some([320.0, 237.0]));
+        device.vi.regs[VI_V_START_REG] = 0x0023_0203;
+        device.vi.regs[VI_X_SCALE_REG] = 0x400;
+        device.vi.regs[VI_Y_SCALE_REG] = 0x800;
+        assert_eq!(scanout(&device).source_extent, Some([640.0, 480.0]));
+        device.vi.regs[VI_H_START_REG] = 0;
+        assert_eq!(scanout(&device).source_extent, None);
+        device.vi.regs[VI_H_START_REG] = 0x006c_02ec;
+        device.vi.regs[VI_Y_SCALE_REG] = 0;
+        assert_eq!(scanout(&device).source_extent, None);
+    }
 }
