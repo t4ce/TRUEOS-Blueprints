@@ -1,0 +1,13 @@
+[package]
+name = "n64-edge-gl"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+glow = "0.17"
+libloading = "0.8"
+lz4_flex = { version = "0.14.2", default-features = false, features = ["std", "frame", "safe-decode"] }
+sha2 = "0.10.9"
+
+[workspace]

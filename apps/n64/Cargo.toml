@@ -1,0 +1,25 @@
+[package]
+name = "n64"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Headless N64 homebrew ROM boot using Gopher64's core"
+
+[[bin]]
+name = "n64"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+n64-headless-core = { path = "gopher64-core" }
+sha2 = "0.10.9"
+trueos = { path = "../../api", features = ["ui4-scene"] }
+
+[profile.dev]
+panic = "abort"
+
+[profile.release]
+panic = "abort"
+
+[workspace]

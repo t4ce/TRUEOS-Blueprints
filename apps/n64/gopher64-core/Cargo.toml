@@ -1,0 +1,12 @@
+[package]
+name = "n64-headless-core"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+fatfs = { version = "0.3", default-features = false, features = ["std", "alloc"] }
+rand = { version = "0.10", default-features = false, features = ["std"] }
+rustc-hash = "2.1"
+sha2 = "0.11"
+

@@ -19,6 +19,7 @@
     "pi_snake",
     "games",
     "gboi",
+    { "name": "n64", "path": "apps/n64", "optional": true },
     "rbgb",
     "tredb",
     "hello_world",

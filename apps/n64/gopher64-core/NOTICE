@@ -1,0 +1,8 @@
+Headless adaptation of Gopher64, commit adcde0fb76c13d9d0e5a985c7623b5e87420cf.
+Copyright belongs to the Gopher64 contributors. This code is distributed under
+the GNU General Public License, version 3; see LICENSE.
+
+The desktop frontend, save-state serialization, and optional peripheral support
+were removed. The CPU, memory, RSP and boot logic are adapted for the N64
+Blueprint. RDP submission, persistent saves, and cartridge RTC calendar reads
+explicitly stop the boot rather than pretending to emulate those operations.
