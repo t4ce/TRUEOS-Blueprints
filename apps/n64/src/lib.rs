@@ -2,7 +2,11 @@ use std::io;
 
 use sha2::{Digest, Sha256};
 
+pub mod audio;
+#[cfg(test)]
+mod bindings_config;
 pub mod compositor;
+pub mod controls;
 mod edge_geometry;
 pub mod roms;
 pub mod storage;

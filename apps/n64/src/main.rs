@@ -60,6 +60,7 @@ fn run() -> Result<(), Error> {
     let storage = n64::storage::EepromFile::new(&app_root, rom);
     let mut machine = Machine::with_eeprom_storage(rom, Box::new(storage))?;
     let instructions = machine.boot_to_entry(BOOT_INSTRUCTION_BUDGET)?;
+    machine.enable_audio_capture();
     logl::log(
         logl::level::IMPORTANT,
         format_args!("n64: ROM reached game entry after {instructions} CPU instructions"),
@@ -126,6 +127,9 @@ fn present(
     let mut shell = n64::roms::LineInput::new();
     let mut catalog = None;
     let mut last_slow_report = None;
+    let mut audio = n64::audio::Output::default();
+    let mut audio_chunks = Vec::new();
+    let mut last_audio_error = None;
     loop {
         let started = clock::monotonic_nanos();
         for _ in 0..256 {
@@ -137,6 +141,9 @@ fn present(
                     Ok(line) => {
                         if handle_command(&line, app_root, &mut catalog, machine) {
                             compositor = n64::compositor::Compositor::default();
+                            if let Err(error) = audio.reset() {
+                                logl::log(logl::level::ERROR, format_args!("n64: {error}"));
+                            }
                         }
                     }
                     Err(error) => {
@@ -195,6 +202,7 @@ fn present(
                         let storage = n64::storage::EepromFile::new(app_root, &rom);
                         let mut candidate = Machine::with_eeprom_storage(&rom, Box::new(storage))?;
                         let instructions = candidate.boot_to_entry(BOOT_INSTRUCTION_BUDGET)?;
+                        candidate.enable_audio_capture();
                         vshell::linef(format_args!(
                             "n64: loaded {path}; game entry after {instructions} CPU instructions"
                         ));
@@ -220,6 +228,7 @@ fn present(
                 Err(error) => return Err(error.into()),
             }
         }
+        let mut keyboard = n64::controls::KeyboardSample::new(frame.keyboard_state()?);
         while let Some(event) = frame.take_keyboard_event()? {
             if event.kind == input::KEYBOARD_OUTPUT_KIND_KEY
                 && event.flags & input::KEYBOARD_OUTPUT_FLAG_PRESS != 0
@@ -227,9 +236,23 @@ fn present(
             {
                 return Ok(());
             }
+            keyboard.event(&event);
         }
+        machine.set_player_one(keyboard.controller(&n64::controls::PLAYER_ONE_BINDINGS));
         let (_, scanout) = machine.run_frame(FRAME_INSTRUCTION_BUDGET, &mut commands)?;
         let emulated = clock::monotonic_nanos();
+        machine.take_audio(&mut audio_chunks);
+        if let Err(error) = audio.submit(&audio_chunks, clock::monotonic_nanos()) {
+            let now = clock::monotonic_nanos();
+            if last_audio_error.is_none_or(|last: u64| now.saturating_sub(last) >= 5_000_000_000) {
+                logl::log(logl::level::ERROR, format_args!("n64: audio: {error}"));
+                last_audio_error = Some(now);
+            }
+            if let Err(error) = audio.reset() {
+                logl::log(logl::level::ERROR, format_args!("n64: {error}"));
+            }
+        }
+        let audio_done = clock::monotonic_nanos();
         compositor.apply(&commands)?;
         let lines = compositor.scanout(scanout);
         let line_count = lines.len();
@@ -262,10 +285,11 @@ fn present(
             logl::log(
                 logl::level::IMPORTANT,
                 format_args!(
-                    "n64: slow frame total={}ms emulation={}ms composition={}ms gpu={}ms lines={} color_draws={}",
+                    "n64: slow frame total={}ms emulation={}ms audio={}ms composition={}ms gpu={}ms lines={} color_draws={}",
                     elapsed / 1_000_000,
                     emulated.saturating_sub(started) / 1_000_000,
-                    composed.saturating_sub(emulated) / 1_000_000,
+                    audio_done.saturating_sub(emulated) / 1_000_000,
+                    composed.saturating_sub(audio_done) / 1_000_000,
                     rendered.saturating_sub(composed) / 1_000_000,
                     line_count,
                     if renderer.colored_lines() {

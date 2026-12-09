@@ -47,6 +47,7 @@ pub mod unmapped;
 pub mod vi;
 
 pub struct Device {
+    pub player_one: crate::ControllerState,
     pub capture_frames: bool,
     pub frame_ready: bool,
     pub ui: ui::Ui,
@@ -73,6 +74,7 @@ pub fn zero_m128i() -> __m128i {
 
 impl Device {
     pub fn clone_state(&mut self, device: &Device) {
+        self.player_one = device.player_one;
         self.rng.clone_from(&device.rng);
         self.cpu.clone_from(&device.cpu);
         self.pif.clone_from(&device.pif);
@@ -98,6 +100,7 @@ impl Device {
             byte_swap = 3;
         }
         Box::new(Device {
+            player_one: crate::ControllerState::default(),
             capture_frames: false,
             frame_ready: false,
             ui: if with_ui {

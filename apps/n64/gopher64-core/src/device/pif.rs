@@ -232,6 +232,7 @@ pub fn process_ram(device: &mut device::Device) {
 }
 
 pub fn connect_pif_channels(device: &mut device::Device) {
+    device.pif.channels[0].process = Some(device::controller::process);
     device.pif.channels[4].process = Some(device::cart::process);
 }
 

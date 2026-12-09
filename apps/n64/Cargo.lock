@@ -256,6 +256,8 @@ name = "n64"
 version = "0.1.0"
 dependencies = [
  "n64-headless-core",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "trueos",
 ]

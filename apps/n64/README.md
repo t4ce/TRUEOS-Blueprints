@@ -22,14 +22,20 @@ color-combiner result. On kernels and Intel adapters advertising colored line
 streaming, one ordered native line-list draw carries per-vertex color and
 reuses resident storage after retirement. Other adapters and older kernels use
 the existing ordered color batches and report that fallback in the shell.
+With the updated kernel, the first colored stream allocation reserves space
+for at least 32,768 lines. This is not a hard cap: larger frames can still
+trigger a buffer resize, whose suspected GPU fault is not fixed by the larger
+reserve. Older kernels reserve 16,384 lines.
 The packaged vertex-color shader is the existing authenticated Voxy headless
 bake, recovered from TRUEOS commit `8f4ed4a2c` and verified against the
 kernel's package-1 SHA-256 trust record. It uses clip-space positions, not the
-Voxy camera transform. The streaming line path has not yet been verified on
-TRUEOS hardware.
+Voxy camera transform. Hardware testing observed a GPU fault on a stream resize
+with the previous 16,384-line reserve; the 32,768-line reserve has not yet been
+verified on TRUEOS hardware.
 RDP completion uses an adaptation of Gopher64's approximate timing model.
 Slow frames are logged at most once every five seconds with emulation,
-composition and renderer-call timings and the line and color-draw counts.
+audio submission, composition and renderer-call timings and the line and
+color-draw counts.
 The renderer-call time includes uploads, submission, waits and publication;
 it is not a measurement of hardware rasterization alone.
 
@@ -49,8 +55,35 @@ are reported. Writes are persisted when the cartridge requests them. This is
 an EEPROM save, not a full emulator save state. Other cartridge save types are
 not yet supported.
 
-There are no game controls or audio output. Cartridge RTC calendar reads abort
-explicitly and the emulator RNG uses a fixed seed. The core requires x86-64
+Click the N64 frame to select its keyboard. Player one uses W/A/S/D for the
+analog stick, Space for A (jump), Enter for Start, I for B, Z for the Z
+trigger, U/O for L/R, and H/J/K/L for C-left/down/up/right. Short key presses
+between frames are delivered for one emulated frame. The arrow keys are the
+D-pad. Losing selection or the
+keyboard releases its controls. Other controller ports are disconnected; no
+controller accessory or multiplayer controls are supported.
+
+To change Player 1 controls, edit [keybindings.json](keybindings.json) before
+building the Blueprint. Each input takes one key; use `"None"` to leave it
+unbound. Duplicate key assignments are allowed. Names are case-insensitive:
+`A`–`Z`, `0`–`9`, `F1`–`F12`, `Space`, `Enter`, `Tab`, `Backspace`,
+`ArrowUp`, `ArrowDown`, `ArrowLeft`, `ArrowRight`, `LeftCtrl`, `RightCtrl`,
+`LeftShift`, `RightShift`, `LeftAlt`, `RightAlt`, `LeftGui`, and `RightGui`.
+For other physical keyboard keys, use a two-digit USB HID keyboard-page usage
+such as `"HID:0x2d"` (minus); usages `0x04`–`0xe7` are accepted except
+`0x29` (Escape), which exits the app. These are physical key positions, not
+characters translated by a keyboard layout; system shortcuts may intercept
+some keys. Missing fields, unknown fields, or unsupported values stop the
+build with an error. Rebuild and repack the Blueprint after editing: the map
+is embedded at build time, not loaded from a runtime file.
+
+The audio interface captures the game's signed stereo DMA samples, resamples
+them to 48 kHz and submits them to the same TRUEOS audio sink as Lico and PTTS.
+Sink failures are logged and playback retries; streams are bounded and
+continuous playback can have gaps when emulation cannot keep up. Audio has
+not yet been verified on TRUEOS hardware.
+
+Cartridge RTC calendar reads abort explicitly and the emulator RNG uses a fixed seed. The core requires x86-64
 SSSE3 and SSE4.1. The earlier batched colored wireframe was observed on TRUEOS
 hardware; EEPROM persistence has not yet been verified there.
 

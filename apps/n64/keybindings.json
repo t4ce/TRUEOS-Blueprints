@@ -1,0 +1,22 @@
+{
+  "player1": {
+    "stick_up": "W",
+    "stick_down": "S",
+    "stick_left": "A",
+    "stick_right": "D",
+    "button_a": "Space",
+    "button_b": "I",
+    "button_z": "Z",
+    "button_start": "Enter",
+    "button_l": "U",
+    "button_r": "O",
+    "c_up": "K",
+    "c_down": "J",
+    "c_left": "H",
+    "c_right": "L",
+    "dpad_up": "ArrowUp",
+    "dpad_down": "ArrowDown",
+    "dpad_left": "ArrowLeft",
+    "dpad_right": "ArrowRight"
+  }
+}
