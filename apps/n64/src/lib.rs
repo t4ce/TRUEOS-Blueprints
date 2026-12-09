@@ -8,6 +8,7 @@ mod bindings_config;
 pub mod compositor;
 pub mod controls;
 mod edge_geometry;
+pub mod perf;
 pub mod roms;
 pub mod storage;
 

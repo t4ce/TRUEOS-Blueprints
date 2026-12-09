@@ -39,6 +39,30 @@ color-draw counts.
 The renderer-call time includes uploads, submission, waits and publication;
 it is not a measurement of hardware rasterization alone.
 
+The `n64-perf` host log record reports all completed app frames in roughly
+five-second windows. `fps` is app-frame throughput over the wall-clock window,
+not displayed FPS. The `avg_us` values are per-frame averages:
+
+| Field | Work measured |
+| --- | --- |
+| `input` | Shell commands, resize and keyboard handling |
+| `emulation` | Running the emulated frame, including RSP/RDP work |
+| `audio` | Capturing, resampling and submitting audio |
+| `composition` | Applying RDP commands to retained outlines |
+| `geometry` | Selecting scanout and packing line vertices and indices |
+| `upload` | Creating or writing GPU buffers |
+| `submit_wait` | Beginning the GPU frame, acquiring a surface, submission and retries/waits |
+| `publish` | Publishing the frame, including retries/waits |
+| `active` | Total frame work through renderer return, excluding pacing |
+| `sleep` | Actual pacing sleep, excluding retries measured above |
+
+The report also gives the maximum active-frame time, average and maximum line
+counts, average emulated instruction count, and whether the native colored
+stream is in use. Timings depend on the clock resolution; stage values may not
+sum exactly to `active`. Logging and loop bookkeeping also contribute to the
+wall-clock window. Submission time is not GPU raster time, and asynchronous
+display activity is not automatically included.
+
 The embedded homebrew remains the startup default. In the attached VMX
 minishell, enter `list` to show up to nine `.z64` files under the app directory
 and its visible subdirectories, then enter a number `1` through `9` to load
@@ -80,12 +104,13 @@ is embedded at build time, not loaded from a runtime file.
 The audio interface captures the game's signed stereo DMA samples, resamples
 them to 48 kHz and submits them to the same TRUEOS audio sink as Lico and PTTS.
 Sink failures are logged and playback retries; streams are bounded and
-continuous playback can have gaps when emulation cannot keep up. Audio has
-not yet been verified on TRUEOS hardware.
+playback can have gaps when emulation cannot keep up or when a ten-second
+stream segment rolls over. Audio has not yet been verified on TRUEOS hardware.
 
-Cartridge RTC calendar reads abort explicitly and the emulator RNG uses a fixed seed. The core requires x86-64
-SSSE3 and SSE4.1. The earlier batched colored wireframe was observed on TRUEOS
-hardware; EEPROM persistence has not yet been verified there.
+Cartridge RTC calendar reads abort explicitly and the emulator RNG uses a
+fixed seed. The core requires x86-64 SSSE3 and SSE4.1. The earlier batched
+colored wireframe was observed on TRUEOS hardware; EEPROM persistence has not
+yet been verified there.
 
 The Blueprint no longer plays the recorded trace. The separate Ubuntu-only
 [host-gl experiment](host-gl/README.md) retains its trace and synthetic modes.

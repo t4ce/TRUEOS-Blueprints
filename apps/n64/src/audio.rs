@@ -305,10 +305,18 @@ mod tests {
         OPEN_STATUS.with(|status| status.set(-16));
         let mut output = Output::default();
         let samples = chunk(48_000, &[[1, 2], [3, 4]]);
-        assert!(output.submit(&[samples], 0).unwrap_err().to_string().contains("-16"));
+        assert!(
+            output
+                .submit(&[samples], 0)
+                .unwrap_err()
+                .to_string()
+                .contains("-16")
+        );
         output.reset().unwrap();
         OPEN_STATUS.with(|status| status.set(1));
-        output.submit(&[chunk(48_000, &[[1, 2], [3, 4]])], 1).unwrap();
+        output
+            .submit(&[chunk(48_000, &[[1, 2], [3, 4]])], 1)
+            .unwrap();
         assert!(output.token.is_some());
     }
 }

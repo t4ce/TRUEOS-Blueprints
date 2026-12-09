@@ -20,6 +20,13 @@ pub(crate) enum RenderError {
     Gpu(i32),
 }
 
+#[derive(Default)]
+pub(crate) struct DrawTiming {
+    pub upload: u64,
+    pub submit: u64,
+    pub publish: u64,
+}
+
 impl From<UiError> for RenderError {
     fn from(error: UiError) -> Self {
         Self::Ui(error)
@@ -107,10 +114,11 @@ impl Renderer {
         vertices: &[u8],
         indices: &[u8],
         ranges: &[ColorRange],
-    ) -> Result<(), RenderError> {
+    ) -> Result<DrawTiming, RenderError> {
         if self.colored_lines {
             return self.draw_colored(frame, vertices, indices);
         }
+        let started = clock::monotonic_nanos();
         let vertex_buffer = Self::upload(
             self.device,
             &mut self.vertices,
@@ -123,6 +131,7 @@ impl Renderer {
             vgpu::BUFFER_USAGE_INDEX,
             indices,
         )?;
+        let uploaded = clock::monotonic_nanos();
         let deadline = clock::monotonic_nanos().saturating_add(RETRY_NS);
         'frame: loop {
             match frame.begin_gpu_frame() {
@@ -198,10 +207,17 @@ impl Renderer {
                 start = end;
             }
         }
+        let submitted = clock::monotonic_nanos();
         let damage = Damage::full(frame.width(), frame.height());
         loop {
             match frame.publish(damage) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    return Ok(DrawTiming {
+                        upload: uploaded.saturating_sub(started),
+                        submit: submitted.saturating_sub(uploaded),
+                        publish: clock::monotonic_nanos().saturating_sub(submitted),
+                    });
+                }
                 Err(UiError::Busy) if clock::monotonic_nanos() < deadline => vsys::sleep_ms(1),
                 Err(error) => return Err(error.into()),
             }
@@ -213,7 +229,8 @@ impl Renderer {
         frame: &mut Frame,
         vertices: &[u8],
         indices: &[u8],
-    ) -> Result<(), RenderError> {
+    ) -> Result<DrawTiming, RenderError> {
+        let started = clock::monotonic_nanos();
         let buffers = if indices.is_empty() {
             None
         } else {
@@ -234,6 +251,7 @@ impl Renderer {
         };
         let index_count = u32::try_from(indices.len() / 4)
             .map_err(|_| RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
+        let uploaded = clock::monotonic_nanos();
         let deadline = clock::monotonic_nanos().saturating_add(RETRY_NS);
         loop {
             match frame.begin_gpu_frame() {
@@ -280,10 +298,17 @@ impl Renderer {
                 Err(code) => return Err(RenderError::Gpu(code)),
             }
         }
+        let submitted = clock::monotonic_nanos();
         let damage = Damage::full(frame.width(), frame.height());
         loop {
             match frame.publish(damage) {
-                Ok(()) => return Ok(()),
+                Ok(()) => {
+                    return Ok(DrawTiming {
+                        upload: uploaded.saturating_sub(started),
+                        submit: submitted.saturating_sub(uploaded),
+                        publish: clock::monotonic_nanos().saturating_sub(submitted),
+                    });
+                }
                 Err(UiError::Busy) if clock::monotonic_nanos() < deadline => vsys::sleep_ms(1),
                 Err(error) => return Err(error.into()),
             }

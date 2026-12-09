@@ -130,6 +130,7 @@ fn present(
     let mut audio = n64::audio::Output::default();
     let mut audio_chunks = Vec::new();
     let mut last_audio_error = None;
+    let mut budget = n64::perf::Budget::new(clock::monotonic_nanos());
     loop {
         let started = clock::monotonic_nanos();
         for _ in 0..256 {
@@ -239,7 +240,8 @@ fn present(
             keyboard.event(&event);
         }
         machine.set_player_one(keyboard.controller(&n64::controls::PLAYER_ONE_BINDINGS));
-        let (_, scanout) = machine.run_frame(FRAME_INSTRUCTION_BUDGET, &mut commands)?;
+        let emulation_started = clock::monotonic_nanos();
+        let (instructions, scanout) = machine.run_frame(FRAME_INSTRUCTION_BUDGET, &mut commands)?;
         let emulated = clock::monotonic_nanos();
         machine.take_audio(&mut audio_chunks);
         if let Err(error) = audio.submit(&audio_chunks, clock::monotonic_nanos()) {
@@ -254,6 +256,7 @@ fn present(
         }
         let audio_done = clock::monotonic_nanos();
         compositor.apply(&commands)?;
+        let composition_done = clock::monotonic_nanos();
         let lines = compositor.scanout(scanout);
         let line_count = lines.len();
         if renderer.colored_lines() {
@@ -275,7 +278,7 @@ fn present(
             )?;
         }
         let composed = clock::monotonic_nanos();
-        renderer.draw(frame, &vertices, &indices, &ranges)?;
+        let draw = renderer.draw(frame, &vertices, &indices, &ranges)?;
         let rendered = clock::monotonic_nanos();
         let elapsed = rendered.saturating_sub(started);
         if elapsed >= 50_000_000
@@ -302,8 +305,62 @@ fn present(
             last_slow_report = Some(rendered);
         }
         let remaining = FRAME_NS.saturating_sub(elapsed);
+        let sleep_started = clock::monotonic_nanos();
         if remaining > 0 {
             vsys::sleep_ms(remaining.div_ceil(1_000_000));
+        }
+        let now = clock::monotonic_nanos();
+        budget.record(
+            n64::perf::Times {
+                input: emulation_started.saturating_sub(started),
+                emulation: emulated.saturating_sub(emulation_started),
+                audio: audio_done.saturating_sub(emulated),
+                composition: composition_done.saturating_sub(audio_done),
+                geometry: composed.saturating_sub(composition_done),
+                upload: draw.upload,
+                submit: draw.submit,
+                publish: draw.publish,
+                active: elapsed,
+                sleep: now.saturating_sub(sleep_started),
+            },
+            line_count,
+            instructions,
+        );
+        if let Some(report) = budget.report(now) {
+            let avg = report.avg_us;
+            let status = logl::log_record(
+                logl::level::IMPORTANT,
+                "n64-perf",
+                format_args!(
+                    "frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={}",
+                    report.frames,
+                    report.window_ms,
+                    report.fps_tenths / 10,
+                    report.fps_tenths % 10,
+                    avg.input,
+                    avg.emulation,
+                    avg.audio,
+                    avg.composition,
+                    avg.geometry,
+                    avg.upload,
+                    avg.submit,
+                    avg.publish,
+                    avg.active,
+                    avg.sleep,
+                    report.max_active_ms,
+                    report.avg_lines,
+                    report.max_lines,
+                    report.avg_instructions,
+                    renderer.colored_lines(),
+                ),
+            );
+            if status != 0 {
+                logl::log(
+                    logl::level::ERROR,
+                    format_args!("n64: budget log failed ({status})"),
+                );
+            }
+            budget = n64::perf::Budget::new(now);
         }
     }
 }
