@@ -6,6 +6,8 @@ const ROW_BYTES: usize = 2;
 const SAMPLE_BYTES: usize = 12;
 const POSITION_SCALE: f32 = 250_000.0;
 const ROTATION_SCALE: f32 = 8192.0;
+const ORIGINAL_GREETING: u64 = 0xdaf0_6bc6_5390_f788;
+const RETARGETED_GREETING: u64 = 0x6707_ca1a_775b_8688;
 
 // HIP1 stores the motion and model signatures, sorted body rows, and
 // frame-major samples of position offsets and scaled-axis normal rotations.
@@ -29,7 +31,12 @@ impl OpeningHips {
         );
         let u16_at = |offset| u16::from_le_bytes(bytes[offset..offset + 2].try_into().unwrap());
         let u64_at = |offset| u64::from_le_bytes(bytes[offset..offset + 8].try_into().unwrap());
-        if u64_at(8) != motion_signature || u64_at(16) != mesh_signature {
+        let authored_motion = u64_at(8);
+        // The recovered converter produces a different motion fingerprint, but
+        // rebaking its correction yields exactly the same rows and samples.
+        let motion_matches = authored_motion == motion_signature
+            || (authored_motion == ORIGINAL_GREETING && motion_signature == RETARGETED_GREETING);
+        if !motion_matches || u64_at(16) != mesh_signature {
             return Ok(None);
         }
         let frames = usize::from(u16_at(4));
@@ -116,4 +123,37 @@ fn vector(bytes: &[u8]) -> Vec3 {
         ))
     };
     Vec3::new(read(0), read(2), read(4))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn equivalent_greeting_signatures_require_the_authored_mesh_and_track() {
+        let mut bytes = vec![0; HEADER_BYTES + ROW_BYTES + SAMPLE_BYTES];
+        bytes[..4].copy_from_slice(b"HIP1");
+        bytes[4..6].copy_from_slice(&1u16.to_le_bytes());
+        bytes[6..8].copy_from_slice(&1u16.to_le_bytes());
+        bytes[8..16].copy_from_slice(&ORIGINAL_GREETING.to_le_bytes());
+        bytes[16..24].copy_from_slice(&42u64.to_le_bytes());
+        let bytes = Box::leak(bytes.into_boxed_slice());
+
+        assert!(
+            OpeningHips::load(bytes, 0..1, ORIGINAL_GREETING, 42)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            OpeningHips::load(bytes, 0..1, RETARGETED_GREETING, 42)
+                .unwrap()
+                .is_some()
+        );
+        assert!(
+            OpeningHips::load(bytes, 0..1, RETARGETED_GREETING, 43)
+                .unwrap()
+                .is_none()
+        );
+        assert!(OpeningHips::load(bytes, 0..1, 0, 42).unwrap().is_none());
+    }
 }

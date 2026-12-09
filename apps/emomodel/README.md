@@ -259,6 +259,14 @@ Knee support rounds the deep bend, and a calf inset ramps in over 15 degrees.
 Install the retargeted clips privately from the official VRMA Motion Pack
 under `motions/`, relative to `/apps/emomodel` or `--root`. Greeting uses
 `motions/02.glb` from VRMA_02.
+To regenerate all seven clips from a locally obtained motion pack:
+
+```sh
+python3 apps/emomodel/tools/retarget_vrma.py /path/to/VRMA_MotionPack.zip /path/to/new-motions
+```
+
+The output directory must not already contain any of `01.glb`–`07.glb`.
+Keep the clips private in accordance with the motion pack's terms.
 Animation credits to pixiv Inc.'s VRoid Project.
 
 Live playback uses the iGPU for skeletal positions on Intel ADL-S `8086:4680`
@@ -646,9 +654,12 @@ hold their frame-63 shape relative to the pelvis from the start through frame
 gone at frame 86. The mapped Body Skin offsets are stored in
 `assets/AvatarSample_B-opening-hips.bin`. The same correction runs by default
 in native Greeting and the reel opening, including the loop back to Greeting.
-To rebuild its baked position and normal track, append
-`--native-hips apps/emomodel/assets/AvatarSample_B-opening-hips-native.bin`
-to the command above.
+Both the original and the regenerated Greeting are recognized: their baked
+correction rows and samples are identical, despite different motion signatures.
+To rebuild and inspect the track without replacing the original, append
+`--native-hips /tmp/opening-hips-native.bin` to the command above. If changing
+the avatar or motion, compare the rebuilt track and update the supported
+signatures before using it.
 
 To preview the local Awesome Dog dance FBXs on the current avatar, run these
 commands from the Blueprint repository and open the generated HTML in a WebGL 2
