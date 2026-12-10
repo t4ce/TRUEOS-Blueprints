@@ -9,6 +9,7 @@ pub mod compositor;
 pub mod controls;
 mod edge_geometry;
 pub mod perf;
+pub mod probe;
 pub mod roms;
 pub mod storage;
 

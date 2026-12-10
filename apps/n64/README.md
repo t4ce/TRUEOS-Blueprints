@@ -22,16 +22,17 @@ color-combiner result. On kernels and Intel adapters advertising colored line
 streaming, one ordered native line-list draw carries per-vertex color and
 reuses resident storage after retirement. Other adapters and older kernels use
 the existing ordered color batches and report that fallback in the shell.
-With the updated kernel, the first colored stream allocation reserves space
-for at least 32,768 lines. This is not a hard cap: larger frames can still
-trigger a buffer resize, whose suspected GPU fault is not fixed by the larger
-reserve. Older kernels reserve 16,384 lines.
+With the matching kernel, the colored path reserves its entire 524,288-line
+budget once: about 36 MiB of system DRAM for the two upload buffers and about
+36 MiB for their Render0-resident copy. The kernel maps the resident allocation
+on the first nonempty draw and keeps its GPU addresses fixed for the lifetime of
+the source buffers. Frames write only their live geometry; a larger frame does
+not resize either allocation. The budget is a capacity, not a frame-rate or
+allocation guarantee. Older kernels do not provide the fixed resident policy.
 The packaged vertex-color shader is the existing authenticated Voxy headless
 bake, recovered from TRUEOS commit `8f4ed4a2c` and verified against the
 kernel's package-1 SHA-256 trust record. It uses clip-space positions, not the
-Voxy camera transform. Hardware testing observed a GPU fault on a stream resize
-with the previous 16,384-line reserve; the 32,768-line reserve has not yet been
-verified on TRUEOS hardware.
+Voxy camera transform.
 RDP completion uses an adaptation of Gopher64's approximate timing model.
 Slow frames are logged at most once every five seconds with emulation,
 audio submission, composition and renderer-call timings and the line and
@@ -62,6 +63,20 @@ stream is in use. Timings depend on the clock resolution; stage values may not
 sum exactly to `active`. Logging and loop bookkeeping also contribute to the
 wall-clock window. Submission time is not GPU raster time, and asynchronous
 display activity is not automatically included.
+
+The Blueprint also measures the CPU it runs on, because emulation speed
+follows the core's real clock. At startup one `n64: cpu-probe` line reports the
+kernel placement (`kernel_slot`, `kernel_kind` P/E), the CPUID hybrid core type
+and advertised MHz (zeros are common under virtualization), the measured clock
+and dependent-load latency in picoseconds for 16 KiB, 1 MiB, 8 MiB and 64 MiB
+working sets. The following `ROM reached game entry` line gives picoseconds per
+emulated instruction for the boot. `add_mhz` is the effective clock from a chain
+of dependent one-cycle adds. `imul_mhz` assumes the P-core multiply latency, so
+it equals `add_mhz` on a P-core and reads about 60% of it on an E-core. Each
+`n64-perf` record repeats the short clock probe and the placement as `imul_mhz`,
+`add_mhz`, `cpu_slot` and `cpu_kind`, so power-limit throttling over time shows
+up. `realtime_pct` is `fps` as a percentage of the 60 Hz emulated rate and is
+also the fraction of real time at which game audio is produced.
 
 The embedded homebrew remains the startup default. In the attached VMX
 minishell, enter `list` to show up to nine `.z64` files under the app directory

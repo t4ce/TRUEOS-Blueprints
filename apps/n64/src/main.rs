@@ -54,16 +54,53 @@ fn main() {
     }
 }
 
+fn log_important(tag: &str, args: std::fmt::Arguments<'_>) {
+    logl::log(logl::level::IMPORTANT, args);
+    logl::log_record(logl::level::IMPORTANT, tag, args);
+}
+
+fn log_cpu_probe() {
+    let tsc_khz = n64::probe::calibrate_tsc(clock::monotonic_nanos);
+    let clock = n64::probe::clock(n64::probe::tsc_ns, 1_000_000, 3);
+    let kernel = n64::probe::placement();
+    let latency = |bytes, steps| {
+        n64::probe::load_latency_ps(n64::probe::tsc_ns, bytes, steps).unwrap_or(0)
+    };
+    let [base, max, bus] = n64::probe::cpuid_frequency_mhz().unwrap_or_default();
+    log_important(
+        "n64-probe",
+        format_args!(
+            "n64: cpu-probe tsc_khz={tsc_khz} kernel_slot={} kernel_kind={} cpuid_kind={} cpuid_mhz=base:{base},max:{max},bus:{bus} imul_mhz={} add_mhz={} load_ps=l1:{},l2:{},8mib:{},64mib:{}",
+            kernel.map_or(-1, |(slot, _)| i64::from(slot)),
+            kernel.map_or("?", |(_, kind)| kind),
+            n64::probe::core_type_name(n64::probe::cpuid_core_type()),
+            clock.imul_mhz,
+            clock.add_mhz,
+            latency(16 * 1024, 4_000_000),
+            latency(1024 * 1024, 2_000_000),
+            latency(8 * 1024 * 1024, 1_000_000),
+            latency(64 * 1024 * 1024, 500_000),
+        ),
+    );
+}
+
 fn run() -> Result<(), Error> {
+    log_cpu_probe();
     let rom = n64::embedded_rom()?;
     let app_root = env::var("TRUEOS_APP_FS_ROOT").unwrap_or_else(|_| "apps/n64".to_owned());
     let storage = n64::storage::EepromFile::new(&app_root, rom);
     let mut machine = Machine::with_eeprom_storage(rom, Box::new(storage))?;
+    let boot_started = clock::monotonic_nanos();
     let instructions = machine.boot_to_entry(BOOT_INSTRUCTION_BUDGET)?;
+    let boot_ns = clock::monotonic_nanos().saturating_sub(boot_started);
     machine.enable_audio_capture();
-    logl::log(
-        logl::level::IMPORTANT,
-        format_args!("n64: ROM reached game entry after {instructions} CPU instructions"),
+    log_important(
+        "n64-probe",
+        format_args!(
+            "n64: ROM reached game entry after {instructions} CPU instructions in {}ms ({} ps per instruction)",
+            boot_ns / 1_000_000,
+            boot_ns.saturating_mul(1_000) / instructions.max(1),
+        ),
     );
     vshell::line("n64: commands: list, 1-9, help");
 
@@ -328,11 +365,13 @@ fn present(
         );
         if let Some(report) = budget.report(now) {
             let avg = report.avg_us;
+            let cpu = n64::probe::clock(n64::probe::tsc_ns, 60_000, 2);
+            let placement = n64::probe::placement();
             let status = logl::log_record(
                 logl::level::IMPORTANT,
                 "n64-perf",
                 format_args!(
-                    "frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={}",
+                    "frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={}",
                     report.frames,
                     report.window_ms,
                     report.fps_tenths / 10,
@@ -352,6 +391,11 @@ fn present(
                     report.max_lines,
                     report.avg_instructions,
                     renderer.colored_lines(),
+                    report.fps_tenths / 6,
+                    cpu.imul_mhz,
+                    cpu.add_mhz,
+                    placement.map_or(-1, |(slot, _)| i64::from(slot)),
+                    placement.map_or("?", |(_, kind)| kind),
                 ),
             );
             if status != 0 {

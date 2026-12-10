@@ -6,6 +6,11 @@ use crate::edge_geometry::{LINE_INDICES, edge_points};
 
 const MAX_BUFFERS: usize = 32;
 const MAX_LINES: usize = 524_288;
+pub const COLORED_CAMERA_BYTES: usize = 80;
+const COLORED_VERTEX_STRIDE: usize = 32;
+const COLORED_INDEX_STRIDE: usize = 4;
+pub const COLORED_VERTEX_BUDGET: usize = COLORED_CAMERA_BYTES + MAX_LINES * 2 * COLORED_VERTEX_STRIDE;
+pub const COLORED_INDEX_BUDGET: usize = MAX_LINES * 2 * COLORED_INDEX_STRIDE;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
@@ -133,10 +138,10 @@ pub fn build_colored(
     vertices.clear();
     indices.clear();
     vertices
-        .try_reserve(80 + lines.len() * 2 * 32)
+        .try_reserve(COLORED_CAMERA_BYTES + lines.len() * 2 * COLORED_VERTEX_STRIDE)
         .map_err(|error| io::Error::other(format!("line vertex allocation: {error}")))?;
     indices
-        .try_reserve(lines.len() * 2 * 4)
+        .try_reserve(lines.len() * 2 * COLORED_INDEX_STRIDE)
         .map_err(|error| io::Error::other(format!("line index allocation: {error}")))?;
     let mut camera = [0.0f32; 20];
     camera[16..20].copy_from_slice(&[1.0, 1.0, 1.0, 2.0]);
@@ -764,6 +769,29 @@ mod tests {
         assert_eq!(vertices.len(), 80);
         assert!(indices.is_empty());
         assert!(build_colored(&lines, None, [640, 480], &mut vertices, &mut indices).is_err());
+    }
+
+    #[test]
+    fn colored_upload_budget_covers_the_last_admitted_line() {
+        let line = Line {
+            start: [0.0, 0.0],
+            end: [1.0, 1.0],
+            color: u32::MAX,
+        };
+        let mut lines = vec![line; MAX_LINES];
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let extent = Some([1.0, 1.0]);
+        build_colored(&lines, extent, [640, 480], &mut vertices, &mut indices).unwrap();
+        assert_eq!(
+            (vertices.len(), indices.len()),
+            (COLORED_VERTEX_BUDGET, COLORED_INDEX_BUDGET)
+        );
+        assert_eq!(
+            &indices[indices.len() - 4..],
+            &((MAX_LINES * 2 - 1) as u32).to_le_bytes()
+        );
+        lines.push(line);
+        assert!(build_colored(&lines, extent, [640, 480], &mut vertices, &mut indices).is_err());
     }
 
     #[test]

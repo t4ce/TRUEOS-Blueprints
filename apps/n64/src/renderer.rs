@@ -37,7 +37,7 @@ pub(crate) struct Renderer {
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
-    colored_lines: bool,
+    colored_buffers: Option<(Buffer, Buffer)>,
     vertices: Option<(Buffer, usize)>,
     indices: Option<(Buffer, usize)>,
 }
@@ -68,18 +68,37 @@ impl Renderer {
         device
             .destroy_shader_module(shader)
             .map_err(RenderError::Gpu)?;
+        let pipeline = pipeline?;
+        let colored_buffers = if colored_lines {
+            Some((
+                device
+                    .create_buffer(
+                        compositor::COLORED_VERTEX_BUDGET,
+                        vgpu::BUFFER_USAGE_VERTEX | vgpu::BUFFER_USAGE_MAP_WRITE,
+                    )
+                    .map_err(RenderError::Gpu)?,
+                device
+                    .create_buffer(
+                        compositor::COLORED_INDEX_BUDGET,
+                        vgpu::BUFFER_USAGE_INDEX | vgpu::BUFFER_USAGE_MAP_WRITE,
+                    )
+                    .map_err(RenderError::Gpu)?,
+            ))
+        } else {
+            None
+        };
         Ok(Self {
             device,
             queue,
-            pipeline: pipeline?,
-            colored_lines,
+            pipeline,
+            colored_buffers,
             vertices: None,
             indices: None,
         })
     }
 
     pub(crate) fn colored_lines(&self) -> bool {
-        self.colored_lines
+        self.colored_buffers.is_some()
     }
 
     fn upload(
@@ -98,6 +117,11 @@ impl Renderer {
             }
         }
         let buffer = slot.expect("buffer allocated").0;
+        Self::write(device, buffer, bytes)?;
+        Ok(buffer)
+    }
+
+    fn write(device: Device, buffer: Buffer, bytes: &[u8]) -> Result<(), RenderError> {
         if device
             .write_buffer(buffer, 0, bytes)
             .map_err(RenderError::Gpu)?
@@ -105,7 +129,7 @@ impl Renderer {
         {
             return Err(RenderError::Gpu(vgpu::ERR_IO));
         }
-        Ok(buffer)
+        Ok(())
     }
 
     pub(crate) fn draw(
@@ -115,8 +139,8 @@ impl Renderer {
         indices: &[u8],
         ranges: &[ColorRange],
     ) -> Result<DrawTiming, RenderError> {
-        if self.colored_lines {
-            return self.draw_colored(frame, vertices, indices);
+        if let Some(buffers) = self.colored_buffers {
+            return self.draw_colored(frame, buffers, vertices, indices);
         }
         let started = clock::monotonic_nanos();
         let vertex_buffer = Self::upload(
@@ -225,30 +249,17 @@ impl Renderer {
     }
 
     fn draw_colored(
-        &mut self,
+        &self,
         frame: &mut Frame,
+        (vertex_buffer, index_buffer): (Buffer, Buffer),
         vertices: &[u8],
         indices: &[u8],
     ) -> Result<DrawTiming, RenderError> {
         let started = clock::monotonic_nanos();
-        let buffers = if indices.is_empty() {
-            None
-        } else {
-            Some((
-                Self::upload(
-                    self.device,
-                    &mut self.vertices,
-                    vgpu::BUFFER_USAGE_VERTEX,
-                    vertices,
-                )?,
-                Self::upload(
-                    self.device,
-                    &mut self.indices,
-                    vgpu::BUFFER_USAGE_INDEX,
-                    indices,
-                )?,
-            ))
-        };
+        if !indices.is_empty() {
+            Self::write(self.device, vertex_buffer, vertices)?;
+            Self::write(self.device, index_buffer, indices)?;
+        }
         let index_count = u32::try_from(indices.len() / 4)
             .map_err(|_| RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
         let uploaded = clock::monotonic_nanos();
@@ -274,7 +285,7 @@ impl Renderer {
                 }
             };
             let clear = u32::from_le_bytes([0, 0, 0, 255]);
-            let submitted = if let Some((vertex_buffer, index_buffer)) = buffers {
+            let submitted = if index_count != 0 {
                 self.device.submit_ui4_indexed(
                     self.queue,
                     surface,
@@ -282,7 +293,7 @@ impl Renderer {
                     vertex_buffer,
                     index_buffer,
                     IndexedDraw {
-                        vertex_offset: 80,
+                        vertex_offset: compositor::COLORED_CAMERA_BYTES as u64,
                         index_count,
                         clear_rgba8_srgb: clear,
                         topology: vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
