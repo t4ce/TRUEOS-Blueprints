@@ -303,8 +303,54 @@ impl Corner {
     }
 }
 
-fn clip(polygon: &[Corner], distance: impl Fn(&Corner) -> f32) -> Vec<Corner> {
-    let mut out = Vec::with_capacity(polygon.len() + 1);
+/// A convex polygon of at most `Poly::CAPACITY` corners, kept on the stack:
+/// clipping runs for every texel run of every cutout, and a heap allocation per
+/// clip dominated the packing time on the rig.
+#[derive(Clone, Copy)]
+struct Poly {
+    len: usize,
+    corners: [Corner; Poly::CAPACITY],
+}
+
+impl Poly {
+    const CAPACITY: usize = 14;
+
+    fn from_slice(corners: &[Corner]) -> Self {
+        let mut poly = Self::empty();
+        for &corner in corners {
+            poly.push(corner);
+        }
+        poly
+    }
+
+    fn empty() -> Self {
+        Self {
+            len: 0,
+            corners: [Corner {
+                position: [0.0; 3],
+                uv: [0.0; 2],
+            }; Poly::CAPACITY],
+        }
+    }
+
+    fn push(&mut self, corner: Corner) {
+        if self.len < Self::CAPACITY {
+            self.corners[self.len] = corner;
+            self.len += 1;
+        }
+    }
+}
+
+impl std::ops::Deref for Poly {
+    type Target = [Corner];
+
+    fn deref(&self) -> &[Corner] {
+        &self.corners[..self.len]
+    }
+}
+
+fn clip(polygon: &[Corner], distance: impl Fn(&Corner) -> f32) -> Poly {
+    let mut out = Poly::empty();
     for (index, &current) in polygon.iter().enumerate() {
         let next = polygon[(index + 1) % polygon.len()];
         let (d0, d1) = (distance(&current), distance(&next));
@@ -349,7 +395,7 @@ fn cut_into_cells(triangle: &Triangle, cms: u32, cmt: u32) -> Vec<Vec<([f32; 3],
     let cells_u = axis_cells(us(), cms);
     let cells_v = axis_cells(vs(), cmt);
     let mut pieces = Vec::new();
-    let mut emit = |polygon: Vec<Corner>, iu: Option<i64>, iv: Option<i64>| {
+    let mut emit = |polygon: Poly, iu: Option<i64>, iv: Option<i64>| {
         if polygon.len() < 3 {
             return;
         }
@@ -384,7 +430,7 @@ fn cut_into_cells(triangle: &Triangle, cms: u32, cmt: u32) -> Vec<Vec<([f32; 3],
         .map_or(vec![None], |r| r.map(Some).collect());
     for &iu in &u_range {
         for &iv in &v_range {
-            let mut polygon = corners.clone();
+            let mut polygon = Poly::from_slice(&corners);
             if let Some(cell) = iu {
                 polygon = clip(&polygon, |c| c.uv[0] - cell as f32);
                 polygon = clip(&polygon, |c| (cell + 1) as f32 - c.uv[0]);
@@ -415,6 +461,8 @@ struct Layout {
     scale: f32,
     offset: [f32; 2],
     output: [f32; 2],
+    /// 0.25..=1: how much geometry detail cutouts and perspective cuts may spend.
+    detail: f32,
 }
 
 fn push_vertex(
@@ -526,7 +574,8 @@ fn emit_runs(
             .min(density(y_high - y_low, (v_high - v_low) * height as f32))
     }
     .max(1.0e-3);
-    let block = ((MIN_BLOCK_PIXELS / per_texel - 0.1).ceil() as usize).clamp(1, MAX_BLOCK_TEXELS);
+    let block = ((MIN_BLOCK_PIXELS / layout.detail / per_texel - 0.1).ceil() as usize)
+        .clamp(1, MAX_BLOCK_TEXELS);
     let (columns, block_rows) = (width.div_ceil(block), height.div_ceil(block));
     let step_u = block as f32 / width as f32;
     let step_v = block as f32 / height as f32;
@@ -636,6 +685,69 @@ fn split_for_perspective(triangle: &Triangle, limit: usize) -> Vec<Triangle> {
     parts
 }
 
+/// Depth nearer than the surface a decal lies on; far larger than the
+/// rounding between two triangles of one plane, far smaller than a layer step.
+const DECAL_DEPTH_BIAS: f32 = 3.0e-4;
+/// How much nearer texel runs are drawn than the shade fill beneath them.
+const RUN_DEPTH_BIAS: f32 = 5.0e-5;
+
+/// `Some` when the render mode blends the pixel with what is already drawn by
+/// its own alpha (force blend, memory color, one minus alpha).
+fn blend_alpha(mode: u32) -> Option<()> {
+    (mode & 0x4000 != 0 && (mode >> 22) & 3 == 1 && (mode >> 18) & 3 == 0).then_some(())
+}
+
+/// A flat triangle as horizontal one-pixel stripes covering `alpha` of its
+/// area, in a 4-row pattern. Returns the triangles written.
+fn emit_stripes(
+    triangle: &Triangle,
+    alpha: f32,
+    texel: [f32; 2],
+    layout: &Layout,
+    vertices: &mut Vec<u8>,
+    indices: &mut Vec<u8>,
+    count: &mut u32,
+) -> u32 {
+    const PATTERNS: [[bool; 4]; 4] = [
+        [true, false, false, false],
+        [true, false, true, false],
+        [true, true, true, false],
+        [true; 4],
+    ];
+    if alpha < 0.1 {
+        return 0;
+    }
+    let pattern = PATTERNS[((alpha * 4.0).round() as usize).clamp(1, 4) - 1];
+    let corners: Vec<Corner> = triangle
+        .iter()
+        .map(|vertex| Corner {
+            position: vertex.position,
+            uv: [0.0; 2],
+        })
+        .collect();
+    let (top, bottom) = corners
+        .iter()
+        .fold((f32::MAX, f32::MIN), |(low, high), corner| {
+            (low.min(corner.position[1]), high.max(corner.position[1]))
+        });
+    let mut written = 0;
+    for row in top.floor() as i64..bottom.ceil() as i64 {
+        if !pattern[row.rem_euclid(4) as usize] {
+            continue;
+        }
+        let band = clip(&clip(&corners, |c| c.position[1] - row as f32), |c| {
+            (row + 1) as f32 - c.position[1]
+        });
+        for pair in band.get(1..).unwrap_or_default().windows(2) {
+            for corner in [band[0], pair[0], pair[1]] {
+                push_vertex(layout, vertices, indices, count, corner.position, texel);
+            }
+            written += 1;
+        }
+    }
+    written
+}
+
 /// Packs a frame's triangles as 32-byte vertices (clip position, then atlas
 /// coordinates in the first two floats of the second vector) behind the camera
 /// prefix the colored-vertex package requires.
@@ -644,6 +756,7 @@ pub fn build_textured(
     atlas: &mut Atlas,
     source_extent: Option<[f32; 2]>,
     output_extent: [u32; 2],
+    detail: f32,
     vertices: &mut Vec<u8>,
     indices: &mut Vec<u8>,
 ) -> io::Result<PackStats> {
@@ -659,6 +772,7 @@ pub fn build_textured(
         scale,
         offset: [offset_x, offset_y],
         output: output_extent.map(|extent| extent as f32),
+        detail: detail.clamp(0.25, 1.0),
     };
     let placements = atlas.place_all(&frame.textures);
     let mut camera = [0.0f32; 20];
@@ -669,17 +783,27 @@ pub fn build_textured(
     let mut count = 0u32;
     let to_byte =
         |color: [f32; 3]| color.map(|value| (value * 255.0).round().clamp(0.0, 255.0) as u8);
-    for (index, triangle) in frame.mesh.iter().enumerate() {
+    for (index, original) in frame.mesh.iter().enumerate() {
         if stats.triangles as usize >= MAX_EMITTED_TRIANGLES {
             stats.truncated = true;
             break;
         }
-        if triangle
+        if original
             .iter()
             .any(|vertex| !vertex.position.iter().all(|value| value.is_finite()))
         {
             continue;
         }
+        let mode = frame.mesh_mode.get(index).copied().unwrap_or(0);
+        // Decal-mode surfaces lie exactly on the surface below them; the RDP
+        // draws them over it, a depth test would flicker between the two.
+        let mut biased = *original;
+        if (mode >> 10) & 3 == 3 {
+            for vertex in &mut biased {
+                vertex.position[2] = (vertex.position[2] - DECAL_DEPTH_BIAS).max(0.0);
+            }
+        }
+        let triangle = &biased;
         let texture = frame.mesh_texture.get(index).copied().unwrap_or(NO_TEXTURE);
         let shade_sum = triangle.iter().fold([0u32; 3], |mut sum, vertex| {
             for (total, channel) in sum.iter_mut().zip(vertex.rgba) {
@@ -689,19 +813,36 @@ pub fn build_textured(
         });
         let shade_byte = shade_sum.map(|total| (total / 3) as u8);
         let shade = shade_byte.map(|value| f32::from(value) / 255.0);
-        let mut flat = |atlas: &mut Atlas,
-                        vertices: &mut Vec<u8>,
-                        indices: &mut Vec<u8>,
-                        count: &mut u32,
-                        rgb: [u8; 3]| {
+        let combiner = frame
+            .mesh_combiner
+            .get(index)
+            .and_then(|&at| frame.combiners.get(at as usize));
+        // A blended flat surface (a dialog box, a screen dim) cannot blend on
+        // the GPU; it is drawn as scanline stripes with matching coverage.
+        let coverage = blend_alpha(mode)
+            .and_then(|()| combiner.map(|c| c.alpha(1.0, f32::from(triangle[0].rgba[3]) / 255.0)));
+        let flat = |atlas: &mut Atlas,
+                    vertices: &mut Vec<u8>,
+                    indices: &mut Vec<u8>,
+                    count: &mut u32,
+                    rgb: [u8; 3]|
+         -> u32 {
             let texel = atlas.color_texel(rgb);
-            for vertex in triangle {
-                push_vertex(&layout, vertices, indices, count, vertex.position, texel);
+            match coverage {
+                Some(alpha) => {
+                    emit_stripes(triangle, alpha, texel, &layout, vertices, indices, count)
+                }
+                None => {
+                    for vertex in triangle {
+                        push_vertex(&layout, vertices, indices, count, vertex.position, texel);
+                    }
+                    1
+                }
             }
         };
         if texture == NO_TEXTURE {
-            flat(atlas, vertices, indices, &mut count, shade_byte);
-            stats.triangles += 1;
+            let rgb = combiner.map_or(shade_byte, |c| to_byte(c.eval([0.0; 3], shade)));
+            stats.triangles += flat(atlas, vertices, indices, &mut count, rgb);
             stats.flat += 1;
             continue;
         }
@@ -711,14 +852,24 @@ pub fn build_textured(
         ) else {
             continue;
         };
-        let combiner = frame
-            .mesh_combiner
-            .get(index)
-            .and_then(|&at| frame.combiners.get(at as usize));
         let combine = |texel: [f32; 3]| combiner.map_or(texel, |c| c.eval(texel, shade));
         if !placed.opaque {
+            // A blend of texel and shade by the texel's alpha leaves the
+            // shade where the texture is clear: the shade fills the triangle,
+            // and the opaque texels are drawn over it, a hair nearer.
+            let blends = combiner.filter(|c| c.uses_texel_alpha());
+            if let Some(c) = blends {
+                let rgb = to_byte(c.eval_with_alpha([0.0; 3], 0.0, shade));
+                stats.triangles += flat(atlas, vertices, indices, &mut count, rgb);
+                stats.flat += 1;
+            }
             let before = stats.triangles;
-            for piece in cut_into_cells(triangle, source.cms, source.cmt) {
+            for mut piece in cut_into_cells(triangle, source.cms, source.cmt) {
+                if blends.is_some() {
+                    for (position, _) in &mut piece {
+                        position[2] = (position[2] - RUN_DEPTH_BIAS).max(0.0);
+                    }
+                }
                 emit_runs(
                     &piece, source, &combine, atlas, &layout, vertices, indices, &mut count,
                     &mut stats,
@@ -734,26 +885,24 @@ pub fn build_textured(
         use n64_headless_core::f3d_combiner::Kind;
         match combiner.map(|c| c.kind()) {
             Some(Kind::NoTexture) => {
-                flat(
+                stats.triangles += flat(
                     atlas,
                     vertices,
                     indices,
                     &mut count,
                     to_byte(combine([0.0; 3])),
                 );
-                stats.triangles += 1;
                 stats.flat += 1;
                 continue;
             }
             Some(Kind::Other) => {
-                flat(
+                stats.triangles += flat(
                     atlas,
                     vertices,
                     indices,
                     &mut count,
                     to_byte(combine(placed.average)),
                 );
-                stats.triangles += 1;
                 stats.flat += 1;
                 continue;
             }
@@ -773,7 +922,7 @@ pub fn build_textured(
             ]
         };
         let limit = match stats.triangles as usize {
-            0..16_384 => MAX_SPLIT,
+            0..16_384 => ((MAX_SPLIT as f32 * layout.detail).round() as usize).max(1),
             16_384..24_576 => 2,
             _ => 1,
         };
@@ -895,6 +1044,108 @@ mod tests {
     }
 
     #[test]
+    fn blended_flat_surfaces_become_stripes_and_decals_move_nearer() {
+        let layout = Layout {
+            scale: 1.0,
+            offset: [0.0, 0.0],
+            output: [320.0, 240.0],
+            detail: 1.0,
+        };
+        let square = [
+            vertex(0.0, 0.0, 0.0, 0.0),
+            vertex(40.0, 0.0, 0.0, 0.0),
+            vertex(0.0, 40.0, 0.0, 0.0),
+        ];
+        let (mut vertices, mut indices, mut count) = (Vec::new(), Vec::new(), 0);
+        // Half the rows of a 40-row triangle, two triangles per stripe.
+        let written = emit_stripes(
+            &square,
+            0.5,
+            [1.5, 1.5],
+            &layout,
+            &mut vertices,
+            &mut indices,
+            &mut count,
+        );
+        assert!((36..=44).contains(&written), "{written}");
+        assert_eq!(count, written * 3);
+        let nothing = emit_stripes(
+            &square,
+            0.02,
+            [1.5, 1.5],
+            &layout,
+            &mut vertices,
+            &mut indices,
+            &mut count,
+        );
+        assert_eq!(nothing, 0);
+        // Force blend, memory color, one minus alpha: the translucent mode.
+        assert!(blend_alpha(0x0050_4240).is_some());
+        assert!(blend_alpha(0x0055_2078).is_none());
+
+        let mut frame = Frame::default();
+        frame.mesh = vec![square];
+        frame.mesh_texture = vec![NO_TEXTURE];
+        frame.mesh_mode = vec![3 << 10];
+        let mut atlas = Atlas::default();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        build_textured(
+            &frame,
+            &mut atlas,
+            Some([320.0, 240.0]),
+            [320, 240],
+            1.0,
+            &mut vertices,
+            &mut indices,
+        )
+        .unwrap();
+        let z = floats(&vertices[COLORED_CAMERA_BYTES..])[2];
+        assert!((z - (0.5 - DECAL_DEPTH_BIAS)).abs() < 1.0e-6, "{z}");
+    }
+
+    #[test]
+    fn lower_detail_spends_fewer_triangles_on_a_cutout() {
+        let mut glyph = texture(40, 32, 32, 0, 2, 2);
+        for texel in 0..32 * 32 {
+            glyph.rgba[texel * 4 + 3] = if (texel / 32 + texel % 32) % 2 == 0 {
+                255
+            } else {
+                0
+            };
+        }
+        let mut frame = Frame::default();
+        frame.textures = vec![glyph];
+        frame.mesh = vec![
+            [
+                vertex(0.0, 0.0, 0.0, 0.0),
+                vertex(32.0, 0.0, 1.0, 0.0),
+                vertex(0.0, 32.0, 0.0, 1.0),
+            ],
+            [
+                vertex(32.0, 0.0, 1.0, 0.0),
+                vertex(32.0, 32.0, 1.0, 1.0),
+                vertex(0.0, 32.0, 0.0, 1.0),
+            ],
+        ];
+        frame.mesh_texture = vec![0, 0];
+        let count = |detail: f32| {
+            let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+            build_textured(
+                &frame,
+                &mut Atlas::default(),
+                Some([320.0, 240.0]),
+                [320, 240],
+                detail,
+                &mut vertices,
+                &mut indices,
+            )
+            .unwrap()
+            .triangles
+        };
+        assert!(count(0.25) < count(1.0), "{} {}", count(0.25), count(1.0));
+    }
+
+    #[test]
     fn distant_changes_are_uploaded_as_separate_ranges() {
         let mut atlas = Atlas::default();
         atlas.take_upload();
@@ -974,6 +1225,7 @@ mod tests {
             &mut atlas,
             Some([320.0, 240.0]),
             [640, 480],
+            1.0,
             &mut vertices,
             &mut indices,
         )
@@ -1032,6 +1284,7 @@ mod tests {
             &mut atlas,
             Some([320.0, 240.0]),
             [640, 480],
+            1.0,
             &mut vertices,
             &mut indices,
         )

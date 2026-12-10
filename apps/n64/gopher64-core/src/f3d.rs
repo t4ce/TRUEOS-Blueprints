@@ -43,6 +43,10 @@ const G_SETSCISSOR: u8 = 0xed;
 const G_SETPRIMCOLOR: u8 = 0xfa;
 const G_SETENVCOLOR: u8 = 0xfb;
 const G_SETCOMBINE: u8 = 0xfc;
+const G_SETFILLCOLOR: u8 = 0xf7;
+const G_FILLRECT: u8 = 0xf6;
+const G_SETCIMG: u8 = 0xff;
+const G_SETZIMG: u8 = 0xfe;
 
 const MTX_PROJECTION: u32 = 0x01;
 const MTX_LOAD: u32 = 0x02;
@@ -80,6 +84,9 @@ pub struct Config {
     /// Decode the tiles triangles sample into `Frame::textures`. Off by
     /// default: nothing consumes them yet, and decoding costs about 0.3 ms a frame.
     pub textures: bool,
+    /// Draw `G_FILLRECT` fills of the color image as flat rectangles: screen
+    /// clears and flat backgrounds. Fills of the depth image are never drawn.
+    pub fills: bool,
     /// Count commands per opcode into `Frame::opcode_counts`, for probes.
     pub count_opcodes: bool,
 }
@@ -91,6 +98,7 @@ impl Default for Config {
             clip_to_scissor: true,
             clip_ratio: 1.0,
             textures: false,
+            fills: false,
             count_opcodes: false,
         }
     }
@@ -159,9 +167,78 @@ struct Walker<'a> {
     texture_dirty: bool,
     decode_textures: bool,
     count_opcodes: bool,
+    draw_fills: bool,
+    fill_color: u32,
+    color_image: u32,
+    /// Bits per pixel of the color image: 16 or 32.
+    color_bits: u32,
+    depth_image: u32,
 }
 
 impl Walker<'_> {
+    /// `G_FILLRECT` in fill cycle onto the color image: two flat triangles.
+    fn fill_rectangle(&mut self, [w0, w1]: [u32; 2], frame: &mut Frame) {
+        if !self.draw_fills
+            || self.texture_state.cycle_type() != 3
+            || self.color_image == self.depth_image
+            || frame.mesh.len() + 2 > MAX_MESH_TRIANGLES
+        {
+            return;
+        }
+        let rgba = if self.color_bits == 32 {
+            self.fill_color.to_be_bytes()
+        } else {
+            // 5551, two pixels per word: the even one.
+            let pixel = self.fill_color >> 16;
+            let expand = |value: u32| ((value << 3) | (value >> 2)) as u8;
+            [
+                expand((pixel >> 11) & 31),
+                expand((pixel >> 6) & 31),
+                expand((pixel >> 1) & 31),
+                255,
+            ]
+        };
+        // Fill cycle includes the last pixel.
+        let (x1, y1) = (
+            ((w0 >> 12) & 0xfff) as f32 / 4.0 + 1.0,
+            (w0 & 0xfff) as f32 / 4.0 + 1.0,
+        );
+        let (x0, y0) = (((w1 >> 12) & 0xfff) as f32 / 4.0, (w1 & 0xfff) as f32 / 4.0);
+        if x1 <= x0 || y1 <= y0 {
+            return;
+        }
+        let corner = |x: f32, y: f32| Vertex {
+            uv: [0.0; 2],
+            position: [x, y, 0.0],
+            rgba: [rgba[0], rgba[1], rgba[2], 255],
+            inv_w: 1.0,
+        };
+        let (a, b, c, d) = (
+            corner(x0, y0),
+            corner(x1, y0),
+            corner(x1, y1),
+            corner(x0, y1),
+        );
+        let combiner = self.intern_combiner(frame, crate::f3d_combiner::Combiner::shade());
+        for triangle in [[a, b, c], [a, c, d]] {
+            frame.mesh.push(triangle);
+            self.tested.push(false);
+            frame.mesh_texture.push(NO_TEXTURE);
+            frame.mesh_mode.push(0);
+            frame.mesh_combiner.push(combiner);
+        }
+    }
+
+    fn intern_combiner(&self, frame: &mut Frame, combiner: crate::f3d_combiner::Combiner) -> u16 {
+        match frame.combiners.iter().position(|known| *known == combiner) {
+            Some(index) => index as u16,
+            None => {
+                frame.combiners.push(combiner);
+                (frame.combiners.len() - 1) as u16
+            }
+        }
+    }
+
     /// `G_TEXRECT`: two triangles over the rectangle, sampling the tile in
     /// `w1` with the start coordinates and per-pixel steps of the two words that
     /// follow the command.
@@ -251,7 +328,13 @@ impl Walker<'_> {
 
     /// Index of the current combiner in `frame.combiners`, added if new.
     fn combiner_index(&self, frame: &mut Frame) -> u16 {
-        let combiner = self.geometry.combiner(self.texture_state.cycle_type() == 1);
+        let cycle = self.texture_state.cycle_type();
+        // Copy cycle bypasses the combiner: the texel goes out as it is.
+        let combiner = if cycle == 2 {
+            crate::f3d_combiner::Combiner::decal()
+        } else {
+            self.geometry.combiner(cycle == 1)
+        };
         match frame.combiners.iter().position(|known| *known == combiner) {
             Some(index) => index as u16,
             None => {
@@ -526,6 +609,23 @@ impl Walker<'_> {
                     frame.rdp_commands += 1;
                     self.geometry.set_combine([w0, w1]);
                 }
+                G_SETFILLCOLOR => {
+                    frame.rdp_commands += 1;
+                    self.fill_color = w1;
+                }
+                G_SETCIMG => {
+                    frame.rdp_commands += 1;
+                    self.color_image = w1 & RDRAM_ADDRESS_MASK;
+                    self.color_bits = if (w0 >> 19) & 3 == 3 { 32 } else { 16 };
+                }
+                G_SETZIMG => {
+                    frame.rdp_commands += 1;
+                    self.depth_image = w1 & RDRAM_ADDRESS_MASK;
+                }
+                G_FILLRECT => {
+                    frame.rdp_commands += 1;
+                    self.fill_rectangle([w0, w1], frame);
+                }
                 opcode if opcode >= G_RDP_FIRST => frame.rdp_commands += 1,
                 _ => frame.unknown_opcodes += 1,
             }
@@ -575,6 +675,11 @@ impl Frame {
             texture_dirty: true,
             decode_textures: self.config.textures,
             count_opcodes: self.config.count_opcodes,
+            draw_fills: self.config.fills,
+            fill_color: 0,
+            color_image: 0,
+            color_bits: 16,
+            depth_image: u32::MAX,
         };
         let first_triangle = self.mesh.len();
         walker.geometry.front_positive = self.config.front_positive;
@@ -683,6 +788,51 @@ mod tests {
             (frame.triangles, frame.mesh.len(), frame.reasons[0]),
             (1, 1, 0)
         );
+    }
+
+    #[test]
+    fn fills_of_the_color_image_are_drawn_and_fills_of_the_depth_image_are_not() {
+        let fill = |address: u32| {
+            [
+                // Fill cycle, then a red 5551 fill color for both pixels.
+                (0x1000, 0xba00_1402),
+                (0x1004, 3 << 20),
+                (0x1008, 0xf700_0000),
+                (0x100c, 0xf801_f801),
+                // SETCIMG: RGBA, 16 bit, to the address, then the fill.
+                (0x1010, 0xff10_0000),
+                (0x1014, address),
+                (0x1018, 0xf600_0000 | (319 * 4) << 12 | 239 * 4),
+                (0x101c, 0),
+                (0x1020, 0xb800_0000),
+            ]
+        };
+        let run = |address: u32, fills: bool| {
+            let mut words = Vec::new();
+            words.extend(fill(address));
+            // The depth image is the one filled second.
+            words.insert(0, (0x0ff8, 0xfe10_0000));
+            words.insert(1, (0x0ffc, 0x20_0000));
+            let mem = rdram(&words);
+            let mut frame = Frame::default();
+            frame.config.fills = fills;
+            frame.observe_task(&task(0x0ff8), &mem);
+            frame
+        };
+        let drawn = run(0x30_0000, true);
+        assert_eq!(drawn.mesh.len(), 2);
+        let corner = drawn.mesh[0][0];
+        assert_eq!(corner.rgba, [255, 0, 0, 255]);
+        let (low, high) = drawn
+            .mesh
+            .iter()
+            .flatten()
+            .fold((f32::MAX, f32::MIN), |(l, h), v| {
+                (l.min(v.position[0]), h.max(v.position[0]))
+            });
+        assert_eq!((low, high), (0.0, 320.0));
+        assert!(run(0x20_0000, true).mesh.is_empty());
+        assert!(run(0x30_0000, false).mesh.is_empty());
     }
 
     #[test]

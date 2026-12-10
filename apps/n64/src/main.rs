@@ -14,15 +14,19 @@ mod renderer;
 const BOOT_INSTRUCTION_BUDGET: u64 = 50_000_000;
 const FRAME_INSTRUCTION_BUDGET: u64 = 10_000_000;
 const FRAME_NS: u64 = 1_000_000_000 / 60;
+/// Loops an unchanged textured frame goes undrawn before it is drawn again.
+const IDLE_REFRESH_LOOPS: u32 = 6;
 const F3D_CONFIG: n64_headless_core::f3d::Config = n64_headless_core::f3d::Config {
     front_positive: Some(false),
     clip_to_scissor: true,
     clip_ratio: 1.0,
     textures: false,
+    fills: false,
     count_opcodes: false,
 };
 const F3D_TEXTURED_CONFIG: n64_headless_core::f3d::Config = n64_headless_core::f3d::Config {
     textures: true,
+    fills: true,
     ..F3D_CONFIG
 };
 
@@ -231,6 +235,15 @@ fn present(
     let mut held: Option<n64_headless_core::f3d::Frame> = None;
     // Window sums of the textured packer: flat, textured, cutouts dropped.
     let mut tex_window = [0u32; 3];
+    // Textured packer, per report window: triangles emitted, packs run, draws
+    // submitted, and nanoseconds spent packing.
+    let mut pack_window = [0u64; 4];
+    // What the packed stream was built for; any change repacks it.
+    let mut packed_for: Option<(Option<[f32; 2]>, [u32; 2])> = None;
+    let mut idle_loops = 0u32;
+    // Share of full geometry detail the textured packer may spend, steered by
+    // how long the GPU keeps a draw.
+    let mut detail = 1.0f32;
     let mut mesh = Vec::new();
     let mut silent_frames = 0u32;
     // Fast3D observations summed over the report window: culled, rejected,
@@ -437,6 +450,7 @@ fn present(
         }
         let audio_done = clock::monotonic_nanos();
         let (line_count, composition_done);
+        let mut repacked = false;
         if triangles {
             composition_done = audio_done;
             let observed = machine.take_f3d_frame();
@@ -445,6 +459,7 @@ fn present(
             hle_window[2] += observed.unknown_opcodes;
             hle_window[3] += observed.unresolved;
             hle_window[4] += u32::from(observed.truncated);
+            let new_task = observed.tasks > 0;
             if observed.tasks > 0 {
                 silent_frames = 0;
                 if textured {
@@ -464,17 +479,29 @@ fn present(
                 match (held.as_ref(), atlas.as_mut()) {
                     (Some(held), Some(atlas)) => {
                         line_count = held.mesh.len();
-                        let stats = n64::atlas::build_textured(
-                            held,
-                            atlas,
-                            scanout.source_extent,
-                            [frame.width(), frame.height()],
-                            &mut vertices,
-                            &mut indices,
-                        )?;
-                        tex_window[0] += stats.flat;
-                        tex_window[1] += stats.textured;
-                        tex_window[2] += stats.cutouts_dropped;
+                        let key = (scanout.source_extent, [frame.width(), frame.height()]);
+                        // The game builds a new frame about every other
+                        // refresh; between them the packed stream is current.
+                        if new_task || packed_for != Some(key) {
+                            let pack_started = clock::monotonic_nanos();
+                            let stats = n64::atlas::build_textured(
+                                held,
+                                atlas,
+                                scanout.source_extent,
+                                [frame.width(), frame.height()],
+                                detail,
+                                &mut vertices,
+                                &mut indices,
+                            )?;
+                            pack_window[0] += u64::from(stats.triangles);
+                            pack_window[1] += 1;
+                            pack_window[3] += clock::monotonic_nanos().saturating_sub(pack_started);
+                            tex_window[0] += stats.flat;
+                            tex_window[1] += stats.textured;
+                            tex_window[2] += stats.cutouts_dropped;
+                            packed_for = Some(key);
+                            repacked = true;
+                        }
                     }
                     _ => {
                         line_count = 0;
@@ -517,8 +544,27 @@ fn present(
             }
         }
         let composed = clock::monotonic_nanos();
+        // An unchanged textured frame is not drawn again: the window keeps its
+        // last image. A refresh every few loops covers a lost surface.
+        idle_loops = if repacked { 0 } else { idle_loops + 1 };
         let draw = if let (true, Some(atlas)) = (textured, atlas.as_mut()) {
-            renderer.draw_textured(frame, &vertices, &indices, atlas)?
+            if repacked || idle_loops >= IDLE_REFRESH_LOOPS || vertices.is_empty() {
+                idle_loops = 0;
+                pack_window[2] += 1;
+                let timing = renderer.draw_textured(frame, &vertices, &indices, atlas)?;
+                // Over 14 ms of waiting means the scene is too heavy for the
+                // GPU at this detail; under 6 ms there is room to return.
+                detail = if timing.submit > 14_000_000 {
+                    (detail * 0.85).max(0.25)
+                } else if timing.submit < 6_000_000 {
+                    (detail * 1.03).min(1.0)
+                } else {
+                    detail
+                };
+                timing
+            } else {
+                renderer::DrawTiming::default()
+            }
         } else if triangles {
             renderer.draw_triangles(frame, &vertices, &indices)?
         } else {
@@ -579,7 +625,7 @@ fn present(
                 logl::level::IMPORTANT,
                 "n64-perf",
                 format_args!(
-                    "mode={} frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={} hle_culled={} hle_rejected={} hle_unknown={} hle_unresolved={} hle_truncated={} tex_flat={} tex_textured={} tex_cutouts={}",
+                    "mode={} frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={} hle_culled={} hle_rejected={} hle_unknown={} hle_unresolved={} hle_truncated={} tex_flat={} tex_textured={} tex_cutouts={} tex_tris={} tex_packs={} tex_draws={} pack_us={} detail_pct={}",
                     if textured {
                         "tex"
                     } else if triangles {
@@ -619,10 +665,16 @@ fn present(
                     tex_window[0],
                     tex_window[1],
                     tex_window[2],
+                    pack_window[0],
+                    pack_window[1],
+                    pack_window[2],
+                    pack_window[3] / pack_window[1].max(1) / 1000,
+                    (detail * 100.0) as u32,
                 ),
             );
             hle_window = [0; 5];
             tex_window = [0; 3];
+            pack_window = [0; 4];
             if status != 0 {
                 logl::log(
                     logl::level::ERROR,

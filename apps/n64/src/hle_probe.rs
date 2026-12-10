@@ -67,6 +67,7 @@ fn run(clip_ratio: f32, frames: u32) -> (usize, usize, usize, usize, usize) {
         clip_to_scissor: false,
         clip_ratio,
         textures: false,
+        fills: false,
         count_opcodes: false,
     });
     let mut commands = Vec::new();
@@ -195,6 +196,7 @@ fn hle_overlay() {
         clip_to_scissor: false,
         clip_ratio: 1.0,
         textures: false,
+        fills: false,
         count_opcodes: false,
     });
     let mut commands = Vec::new();
@@ -253,6 +255,102 @@ fn hle_overlay() {
     }
     std::fs::write("/tmp/hle_overlay.ppm", out).unwrap();
     println!("hle={} rdp={}", hle.len(), rdp.len());
+}
+
+/// Lists the RDP triangles inside a screen region that the high-level stage
+/// has no counterpart for (the mesh at the first graphics task from
+/// N64_FROM, walking from N64_WALK_FROM). N64_REGION is x0,y0,x1,y1.
+#[test]
+#[ignore]
+fn hle_region_missing() {
+    let path = std::env::var("N64_ROM").expect("set N64_ROM to a .z64 file");
+    let from: u32 = std::env::var("N64_FROM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4900);
+    let walk: u32 = std::env::var("N64_WALK_FROM")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(4300);
+    let region: Vec<f32> = std::env::var("N64_REGION")
+        .unwrap_or_else(|_| "0,0,320,240".into())
+        .split(',')
+        .filter_map(|v| v.parse().ok())
+        .collect();
+    let rom = std::fs::read(path).unwrap();
+    let mut machine = Machine::with_eeprom_storage(&rom, Box::new(Memory)).unwrap();
+    machine.boot_to_entry(50_000_000).unwrap();
+    machine.observe_f3d(true);
+    machine.set_f3d_config(Config {
+        front_positive: Some(false),
+        clip_to_scissor: false,
+        clip_ratio: 1.0,
+        textures: false,
+        fills: false,
+        count_opcodes: false,
+    });
+    let mut commands = Vec::new();
+    let mut hle: Vec<[[f32; 2]; 3]> = Vec::new();
+    let mut rdp: Vec<[[f32; 2]; 3]> = Vec::new();
+    let mut collecting = false;
+    for frame in 0..from + 400 {
+        let buttons = match frame % 80 {
+            _ if frame < 300 => 0,
+            0..5 => ControllerState::START,
+            40..45 => ControllerState::A,
+            _ => 0,
+        };
+        let stick_y: i8 = if frame >= walk { -80 } else { 0 };
+        machine.set_player_one(ControllerState {
+            buttons: if stick_y != 0 { 0 } else { buttons },
+            stick_y,
+            ..Default::default()
+        });
+        machine.run_frame(10_000_000, &mut commands).unwrap();
+        let f3d = machine.take_f3d_frame();
+        if f3d.tasks > 0 && frame > from {
+            if collecting {
+                break;
+            }
+            collecting = true;
+            hle = f3d
+                .mesh
+                .iter()
+                .map(|t| t.map(|v| [v.position[0], v.position[1]]))
+                .collect();
+        }
+        if collecting {
+            for c in &commands {
+                if let RdpCommand::Triangle { words, .. } = c {
+                    let p = edge_points(words);
+                    rdp.push([p[0], p[3], p[5]]);
+                }
+            }
+        }
+    }
+    let inside = |s: &Shape| {
+        s.centroid[0] >= region[0]
+            && s.centroid[0] <= region[2]
+            && s.centroid[1] >= region[1]
+            && s.centroid[1] <= region[3]
+    };
+    let hle_shapes: Vec<Shape> = hle.iter().map(|t| shape(*t)).collect();
+    println!("hle={} rdp={}", hle.len(), rdp.len());
+    for t in &rdp {
+        let r = shape(*t);
+        if !inside(&r) || r.area < 0.5 {
+            continue;
+        }
+        let matched = hle_shapes.iter().any(|h| close(&r, h));
+        println!(
+            "RDP {} c=({:.0},{:.0}) area={:.0} {:?}",
+            if matched { "ok " } else { "MISSING" },
+            r.centroid[0],
+            r.centroid[1],
+            r.area,
+            t.map(|p| (p[0].round(), p[1].round()))
+        );
+    }
 }
 
 fn coverage(triangles: &[[[f32; 2]; 3]]) -> Vec<bool> {
@@ -322,6 +420,7 @@ fn hle_coverage() {
         clip_to_scissor: true,
         clip_ratio: 1.0,
         textures: false,
+        fills: false,
         count_opcodes: false,
     });
     let mut commands = Vec::new();
@@ -823,12 +922,19 @@ fn hle_atlas_render() {
     machine.observe_f3d(true);
     machine.set_f3d_config(Config {
         textures: true,
+        fills: std::env::var("N64_NOFILL").is_err(),
+        front_positive: if std::env::var("N64_NOCULL").is_ok() {
+            None
+        } else {
+            Config::default().front_positive
+        },
         ..Config::default()
     });
     let mut commands = Vec::new();
     let mut atlas = crate::atlas::Atlas::default();
     let (mut vertices, mut indices) = (Vec::new(), Vec::new());
     let mut last: Option<n64_headless_core::f3d::Frame> = None;
+    let (mut pack_ns, mut packed, mut pack_tris) = (0u128, 0u128, 0u64);
     for frame in 0..frames {
         let buttons = match frame % 80 {
             _ if frame < 300 => 0,
@@ -836,8 +942,17 @@ fn hle_atlas_render() {
             40..45 => ControllerState::A,
             _ => 0,
         };
+        // Walking toward the camera turns Mario to face it.
+        let stick_y: i8 = match std::env::var("N64_WALK_FROM")
+            .ok()
+            .and_then(|v| v.parse::<u32>().ok())
+        {
+            Some(from) if frame >= from => -80,
+            _ => 0,
+        };
         machine.set_player_one(ControllerState {
-            buttons,
+            buttons: if stick_y != 0 { 0 } else { buttons },
+            stick_y,
             ..Default::default()
         });
         machine.run_frame(10_000_000, &mut commands).unwrap();
@@ -849,16 +964,110 @@ fn hle_atlas_render() {
             continue;
         };
         // Pack every rendered frame, as the app would, so the atlas accumulates.
+        let packed_at = std::time::Instant::now();
         let stats = crate::atlas::build_textured(
             current,
             &mut atlas,
             Some([320.0, 240.0]),
             [320, 240],
+            1.0,
             &mut vertices,
             &mut indices,
         )
         .unwrap();
+        pack_ns += packed_at.elapsed().as_nanos();
+        packed += 1;
+        pack_tris += u64::from(stats.triangles);
         let _ = atlas.take_upload();
+        if dump.contains(&frame) && std::env::var("N64_TEXDUMP").is_ok() {
+            let which: usize = std::env::var("N64_TEXDUMP").unwrap().parse().unwrap();
+            let t = &current.textures[which];
+            for row in 0..t.height as usize {
+                let line: String = (0..t.width as usize)
+                    .map(|x| {
+                        let p = &t.rgba[(row * t.width as usize + x) * 4..][..4];
+                        if p[3] < 128 {
+                            '.'
+                        } else if p[0] > 200 && p[1] > 200 {
+                            'W'
+                        } else if p[0] > 120 && p[1] < 80 {
+                            'R'
+                        } else {
+                            '#'
+                        }
+                    })
+                    .collect();
+                eprintln!("TEX {line}");
+            }
+        }
+        if dump.contains(&frame) && std::env::var("N64_REGION").is_ok() {
+            let region: Vec<f32> = std::env::var("N64_REGION")
+                .unwrap()
+                .split(',')
+                .filter_map(|v| v.parse().ok())
+                .collect();
+            for (i, t) in current.mesh.iter().enumerate() {
+                let cx = t.iter().map(|v| v.position[0]).sum::<f32>() / 3.0;
+                let cy = t.iter().map(|v| v.position[1]).sum::<f32>() / 3.0;
+                if cx < region[0] || cx > region[2] || cy < region[1] || cy > region[3] {
+                    continue;
+                }
+                let tex = current.mesh_texture[i];
+                let comb = current
+                    .mesh_combiner
+                    .get(i)
+                    .and_then(|&c| current.combiners.get(c as usize));
+                eprintln!(
+                    "REG {i} c=({cx:.0},{cy:.0}) tex={tex} size={:?} mode={:#x} kind={:?} rgba={:?} z={:.4}",
+                    current
+                        .textures
+                        .get(tex as usize)
+                        .map(|x| (x.width, x.height)),
+                    current.mesh_mode[i],
+                    comb.map(|c| c.kind()),
+                    t[0].rgba,
+                    t[0].position[2],
+                );
+                if std::env::var("N64_VERTS").is_ok() {
+                    eprintln!(
+                        "  V {:?}",
+                        t.map(|v| (v.position[0].round(), v.position[1].round(), v.rgba))
+                    );
+                }
+            }
+        }
+        if dump.contains(&frame) && std::env::var("N64_BIG").is_ok() {
+            for (i, t) in current.mesh.iter().enumerate() {
+                let xs = t.map(|v| v.position[0]);
+                let ys = t.map(|v| v.position[1]);
+                let span = (xs.iter().cloned().fold(f32::MIN, f32::max)
+                    - xs.iter().cloned().fold(f32::MAX, f32::min))
+                    * (ys.iter().cloned().fold(f32::MIN, f32::max)
+                        - ys.iter().cloned().fold(f32::MAX, f32::min));
+                if span < 3000.0 {
+                    continue;
+                }
+                let tex = current.mesh_texture[i];
+                let comb = current
+                    .mesh_combiner
+                    .get(i)
+                    .and_then(|&c| current.combiners.get(c as usize));
+                eprintln!(
+                    "BIG {i} span={span:.0} tex={tex} size={:?} mode={:#x} comb={:?} kind={:?} rgba={:?} z={:?}",
+                    current.textures.get(tex as usize).map(|x| (
+                        x.width,
+                        x.height,
+                        x.rgba.chunks_exact(4).map(|p| p[3] as u32).sum::<u32>()
+                            / (x.width * x.height)
+                    )),
+                    current.mesh_mode[i],
+                    comb.map(|c| (c.words, c.primitive, c.environment, c.two_cycle)),
+                    comb.map(|c| c.kind()),
+                    t.map(|v| v.rgba),
+                    t.map(|v| v.position[2]),
+                );
+            }
+        }
         if dump.contains(&frame) {
             std::fs::write(
                 format!("/tmp/hle_atlas_{frame}.ppm"),
@@ -866,6 +1075,21 @@ fn hle_atlas_render() {
             )
             .unwrap();
             println!("frame {frame}: {stats:?} atlas_resets={}", atlas.resets);
+            println!(
+                "  pack avg {} us over {packed} frames, {} triangles avg",
+                pack_ns / packed.max(1) / 1000,
+                pack_tris / packed.max(1) as u64
+            );
+            println!(
+                "  quads={} tris={} unknown={} unresolved={} culled={} rejected={} reasons={:?}",
+                current.quads,
+                current.triangles,
+                current.unknown_opcodes,
+                current.unresolved,
+                current.culled,
+                current.rejected,
+                current.reasons
+            );
             if std::env::var("N64_LIST_TEXTURES").is_ok() {
                 let sizes: Vec<_> = current
                     .textures

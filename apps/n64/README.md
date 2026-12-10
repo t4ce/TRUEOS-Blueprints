@@ -78,6 +78,21 @@ it equals `add_mhz` on a P-core and reads about 60% of it on an E-core. Each
 up. `realtime_pct` is `fps` as a percentage of the 60 Hz emulated rate and is
 also the fraction of real time at which game audio is produced.
 
+## Where the time goes (`n64-perf`)
+
+On the rig `lines` and `tris` hold 60 fps and `tex` costs more. The record's
+fields name the stages in microseconds per refresh: `emulation` (includes the
+RSP vertex stage and texture decode), `geometry` (frame hand-off plus the
+packer), `upload` (buffer writes), `submit_wait` (waiting for the GPU) and
+`publish`. For `tex`, `tex_tris`, `tex_packs`, `tex_draws` and `pack_us` add the
+triangles emitted, packs and draws per window and the average pack time, and
+`detail_pct` is the geometry detail the packer is allowed. Measured so far:
+about 12 ms `geometry` at 42 fps in the castle grounds, and 61 ms `submit_wait`
+(10.8 fps) in the first course. The app now packs and draws only when the game
+built a new frame (SM64 builds one about every other refresh) and refreshes an
+unchanged frame every sixth loop; `detail_pct` falls when a draw waits over
+14 ms and recovers below 6 ms, thinning cutout runs and perspective cuts.
+
 ## Filled triangles from the Fast3D display list
 
 Enter `tris` in the minishell to draw filled, depth-tested triangles instead of
@@ -209,7 +224,30 @@ Consequences of the package, all visible in the host render
 (`hle_atlas_render`, which rasterizes the packed stream with nearest-clamp
 sampling): the package takes no vertex color, so shading is one color per
 triangle (Mario and other smooth-shaded geometry is flat shaded), and it cannot
-draw alpha. Five things stand in for what it lacks:
+draw alpha. Nine things stand in for what it lacks:
+
+- Rectangle fills (`G_FILLRECT` in fill cycle) onto the color image are drawn as
+  flat rectangles in `tex` mode (`Config::fills`): screen clears and flat
+  backgrounds that were ignored before. Fills of the depth image (the same
+  command, aimed at the Z buffer's address) are never drawn. The sampled SM64
+  frames only clear to black, so this changes nothing there; it is the step
+  for scenes whose background is a fill.
+
+- A combiner that blends texel and shade by the texel's own alpha
+  (`(TEXEL0 - SHADE) * TEXEL0 alpha + SHADE`, how the Mario cap's emblem sits on
+  its red panel) leaves the shade where the texture is clear. The cutout path
+  fills the triangle with the shade and draws the opaque texel runs over it,
+  `RUN_DEPTH_BIAS` nearer (`Combiner::uses_texel_alpha`, `eval_with_alpha`).
+
+- Triangles without a texture also go through the combiner (a dialog box is
+  `shade * environment color`, not the raw vertex shade). When the render mode
+  blends by alpha (force blend, memory color, one minus alpha) the flat surface
+  is drawn as one-pixel horizontal stripes in a 4-row pattern whose coverage
+  matches the combined alpha, since the package cannot blend: dialog boxes and
+  the pause screen's dimmed world (`emit_stripes`, `blend_alpha` in `atlas.rs`).
+- Decal-mode triangles (z-mode 3: the carpet in front of the castle, parts of
+  Mario's face) lie exactly on the surface below them, so they are drawn
+  `DECAL_DEPTH_BIAS` nearer to avoid flicker between the two.
 
 - The package interpolates texture coordinates linearly across the screen (its
   vertex shader gives `w=1`), so a receding triangle makes the texture swim as
@@ -226,7 +264,9 @@ draw alpha. Five things stand in for what it lacks:
   the atlas is three-quarters full; after that the nearest existing tint is used.
 
 - The RDP combiner (`f3d_combiner.rs`, `(A-B)*C+D` over two cycles) is evaluated
-  per triangle. Plain textures and modulate-by-shade combiners sample the atlas;
+  per triangle, except in the RDP's copy cycle, which bypasses the combiner and
+  outputs the raw texel: texture rectangles in copy mode (the HUD icons and
+  digits) use a plain decal, so they keep their own colors. Plain textures and modulate-by-shade combiners sample the atlas;
   forms the package cannot express (for example the shine pass on Mario's face,
   `shade + texel`) get a flat color from the texture average instead of a wrong
   sample. A triangle with no texture in its combiner is flat colored.

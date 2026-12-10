@@ -28,6 +28,7 @@ pub enum Kind {
 
 struct Inputs {
     texel: [f32; 3],
+    texel_alpha: f32,
     shade: [f32; 3],
     primitive: [f32; 4],
     environment: [f32; 4],
@@ -67,7 +68,7 @@ impl Inputs {
         match select {
             0..=5 => self.a(select),
             7 => [self.combined[0]; 3],
-            8 | 9 => [1.0; 3],
+            8 | 9 => [self.texel_alpha; 3],
             10 => [self.primitive[3]; 3],
             11 => [1.0; 3],
             12 => [self.environment[3]; 3],
@@ -87,9 +88,24 @@ impl Inputs {
 impl Combiner {
     /// Combined color for a texel and a shade, both in 0..1.
     pub fn eval(&self, texel: [f32; 3], shade: [f32; 3]) -> [f32; 3] {
+        self.eval_with_alpha(texel, 1.0, shade)
+    }
+
+    /// Whether the color depends on the texel's alpha (a blend of texel and
+    /// shade by the texture's own alpha, as the Mario cap emblem does).
+    pub fn uses_texel_alpha(&self) -> bool {
+        let [w0, _] = self.words;
+        let first = matches!((w0 >> 15) & 0x1f, 8 | 9);
+        let second = self.two_cycle && matches!(w0 & 0x1f, 8 | 9);
+        first || second
+    }
+
+    /// Like `eval`, with the texel's alpha (0..1) for the selections that read it.
+    pub fn eval_with_alpha(&self, texel: [f32; 3], texel_alpha: f32, shade: [f32; 3]) -> [f32; 3] {
         let [w0, w1] = self.words;
         let mut inputs = Inputs {
             texel,
+            texel_alpha,
             shade,
             primitive: unit(self.primitive),
             environment: unit(self.environment),
@@ -117,6 +133,62 @@ impl Combiner {
             w0 & 0x1f,
             (w1 >> 6) & 0x7,
         )
+    }
+
+    /// Combined alpha for a texel alpha and a shade alpha (first cycle only;
+    /// the selections that need a second texel or the LOD fraction read zero).
+    pub fn alpha(&self, texel: f32, shade: f32) -> f32 {
+        let [w0, w1] = self.words;
+        let (primitive, environment) = (
+            f32::from(self.primitive[3]) / 255.0,
+            f32::from(self.environment[3]) / 255.0,
+        );
+        // Select codes shared by A, B and D: combined (zero in the first
+        // cycle), texel, texel, primitive, shade, environment.
+        let input = |select: u32| match select {
+            1 | 2 => texel,
+            3 => primitive,
+            4 => shade,
+            5 => environment,
+            _ => 0.0,
+        };
+        let a = match (w0 >> 12) & 7 {
+            6 => 1.0,
+            select => input(select),
+        };
+        let b = input((w1 >> 12) & 7);
+        let c = match (w0 >> 9) & 7 {
+            1 => texel,
+            3 => primitive,
+            4 => shade,
+            5 => environment,
+            _ => 0.0,
+        };
+        let d = match (w1 >> 9) & 7 {
+            6 => 1.0,
+            select => input(select),
+        };
+        ((a - b) * c + d).clamp(0.0, 1.0)
+    }
+
+    /// `(0 - 0) * 0 + SHADE`.
+    pub fn shade() -> Self {
+        Self {
+            words: [(15 << 20) | (31 << 15), (15 << 28) | (4 << 15)],
+            primitive: [255; 4],
+            environment: [255; 4],
+            two_cycle: false,
+        }
+    }
+
+    /// `(0 - 0) * 0 + TEXEL0`: what the RDP's copy cycle does.
+    pub fn decal() -> Self {
+        Self {
+            words: [(15 << 20) | (31 << 15), (15 << 28) | (1 << 15)],
+            primitive: [255; 4],
+            environment: [255; 4],
+            two_cycle: false,
+        }
     }
 
     pub fn kind(&self) -> Kind {
@@ -166,6 +238,25 @@ mod tests {
         assert_eq!(modulate.eval([0.5; 3], [0.5; 3]), [0.25; 3]);
         // DECAL: (0 - 0) * 0 + TEXEL0
         assert_eq!(combiner(15, 15, 31, 1).kind(), Kind::Decal);
+        assert_eq!(Combiner::decal().kind(), Kind::Decal);
+        // BLENDRGBA: (TEXEL0 - SHADE) * TEXEL0 alpha + SHADE, the cap emblem.
+        let blend = combiner(1, 4, 8, 4);
+        assert!(blend.uses_texel_alpha() && !Combiner::decal().uses_texel_alpha());
+        assert_eq!(blend.eval_with_alpha([1.0; 3], 0.0, [0.4; 3]), [0.4; 3]);
+        assert_eq!(blend.eval_with_alpha([1.0; 3], 1.0, [0.4; 3]), [1.0; 3]);
+        // The dialog box: SHADE * ENVIRONMENT color, alpha SHADE * ENVIRONMENT.
+        let dialog = Combiner {
+            words: [0xfc42ca85, 0xff97ffff],
+            primitive: [128, 128, 128, 255],
+            environment: [0, 0, 0, 150],
+            two_cycle: false,
+        };
+        assert_eq!(dialog.eval([0.0; 3], [1.0; 3]), [0.0; 3]);
+        assert!((dialog.alpha(1.0, 1.0) - 150.0 / 255.0).abs() < 1.0e-3);
+        assert_eq!(
+            Combiner::decal().eval([0.2, 0.4, 0.6], [1.0; 3]),
+            [0.2, 0.4, 0.6]
+        );
         // SHADE only: (0 - 0) * 0 + SHADE
         assert_eq!(combiner(15, 15, 31, 4).kind(), Kind::NoTexture);
         // Shine added to the shade: (TEXEL0 - 0) * ENV + SHADE with white ENV.
