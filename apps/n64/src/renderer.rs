@@ -365,7 +365,7 @@ impl Renderer {
             .ok_or(RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
         let (pipeline, buffers, atlas_buffer) =
             (textured.pipeline, textured.buffers, textured.atlas);
-        if let Some(range) = atlas.take_upload() {
+        for range in atlas.take_upload() {
             let written = self
                 .device
                 .write_buffer(atlas_buffer, range.start, &atlas.pixels[range.clone()])

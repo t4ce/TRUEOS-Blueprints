@@ -117,25 +117,49 @@ fn log_cpu_probe() {
     );
 }
 
+fn boot_rom(rom: &[u8], app_root: &str) -> io::Result<(Machine, u64)> {
+    let storage = n64::storage::EepromFile::new(app_root, rom);
+    let mut machine = Machine::with_eeprom_storage(rom, Box::new(storage))?;
+    let instructions = machine.boot_to_entry(BOOT_INSTRUCTION_BUDGET)?;
+    machine.enable_audio_capture();
+    Ok((machine, instructions))
+}
+
+/// The first ROM `list` would show, booted; `None` leaves the embedded one.
+fn boot_first_listed(app_root: &str) -> Option<(Machine, u64, String)> {
+    let found = n64::roms::discover(app_root).ok()?;
+    let path = found.paths.into_iter().next()?;
+    let loaded = n64::roms::read(app_root, &path)
+        .and_then(|rom| boot_rom(&rom, app_root))
+        .map_err(|error| {
+            vshell::linef(format_args!("n64: cannot load {path}: {error}"));
+        })
+        .ok()?;
+    Some((loaded.0, loaded.1, path))
+}
+
 fn run() -> Result<(), Error> {
     log_cpu_probe();
-    let rom = n64::embedded_rom()?;
+    let embedded = n64::embedded_rom()?;
     let app_root = env::var("TRUEOS_APP_FS_ROOT").unwrap_or_else(|_| "apps/n64".to_owned());
-    let storage = n64::storage::EepromFile::new(&app_root, rom);
-    let mut machine = Machine::with_eeprom_storage(rom, Box::new(storage))?;
     let boot_started = clock::monotonic_nanos();
-    let instructions = machine.boot_to_entry(BOOT_INSTRUCTION_BUDGET)?;
+    let (mut machine, instructions, source) = match boot_first_listed(&app_root) {
+        Some((machine, instructions, path)) => (machine, instructions, path),
+        None => {
+            let (machine, instructions) = boot_rom(embedded, &app_root)?;
+            (machine, instructions, "embedded ROM".to_owned())
+        }
+    };
     let boot_ns = clock::monotonic_nanos().saturating_sub(boot_started);
-    machine.enable_audio_capture();
     log_important(
         "n64-probe",
         format_args!(
-            "n64: ROM reached game entry after {instructions} CPU instructions in {}ms ({} ps per instruction)",
+            "n64: {source} reached game entry after {instructions} CPU instructions in {}ms ({} ps per instruction)",
             boot_ns / 1_000_000,
             boot_ns.saturating_mul(1_000) / instructions.max(1),
         ),
     );
-    vshell::line("n64: commands: list, 1-9, tris, lines, help");
+    vshell::line("n64: commands: list, 1-9, tex, tris, lines, help");
 
     let (screen_width, screen_height) = ui4_scene::output_dimensions()?;
     let (width, height) =
@@ -212,6 +236,24 @@ fn present(
     // Fast3D observations summed over the report window: culled, rejected,
     // unknown opcodes, unresolved addresses, truncated frames.
     let mut hle_window = [0u32; 5];
+    // Textured triangles are the default renderer; `tris` and `lines` leave it.
+    if renderer.colored_lines() {
+        match renderer.enable_textured() {
+            Ok(()) => {
+                triangles = true;
+                textured = true;
+                atlas = Some(n64::atlas::Atlas::default());
+                machine.observe_f3d(true);
+                machine.set_f3d_config(F3D_TEXTURED_CONFIG);
+                vshell::line("n64: textured triangles by default; tris or lines to change");
+            }
+            Err(error) => {
+                vshell::linef(format_args!(
+                    "n64: textured mode unavailable, using outlines: {error:?}"
+                ));
+            }
+        }
+    }
     loop {
         let started = clock::monotonic_nanos();
         for _ in 0..256 {
@@ -302,14 +344,14 @@ fn present(
                 Command::Empty => {}
                 Command::Help => {
                     vshell::line(
-                        "n64: list, then enter a ROM number from 1 to 9; tris, tex or lines picks the renderer",
+                        "n64: list, then enter a ROM number from 1 to 9; tex (default), tris or lines picks the renderer",
                     );
                 }
                 Command::Triangles => return Outcome::Triangles(true),
                 Command::Textured => return Outcome::Textured,
                 Command::Lines => return Outcome::Triangles(false),
                 Command::Invalid => {
-                    vshell::line("n64: commands: list, 1-9, tris, lines, help");
+                    vshell::line("n64: commands: list, 1-9, tex, tris, lines, help");
                 }
                 Command::List => {
                     *catalog = None;

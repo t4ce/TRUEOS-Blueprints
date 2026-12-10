@@ -81,7 +81,8 @@ also the fraction of real time at which game audio is produced.
 ## Filled triangles from the Fast3D display list
 
 Enter `tris` in the minishell to draw filled, depth-tested triangles instead of
-RDP outlines; `lines` returns to outlines (the default). In `tris` mode the
+RDP outlines; `lines` returns to outlines. The app starts in `tex` (below) and
+falls back to outlines when the textured package is unavailable. In `tris` mode the
 core observes the Fast3D display list each graphics task hands the RSP
 (`Machine::observe_f3d`, off by default; `n64_headless_core::f3d` and
 `f3d_geometry`) and performs the RSP's vertex stage itself: segments, calls,
@@ -193,10 +194,10 @@ written into free tiles, UVs remapped per triangle.
 
 #### `tex`: first GPU texture step (untested on the GPU)
 
-Enter `tex` (not the default; `tris` and `lines` leave it) to draw through that
+`tex` is the default renderer; `tris` and `lines` leave it and `tex` returns. It draws through that
 textured package with one 1024x1024 atlas (`atlas.rs`, 4 MB). It follows the
 contract of the `trueos-wgpu` reference consumer: one atlas buffer with only the
-MAP_WRITE usage, one complete write before the first draw, then dirty-row writes,
+MAP_WRITE usage, one complete write before the first draw, then writes of only the changed row ranges (kept as separate ranges, so a new flat color at the bottom and a new texture at the top never merge into one write across the atlas),
 nearest-clamp sampling, one depth-tested draw. Textures are placed once by
 content hash on shelves; an overflow empties the atlas and places the frame again.
 Wrap and mirror are expanded by cutting each triangle along the integer
@@ -208,7 +209,15 @@ Consequences of the package, all visible in the host render
 (`hle_atlas_render`, which rasterizes the packed stream with nearest-clamp
 sampling): the package takes no vertex color, so shading is one color per
 triangle (Mario and other smooth-shaded geometry is flat shaded), and it cannot
-draw alpha. Four things stand in for what it lacks:
+draw alpha. Five things stand in for what it lacks:
+
+- The package interpolates texture coordinates linearly across the screen (its
+  vertex shader gives `w=1`), so a receding triangle makes the texture swim as
+  the view moves. The geometry stage keeps 1/w per vertex, and sampled
+  triangles whose 1/w varies by more than 12% are cut into a grid of at most 8x8
+  cells whose corners carry perspective-correct coordinates
+  (`split_for_perspective` in `atlas.rs`). This adds triangles (about 4K in the
+  SM64 castle grounds); the split shrinks as the frame nears the cap.
 
 - Shade-modulated textures (the title logo's colored letters, lit ground) are
   uploaded as tinted copies: the combiner's tint for the triangle, quantized to
@@ -267,7 +276,9 @@ actually drawn. The `hle_` probes compare the triangles above with the RDP's:
 `hle_triangles_against_the_rdp` by position, `hle_coverage` by covered pixels,
 `hle_overlay` writes `/tmp/hle_overlay.ppm`, and `hle_cost` times the observer.
 
-The embedded homebrew remains the startup default. In the attached VMX
+At startup the app lists the `.z64` files under the app directory and boots the
+first one, as `list` and `1` would; the embedded homebrew is the fallback when
+none is found or the first cannot be loaded. In the attached VMX
 minishell, enter `list` to show up to nine `.z64` files under the app directory
 and its visible subdirectories, then enter a number `1` through `9` to load
 that entry. Run `list` again to refresh the selection after files change. Files

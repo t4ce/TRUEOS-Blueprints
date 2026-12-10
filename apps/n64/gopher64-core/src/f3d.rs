@@ -230,6 +230,7 @@ impl Walker<'_> {
                 ],
                 position: [x, y, 0.0],
                 rgba: color,
+                inv_w: 1.0,
             }
         };
         let (a, b, c, d) = (

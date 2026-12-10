@@ -51,6 +51,10 @@ pub struct Vertex {
     /// Screen pixels with y down, and depth in 0..1 (0 nearest).
     pub position: [f32; 3],
     pub rgba: [u8; 4],
+    /// One over the clip-space w: interpolates linearly across the screen, and
+    /// divides the texture coordinates for perspective-correct sampling. One
+    /// for geometry without perspective.
+    pub inv_w: f32,
 }
 
 pub type Triangle = [Vertex; 3];
@@ -522,7 +526,7 @@ impl Geometry {
                         ((z * self.viewport_scale[2] + self.viewport_translate[2])
                             / (self.viewport_scale[2] + self.viewport_translate[2]).max(1.0e-6))
                         .clamp(0.0, 1.0),
-                        1.0,
+                        1.0 / w,
                     ],
                     color: p.color,
                     uv: p.uv,
@@ -568,6 +572,7 @@ impl Geometry {
             return;
         }
         let vertex = |p: &Point| Vertex {
+            inv_w: p.position[3],
             uv: p.uv,
             position: [p.position[0], p.position[1], p.position[2]],
             rgba: p
@@ -742,6 +747,7 @@ mod tests {
                 uv: [0.0; 2],
                 position: [0.0, 0.0, z],
                 rgba: [0; 4],
+                inv_w: 1.0,
             }; 3]
         };
         // backdrop, backdrop, tested, overlay, overlay

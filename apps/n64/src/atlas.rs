@@ -16,7 +16,7 @@ use std::io;
 use std::ops::Range;
 
 use n64_headless_core::f3d::Frame;
-use n64_headless_core::f3d_geometry::{NO_TEXTURE, Triangle};
+use n64_headless_core::f3d_geometry::{NO_TEXTURE, Triangle, Vertex};
 use n64_headless_core::f3d_texture::Texture;
 
 use crate::compositor::{COLORED_CAMERA_BYTES, COLORED_INDEX_STRIDE, COLORED_VERTEX_STRIDE};
@@ -29,6 +29,9 @@ const MAX_CELLS_PER_AXIS: i64 = 16;
 /// Emitted triangles per frame; the kernel's triangle stream is sized for this.
 pub const MAX_EMITTED_TRIANGLES: usize = 32_768;
 const MAX_TINTS_PER_TEXTURE: usize = 16;
+const MAX_DIRTY_RANGES: usize = 64;
+/// Most cells per side a triangle is cut into for perspective correction.
+const MAX_SPLIT: usize = 8;
 const TINT_SALT: u64 = 0x9e37_79b9_7f4a_7c15;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,7 +58,8 @@ pub struct Atlas {
     /// Tinted variants per source texture hash, by quantized tint.
     tints: HashMap<u64, Vec<([u8; 3], Placed)>>,
     color_written: Vec<bool>,
-    dirty: Option<Range<usize>>,
+    /// Disjoint, sorted byte ranges changed since the last upload.
+    dirty: Vec<Range<usize>>,
     /// The whole atlas must be written before the next draw.
     pub needs_full_upload: bool,
     pub resets: u32,
@@ -69,7 +73,7 @@ impl Default for Atlas {
             placed: HashMap::new(),
             tints: HashMap::new(),
             color_written: vec![false; 1 << 15],
-            dirty: None,
+            dirty: Vec::new(),
             needs_full_upload: true,
             resets: 0,
         };
@@ -86,26 +90,40 @@ impl Atlas {
         self.color_written
             .iter_mut()
             .for_each(|written| *written = false);
-        self.dirty = None;
+        self.dirty.clear();
         self.needs_full_upload = true;
     }
 
     fn mark_dirty(&mut self, rows: Range<u32>) {
-        let range = rows.start as usize * ROW_BYTES..rows.end as usize * ROW_BYTES;
-        self.dirty = Some(match self.dirty.take() {
-            Some(prior) => prior.start.min(range.start)..prior.end.max(range.end),
-            None => range,
+        let mut range = rows.start as usize * ROW_BYTES..rows.end as usize * ROW_BYTES;
+        // Absorb every range this one overlaps or touches, so the list stays
+        // disjoint; flat colors (bottom rows) and new textures (top rows) must
+        // not merge into one write that spans the atlas.
+        self.dirty.retain(|prior| {
+            let apart = prior.end < range.start || range.end < prior.start;
+            if !apart {
+                range = prior.start.min(range.start)..prior.end.max(range.end);
+            }
+            apart
         });
+        let at = self
+            .dirty
+            .partition_point(|prior| prior.start < range.start);
+        self.dirty.insert(at, range);
+        if self.dirty.len() > MAX_DIRTY_RANGES {
+            let all = self.dirty[0].start..self.dirty[self.dirty.len() - 1].end;
+            self.dirty = vec![all];
+        }
     }
 
-    /// Byte range to write before the next draw, or the whole atlas.
-    pub fn take_upload(&mut self) -> Option<Range<usize>> {
+    /// Byte ranges to write before the next draw, or the whole atlas.
+    pub fn take_upload(&mut self) -> Vec<Range<usize>> {
         if self.needs_full_upload {
             self.needs_full_upload = false;
-            self.dirty = None;
-            return Some(0..self.pixels.len());
+            self.dirty.clear();
+            return vec![0..self.pixels.len()];
         }
-        self.dirty.take()
+        std::mem::take(&mut self.dirty)
     }
 
     fn place_one(&mut self, texture: &Texture) -> Option<Placed> {
@@ -431,8 +449,8 @@ const CUTOUT_ALPHA: u8 = 128;
 const MIN_BLOCK_PIXELS: f32 = 1.0;
 const MAX_BLOCK_TEXELS: usize = 8;
 
-/// Mean color of a block of texels, or `None` when under half of them are
-/// opaque enough to draw.
+/// Mean color of the opaque texels of a block, or `None` when under an eighth
+/// of them are opaque enough to draw. Thin strokes must survive coarse blocks.
 fn block_color(texture: &Texture, column: usize, row: usize, block: usize) -> Option<[u8; 3]> {
     let (width, height) = (texture.width as usize, texture.height as usize);
     let (mut sum, mut opaque, mut total) = ([0u32; 3], 0u32, 0u32);
@@ -448,7 +466,7 @@ fn block_color(texture: &Texture, column: usize, row: usize, block: usize) -> Op
             }
         }
     }
-    (opaque * 2 >= total && opaque > 0).then(|| sum.map(|channel| (channel / opaque) as u8))
+    (opaque * 8 >= total && opaque > 0).then(|| sum.map(|channel| (channel / opaque) as u8))
 }
 
 /// Draws the opaque parts of one copy of a cutout texture as flat runs: per row
@@ -488,9 +506,26 @@ fn emit_runs(
             f32::MAX
         }
     };
-    let per_texel = density(x_high - x_low, (u_high - u_low) * width as f32)
-        .min(density(y_high - y_low, (v_high - v_low) * height as f32))
-        .max(1.0e-3);
+    // The ratio of areas is indifferent to a texture drawn rotated or flipped.
+    let area = |point: &dyn Fn(&Corner) -> [f32; 2]| {
+        let points: Vec<[f32; 2]> = corners.iter().map(point).collect();
+        let twice: f32 = (0..points.len())
+            .map(|i| {
+                let (a, b) = (points[i], points[(i + 1) % points.len()]);
+                a[0] * b[1] - b[0] * a[1]
+            })
+            .sum();
+        twice.abs() / 2.0
+    };
+    let pixels = area(&|c| [c.position[0], c.position[1]]);
+    let texels = area(&|c| [c.uv[0] * width as f32, c.uv[1] * height as f32]);
+    let per_texel = if pixels > 0.0 && texels > 0.0 {
+        (pixels / texels).sqrt()
+    } else {
+        density(x_high - x_low, (u_high - u_low) * width as f32)
+            .min(density(y_high - y_low, (v_high - v_low) * height as f32))
+    }
+    .max(1.0e-3);
     let block = ((MIN_BLOCK_PIXELS / per_texel - 0.1).ceil() as usize).clamp(1, MAX_BLOCK_TEXELS);
     let (columns, block_rows) = (width.div_ceil(block), height.div_ceil(block));
     let step_u = block as f32 / width as f32;
@@ -541,6 +576,64 @@ fn emit_runs(
             }
         }
     }
+}
+
+/// The package interpolates texture coordinates linearly across the screen, so
+/// a triangle that recedes in depth swims as the view moves. Such triangles are
+/// cut into a grid whose corners carry the perspective-correct coordinates; each
+/// cell is nearly flat in depth, so linear interpolation inside it is close.
+fn split_for_perspective(triangle: &Triangle, limit: usize) -> Vec<Triangle> {
+    // Largest depth ratio inside a cell that is still drawn without a cut.
+    const CELL_RATIO: f32 = 1.12;
+    const CELL_PIXELS: f32 = 6.0;
+    let inv = triangle.map(|vertex| vertex.inv_w);
+    let (low, high) = (
+        inv.iter().cloned().fold(f32::MAX, f32::min),
+        inv.iter().cloned().fold(f32::MIN, f32::max),
+    );
+    if limit <= 1 || !(low > 0.0) || !high.is_finite() || high / low <= CELL_RATIO {
+        return vec![*triangle];
+    }
+    let edge = |a: usize, b: usize| {
+        let (p, q) = (triangle[a].position, triangle[b].position);
+        ((p[0] - q[0]).powi(2) + (p[1] - q[1]).powi(2)).sqrt()
+    };
+    let longest = edge(0, 1).max(edge(1, 2)).max(edge(2, 0));
+    let by_depth = ((high / low).ln() / CELL_RATIO.ln()).ceil() as usize;
+    let by_size = (longest / CELL_PIXELS).ceil() as usize;
+    let n = by_depth.min(by_size).min(limit);
+    if n <= 1 {
+        return vec![*triangle];
+    }
+    let point = |i: usize, j: usize| {
+        let (b1, b2) = (i as f32 / n as f32, j as f32 / n as f32);
+        let weights = [1.0 - b1 - b2, b1, b2];
+        let inv_w: f32 = weights.iter().zip(&inv).map(|(w, i)| w * i).sum();
+        let mix = |value: &dyn Fn(&Vertex) -> f32| -> f32 {
+            weights
+                .iter()
+                .zip(triangle)
+                .map(|(w, v)| w * value(v))
+                .sum()
+        };
+        let uv = [0, 1].map(|axis| mix(&|v| v.uv[axis] * v.inv_w) / inv_w);
+        Vertex {
+            uv,
+            position: [0, 1, 2].map(|axis| mix(&|v| v.position[axis])),
+            rgba: triangle[0].rgba,
+            inv_w,
+        }
+    };
+    let mut parts = Vec::with_capacity(n * n);
+    for i in 0..n {
+        for j in 0..n - i {
+            parts.push([point(i, j), point(i + 1, j), point(i, j + 1)]);
+            if i + j + 1 < n {
+                parts.push([point(i + 1, j), point(i + 1, j + 1), point(i, j + 1)]);
+            }
+        }
+    }
+    parts
 }
 
 /// Packs a frame's triangles as 32-byte vertices (clip position, then atlas
@@ -679,23 +772,30 @@ pub fn build_textured(
                     + (uv[1] * placed.height as f32).clamp(0.01, placed.height as f32 - 0.01),
             ]
         };
-        for piece in cut_into_cells(triangle, source.cms, source.cmt) {
-            for pair in piece[1..].windows(2) {
-                if stats.triangles as usize >= MAX_EMITTED_TRIANGLES {
-                    stats.truncated = true;
-                    break;
+        let limit = match stats.triangles as usize {
+            0..16_384 => MAX_SPLIT,
+            16_384..24_576 => 2,
+            _ => 1,
+        };
+        for part in split_for_perspective(triangle, limit) {
+            for piece in cut_into_cells(&part, source.cms, source.cmt) {
+                for pair in piece[1..].windows(2) {
+                    if stats.triangles as usize >= MAX_EMITTED_TRIANGLES {
+                        stats.truncated = true;
+                        break;
+                    }
+                    for (position, uv) in [piece[0], pair[0], pair[1]] {
+                        push_vertex(
+                            &layout,
+                            vertices,
+                            indices,
+                            &mut count,
+                            position,
+                            to_atlas(uv),
+                        );
+                    }
+                    stats.triangles += 1;
                 }
-                for (position, uv) in [piece[0], pair[0], pair[1]] {
-                    push_vertex(
-                        &layout,
-                        vertices,
-                        indices,
-                        &mut count,
-                        position,
-                        to_atlas(uv),
-                    );
-                }
-                stats.triangles += 1;
             }
         }
         stats.textured += 1;
@@ -733,6 +833,7 @@ mod tests {
             uv: [u, v],
             position: [x, y, 0.5],
             rgba: [200, 100, 50, 255],
+            inv_w: 1.0,
         }
     }
 
@@ -748,16 +849,62 @@ mod tests {
         let mut atlas = Atlas::default();
         let a = texture(1, 32, 32, 255, 0, 0);
         let first = atlas.place_all(&[a.clone(), texture(2, 16, 16, 255, 0, 0)]);
-        assert_eq!(atlas.take_upload(), Some(0..atlas.pixels.len()));
+        assert_eq!(atlas.take_upload(), vec![0..atlas.pixels.len()]);
         let again = atlas.place_all(&[a, texture(3, 8, 8, 255, 0, 0)]);
         assert_eq!(first[0], again[0]);
-        let upload = atlas.take_upload().unwrap();
+        let uploads = atlas.take_upload();
+        assert_eq!(uploads.len(), 1);
+        let upload = &uploads[0];
         assert!(upload.len() < atlas.pixels.len() / 8);
         assert_eq!(upload.start % ROW_BYTES, 0);
         // The first texel of texture 1 landed at its placement.
         let placed = first[0].unwrap();
         let at = (placed.y as usize * ATLAS_SIZE as usize + placed.x as usize) * 4;
         assert_eq!(atlas.pixels[at..at + 3], [0, 7, 9]);
+    }
+
+    #[test]
+    fn receding_triangles_are_cut_with_perspective_correct_coordinates() {
+        let corner = |x: f32, y: f32, u: f32, inv_w: f32| Vertex {
+            uv: [u, 0.0],
+            position: [x, y, 0.5],
+            rgba: [255; 4],
+            inv_w,
+        };
+        let far = [
+            corner(0.0, 0.0, 0.0, 1.0),
+            corner(64.0, 0.0, 1.0, 0.25),
+            corner(0.0, 64.0, 0.0, 1.0),
+        ];
+        let parts = split_for_perspective(&far, MAX_SPLIT);
+        assert!(parts.len() > 4);
+        // The screen midpoint of the first edge is a quarter of the way along
+        // the texture (0.5 * 0.25 over a mean 1/w of 0.625 is 0.2).
+        let mid = parts
+            .iter()
+            .flatten()
+            .find(|v| (v.position[0] - 32.0).abs() < 1.0e-3 && v.position[1].abs() < 1.0e-3)
+            .unwrap();
+        assert!((mid.uv[0] - 0.2).abs() < 1.0e-4, "{}", mid.uv[0]);
+        let flat = [
+            corner(0.0, 0.0, 0.0, 1.0),
+            corner(64.0, 0.0, 1.0, 1.0),
+            corner(0.0, 64.0, 0.0, 1.0),
+        ];
+        assert_eq!(split_for_perspective(&flat, MAX_SPLIT).len(), 1);
+    }
+
+    #[test]
+    fn distant_changes_are_uploaded_as_separate_ranges() {
+        let mut atlas = Atlas::default();
+        atlas.take_upload();
+        atlas.place_all(&[texture(1, 16, 16, 255, 0, 0)]);
+        atlas.color_texel([200, 10, 10]);
+        let uploads = atlas.take_upload();
+        assert_eq!(uploads.len(), 2);
+        assert!(uploads[0].end < uploads[1].start);
+        assert!(uploads.iter().map(|r| r.len()).sum::<usize>() < atlas.pixels.len() / 8);
+        assert!(atlas.take_upload().is_empty());
     }
 
     #[test]
@@ -855,6 +1002,41 @@ mod tests {
             data.chunks_exact(8)
                 .any(|v| v[5] * ATLAS_SIZE as f32 >= TEXTURE_ROWS as f32)
         );
+    }
+
+    #[test]
+    fn a_thin_glyph_drawn_rotated_still_draws() {
+        // A 16x8 glyph of one-texel strokes on an 8x16 pixel quad whose u runs
+        // down the screen, as the game's dialog text is drawn.
+        let mut glyph = texture(30, 16, 8, 0, 2, 2);
+        for row in 0..8 {
+            glyph.rgba[(row * 16 + 3) * 4 + 3] = 255;
+        }
+        let corner = |x: f32, y: f32, u: f32, v: f32| {
+            let mut vertex = vertex(x, y, u, v);
+            vertex.rgba = [255; 4];
+            vertex
+        };
+        let mut frame = Frame::default();
+        frame.textures = vec![glyph];
+        frame.mesh = vec![[
+            corner(0.0, 16.0, 0.0, 1.0),
+            corner(8.0, 16.0, 0.0, 0.0),
+            corner(8.0, 0.0, 1.0, 0.0),
+        ]];
+        frame.mesh_texture = vec![0];
+        let mut atlas = Atlas::default();
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        let stats = build_textured(
+            &frame,
+            &mut atlas,
+            Some([320.0, 240.0]),
+            [640, 480],
+            &mut vertices,
+            &mut indices,
+        )
+        .unwrap();
+        assert_eq!((stats.cutouts, stats.cutouts_dropped), (1, 0));
     }
 
     #[test]

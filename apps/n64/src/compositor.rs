@@ -893,6 +893,7 @@ mod tests {
             uv: [0.0; 2],
             position: [x, y, z],
             rgba,
+            inv_w: 1.0,
         };
         let triangle = [
             vertex(0.0, 0.0, 0.25, [255, 0, 0, 255]),
@@ -941,6 +942,7 @@ mod tests {
             uv: [0.0; 2],
             position: [1.0, 1.0, 0.5],
             rgba: [1; 4],
+            inv_w: 1.0,
         };
         let triangles = vec![[vertex; 3]; MAX_TRIANGLES + 5];
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
@@ -973,11 +975,13 @@ mod tests {
             uv: [0.0; 2],
             position: [10.0, 10.0, 0.5],
             rgba: [9; 4],
+            inv_w: 1.0,
         };
         let bad = Vertex {
             uv: [0.0; 2],
             position: [f32::NAN, 0.0, 0.5],
             rgba: [9; 4],
+            inv_w: 1.0,
         };
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         build_triangles(
