@@ -2,6 +2,7 @@ use std::io;
 
 use sha2::{Digest, Sha256};
 
+pub mod atlas;
 pub mod audio;
 #[cfg(test)]
 mod bindings_config;

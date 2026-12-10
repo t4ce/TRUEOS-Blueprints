@@ -2,7 +2,9 @@
 
 mod device;
 pub mod f3d;
+pub mod f3d_combiner;
 pub mod f3d_geometry;
+pub mod f3d_texture;
 mod savestates {}
 mod ui;
 
@@ -204,6 +206,12 @@ impl Machine {
         Ok((instructions, device::vi::scanout(&self.device)))
     }
 
+    /// Records every RSP DMA read for `take_dma_trace`. Memory grows without
+    /// bound while on, so it is for short probes only.
+    pub fn trace_rsp_dma(enabled: bool) {
+        device::rsp_interface::DMA_TRACE_ON.store(enabled, std::sync::atomic::Ordering::Relaxed);
+    }
+
     pub fn take_dma_trace() -> Vec<(u32, u32, u32, Vec<u8>)> {
         std::mem::take(&mut *device::rsp_interface::DMA_TRACE.lock().unwrap())
     }
@@ -252,6 +260,7 @@ mod tests {
     #[test]
     #[ignore]
     fn dma_probe() {
+        Machine::trace_rsp_dma(true);
         use std::collections::{HashMap, HashSet};
         let rom = std::fs::read("/home/t4ce/Repositories/N64/Super Mario 64 (USA).z64").unwrap();
         let mut m = Machine::new(&rom).unwrap();
@@ -288,6 +297,18 @@ mod tests {
         let mut v: Vec<_> = shapes.into_iter().collect();
         v.sort_by_key(|(_, (_, b))| std::cmp::Reverse(*b));
         for ((dmem, len), (c, b)) in v.iter().take(14) { println!("dmem=0x{dmem:03x} len={len} count={c} bytes={b}"); }
+    }
+
+    #[test]
+    fn rsp_dma_trace_records_nothing_unless_enabled() {
+        let rom = include_bytes!("../../assets/gamejam2024.z64");
+        let mut machine = Machine::new(rom).unwrap();
+        machine.boot_to_entry(50_000_000).unwrap();
+        let mut commands = Vec::new();
+        for _ in 0..30 {
+            machine.run_frame(10_000_000, &mut commands).unwrap();
+        }
+        assert!(Machine::take_dma_trace().is_empty());
     }
 
     #[test]

@@ -95,15 +95,162 @@ The same colored-vertex package draws them as one depth-tested triangle list
 
 Limits: it assumes the original Fast3D command set (Super Mario 64), not F3DEX
 or libdragon ROMs, which show nothing and print a note after three seconds.
-Textures, fog, blending, texture rectangles, fill-rectangle effects,
-transparency, decal depth and the combiner beyond choosing shade, primitive or
-environment color are not modeled; textured surfaces draw as their shade or a
-flat gray. The lighting model is a plain ambient plus diffuse sum. Against the
+Textures, fog, blending, texture rectangles, fill-rectangle effects, decal
+depth and the combiner beyond choosing shade, primitive or environment color are
+not modeled; textured surfaces draw as their shade or a flat gray. Triangles
+whose alpha would come from a texture (cutouts such as clouds and leaves) or
+that use a translucent depth mode are left out, because without the texture they
+would draw as opaque plates. Triangles drawn without the RDP depth compare
+(backdrops and overlays) keep their painter order through a remapped depth: a
+single depth test covers the whole draw, so backdrops sit at the far plane in
+draw order and overlays at the near plane in draw order. Without that, a
+backdrop drawn first at a near depth hides everything after it. The lighting
+model is a plain ambient plus diffuse sum. Against the
 triangles the RDP really receives on Super Mario 64, the covered-pixel overlap
-is about 0.64 on average (median 0.69, 90th percentile 0.92), and only about a
-quarter of the individual triangles agree within one pixel, so treat it as a
-first approximation, not a verified renderer. It has not been run on the
-TRUEOS GPU yet.
+is 0.80 on average (median 0.84, 90th percentile 0.94) and about 75% of the
+triangles agree with an RDP triangle within one pixel, so treat it as a close
+approximation, not a verified renderer. The first rig attempts lost the device
+(see below) and then ended the app on non-finite vertices (fixed: a vertex load
+used the wrong cache slot, and triangles are now also filtered for non-finite
+positions, because the kernel rejects such a draw with `unsupported -95` and the
+app then exits). Later aborts after several minutes of play with no panic
+message were an unbounded RSP DMA trace left in the emulator, which copied about
+100 MB per 1,000 frames; it is now off unless `Machine::trace_rsp_dma` turns it
+on.
+
+### Command coverage
+
+Measured on 4,347 graphics tasks and 15.07 million display-list commands of Super
+Mario 64 (`hle_opcode_histogram`; `Config::count_opcodes`). By command count, 80%
+are fully followed, 12% partly, 7.5% are syncs that need nothing, and 0.4% are
+ignored. The share says nothing about visual weight: a few rare ignored commands
+paint pixels.
+
+| Command | Share | Status | What is and is not respected |
+| --- | ---: | --- | --- |
+| `G_TRI1` 0xbf | 46.6% | handled | Index decode, near-plane and guard-band clip, back-face culling, scissor. F3D has no `G_TRI2`; `G_QUAD` 0xb5 only counted (SM64 never uses it) |
+| `G_VTX` 0x04 | 7.4% | handled | Matrix, lighting (ambient plus diffuse), cache slots. Ignored: texgen, fog, the flag word |
+| `G_DL` 0x06, `G_ENDDL` 0xb8 | 11.3% | handled | Call and branch through the segment table, depth-limited |
+| `G_MTX` 0x01, `G_POPMTX` 0xbd | 2.8% | handled | Load, multiply, push, projection, pop |
+| `G_SETTIMG` 0xfd, `G_SETTILE` 0xf5, `G_SETTILESIZE` 0xf2, `G_LOADBLOCK` 0xf3 | 11.2% | handled | Source in RDRAM, tile size, format and size, clamp/mirror/wrap. TMEM is not modeled: the decode reads the loaded RDRAM bytes |
+| `G_LOADTILE` 0xf4, `G_LOADTLUT` 0xf0 | 0% | handled, unexercised | SM64 never issues them, so the palette path is only unit-tested |
+| `G_SETPRIMCOLOR` 0xfa, `G_SETENVCOLOR` 0xfb, `G_SETSCISSOR` 0xed | 0.4% | handled | Used as combiner inputs and as the clip rectangle |
+| `G_TEXRECT` 0xe4, `G_TEXRECTFLIP` 0xe5 | 0.2% | handled | Two triangles; copy-mode steps and the extra pixel. Needs `Config::textures` |
+| `G_MOVEMEM` 0x03 | 3.3% | partial | Viewport and light slots yes; look-at and other targets ignored |
+| `G_SETCOMBINE` 0xfc | 2.2% | partial | Only which source colors the triangle (shade, primitive, environment, texture). No combiner arithmetic, no alpha combine, no second cycle |
+| `G_TEXTURE` 0xbb | 2.1% | partial | Scales, tile, enable. Mipmap level and detail ignored |
+| `G_SETGEOMETRYMODE` 0xb7, `G_CLEARGEOMETRYMODE` 0xb6 | 2.6% | partial | Cull front/back, lighting, smooth vs flat shading respected. Texgen, fog and the z-buffer bit are not |
+| `G_SETOTHERMODE_L` 0xb9 | 0.7% | partial | Depth compare, alpha compare, coverage-times-alpha and the translucent depth mode. The blender is ignored, so there is no blending |
+| `G_SETOTHERMODE_H` 0xba | 0.6% | partial | Cycle type and texture-LUT type only. Filtering, perspective correction and dither are ignored |
+| `G_MOVEWORD` 0xbc | 0.5% | partial | Segment base and light count; fog, clip ratio and other words ignored |
+| `G_FILLRECT` 0xf6, `G_SETFILLCOLOR` 0xf7 | 0.2% | **ignored** | Screen clears, letterboxes and flat backdrops. The background stays black instead of the clear color |
+| `G_SETBLENDCOLOR` 0xf9 | 0.0% | **ignored** | Blender input; there is no blender |
+| `G_SETCIMG` 0xff, `G_SETZIMG` 0xfe | 0.1% | **ignored** | Framebuffer and depth targets. A game that renders to a texture or copies its framebuffer shows nothing of that |
+| `G_RDPHALF_1` 0xb4 | 0.2% | **ignored** | Second word of the branch commands |
+| `G_RDPPIPESYNC`, `G_RDPLOADSYNC`, `G_RDPTILESYNC`, `G_RDPFULLSYNC` 0xe7, 0xe6, 0xe8, 0xe9 | 7.5% | not needed | Ordering barriers on hardware |
+
+The biggest visible gaps are therefore not in this table's heavy rows: fill
+rectangles (clear colors), blending, the combiner's arithmetic and framebuffer
+targets (the paused 3D scene is a framebuffer the game does not redraw). Texgen
+and fog never occur in the scenes measured; other games will differ.
+
+### Textures (host-verified, not on the GPU yet)
+
+`f3d_texture` follows the commands that decide what a tile holds
+(`G_SETTIMG`, `G_SETTILE`, `G_SETTILESIZE`, the loads, `G_LOADTLUT`, the
+texture-LUT mode and `G_TEXTURE`) and decodes the bound tile to RGBA8 straight
+from the RDRAM the load read, without modeling TMEM. It handles RGBA16/32, CI4/8
+through the loaded palette, IA4/8/16 and I4/8. Textured triangles carry unwrapped
+texture coordinates; `Frame::textures` holds each distinct texture once per
+frame with a content hash, and `Frame::mesh_texture` names the texture of each
+triangle, so an uploader can keep textures resident and only write new ones.
+Decoding is off unless `Config::textures` is set (about 0.3 ms a frame on the
+host) because nothing on the GPU consumes it yet. Host renders of Super Mario 64
+with the decoded textures (`N64_DUMP=1200,3000 ... hle_render`, which writes
+`/tmp/hle_frame_N.ppm`; set `N64_UNTEXTURED` to compare) show Peach's letter, the
+castle bricks and roof, sky, water and the courtyard correctly.
+
+Texture rectangles (`G_TEXRECT`, `G_TEXRECTFLIP`) become two textured triangles
+with the start coordinates and per-pixel steps of the two words that follow the
+command (copy mode includes the last pixel and steps four pixels per texel step).
+Glyphs, the HUD icons and the PAUSE text are drawn this way, and the drop
+shadows of Mario and the trees are textured two-triangle quads whose alpha comes
+from the texture, so a bound texture also lifts the exclusion of
+translucent-mode and texture-alpha triangles. The host render discards texels
+below half alpha; blending is not modeled. While the game is paused it does not
+redraw the 3D scene, so only the PAUSE text appears on a blank background: the
+real console keeps showing the last framebuffer.
+
+What the kernel's textured Voxy shader (package 1, nearest-clamp RGBA8, up to
+4096x4096, one buffer with only the MAP_WRITE usage, kernel validation limited to
+ADL-S 8086:4680 rev 0C) leaves open for the GPU step: it samples the texture and
+does not modulate by vertex color, so N64 lighting on textured surfaces is lost;
+there is no repeat or mirror addressing, so tiled textures must be expanded or
+split on the CPU; and texels with alpha 0 cannot be discarded, so cutouts need
+the alpha-aware approach. A resident atlas keyed by content hash fits its
+"updates retired in place" contract: one atlas buffer created once, new textures
+written into free tiles, UVs remapped per triangle.
+
+#### `tex`: first GPU texture step (untested on the GPU)
+
+Enter `tex` (not the default; `tris` and `lines` leave it) to draw through that
+textured package with one 1024x1024 atlas (`atlas.rs`, 4 MB). It follows the
+contract of the `trueos-wgpu` reference consumer: one atlas buffer with only the
+MAP_WRITE usage, one complete write before the first draw, then dirty-row writes,
+nearest-clamp sampling, one depth-tested draw. Textures are placed once by
+content hash on shelves; an overflow empties the atlas and places the frame again.
+Wrap and mirror are expanded by cutting each triangle along the integer
+texture-coordinate grid (at most 16 cells per axis, else clamp). A triangle
+without a texture samples a flat-color texel from a static 5-bit-per-channel
+table in the bottom 32 rows, using the average of its vertex colors.
+
+Consequences of the package, all visible in the host render
+(`hle_atlas_render`, which rasterizes the packed stream with nearest-clamp
+sampling): the package takes no vertex color, so shading is one color per
+triangle (Mario and other smooth-shaded geometry is flat shaded), and it cannot
+draw alpha. Four things stand in for what it lacks:
+
+- Shade-modulated textures (the title logo's colored letters, lit ground) are
+  uploaded as tinted copies: the combiner's tint for the triangle, quantized to
+  4 bits per channel, multiplies the texels once into the atlas
+  (`Atlas::tinted`). Each texture gets up to 16 variants and none are made once
+  the atlas is three-quarters full; after that the nearest existing tint is used.
+
+- The RDP combiner (`f3d_combiner.rs`, `(A-B)*C+D` over two cycles) is evaluated
+  per triangle. Plain textures and modulate-by-shade combiners sample the atlas;
+  forms the package cannot express (for example the shine pass on Mario's face,
+  `shade + texel`) get a flat color from the texture average instead of a wrong
+  sample. A triangle with no texture in its combiner is flat colored.
+- Textures with non-opaque texels (tree foliage, glyphs, shadows) are drawn as
+  flat-colored runs of opaque texels, averaged in blocks that adapt to the
+  on-screen texel density (`MIN_BLOCK_PIXELS`, `MAX_BLOCK_TEXELS` in `atlas.rs`).
+  This costs geometry, up to the 32,768-triangle cap; the host SM64 samples stay
+  around 11-14K and are not truncated.
+- Anything still over budget is dropped and counted: `tex_cutouts` (drawn as
+  runs) and `PackStats::cutouts_dropped`/`truncated` in the host probes, plus
+  `tex_flat`, `tex_textured` and `mode=tex` in the `n64-perf` records.
+
+If the kernel refuses the draw the app ends with its
+error in the host log, as for any other render error. The kernel's textured
+package is validated only on ADL-S 8086:4680 rev 0C, which is the rig.
+
+Kernels before the fixed-size triangle stream created it exactly as large as its
+first draw and reallocated it whenever a later draw needed more. Every such reallocation seen so far faults the GPU
+(`physical-context-fault=memory-cat`, then `device-lost -32`, then
+`eject rejected reason=vgpu-storage-quarantined` until reset). The kernel now sizes
+the triangle stream from the whole buffer budget like the line stream. For older
+kernels the app also stays clear of it: the first `tris` draw is an
+all-degenerate frame of 98,304 vertices that creates the stream at full size,
+and later frames are truncated to 32,768 triangles so none can grow it.
+
+Telltale in the rig log (strip ANSI, search `voxy-wgpu: phase=stream-resident`):
+a healthy device logs one allocation per topology (`capacity=1048578` for
+lines, `capacity=98304` for triangles). A failing one logs a small
+`capacity=N`, then `capacity=N+3` (the next multiple of three) with a new
+`vb_gpu` address, followed within a few lines by `phase=failed`,
+`resident-scene-geometry-incomplete` and the `memory-cat` fault. The same
+signature occurred in lines mode before the line stream was made fixed-size
+(`capacity=1536`, then `1539`).
 
 Four ignored probes need a user-supplied ROM and take seconds with `--release`.
 Run them from a directory outside the repository, as for the other host tests:

@@ -18,6 +18,7 @@ pub enum Command {
     Select(usize),
     Lines,
     Triangles,
+    Textured,
     Help,
     Empty,
     Invalid,
@@ -29,6 +30,7 @@ pub fn parse_command(line: &str) -> Command {
         "list" => Command::List,
         "lines" => Command::Lines,
         "tris" => Command::Triangles,
+        "tex" => Command::Textured,
         "help" | "?" => Command::Help,
         number if number.len() == 1 && (b'1'..=b'9').contains(&number.as_bytes()[0]) => {
             Command::Select(usize::from(number.as_bytes()[0] - b'1'))
@@ -214,6 +216,7 @@ mod tests {
     fn commands_are_bounded_and_only_accept_one_digit() {
         assert_eq!(parse_command("list"), Command::List);
         assert_eq!(parse_command("tris"), Command::Triangles);
+        assert_eq!(parse_command("tex"), Command::Textured);
         assert_eq!(parse_command(" lines "), Command::Lines);
         assert_eq!(parse_command(" 9 "), Command::Select(8));
         assert_eq!(parse_command("1"), Command::Select(0));

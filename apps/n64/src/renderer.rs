@@ -1,3 +1,4 @@
+use n64::atlas;
 use n64::compositor::{self, ColorRange};
 use trueos::{
     clock,
@@ -33,11 +34,20 @@ impl From<UiError> for RenderError {
     }
 }
 
+/// The textured colored-vertex package with its own stream buffers and the atlas.
+struct Textured {
+    pipeline: RenderPipeline,
+    buffers: (Buffer, Buffer),
+    atlas: Buffer,
+}
+
 pub(crate) struct Renderer {
     device: Device,
     queue: Queue,
     pipeline: RenderPipeline,
     colored_buffers: Option<(Buffer, Buffer)>,
+    triangle_stream_primed: bool,
+    textured: Option<Textured>,
     vertices: Option<(Buffer, usize)>,
     indices: Option<(Buffer, usize)>,
 }
@@ -92,6 +102,8 @@ impl Renderer {
             queue,
             pipeline,
             colored_buffers,
+            triangle_stream_primed: false,
+            textured: None,
             vertices: None,
             indices: None,
         })
@@ -146,6 +158,8 @@ impl Renderer {
                 vertices,
                 indices,
                 vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
+                self.pipeline,
+                None,
             );
         }
         let started = clock::monotonic_nanos();
@@ -264,12 +278,110 @@ impl Renderer {
         let buffers = self
             .colored_buffers
             .ok_or(RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
+        if !self.triangle_stream_primed {
+            let (mut prime_vertices, mut prime_indices) = (Vec::new(), Vec::new());
+            compositor::prime_triangle_stream(&mut prime_vertices, &mut prime_indices);
+            self.draw_colored(
+                frame,
+                buffers,
+                &prime_vertices,
+                &prime_indices,
+                vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                self.pipeline,
+                None,
+            )?;
+            self.triangle_stream_primed = true;
+        }
         self.draw_colored(
             frame,
             buffers,
             vertices,
             indices,
             vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            self.pipeline,
+            None,
+        )
+    }
+
+    pub(crate) fn textured_ready(&self) -> bool {
+        self.textured.is_some()
+    }
+
+    /// Creates the textured pipeline, its stream buffers and the atlas buffer.
+    /// The atlas buffer must have only the map-write usage.
+    pub(crate) fn enable_textured(&mut self) -> Result<(), RenderError> {
+        if self.textured.is_some() {
+            return Ok(());
+        }
+        let shader = self
+            .device
+            .create_shader_module(vgpu::SHADER_PACKAGE_VOXY_HEADLESS_TEXTURE_FNV1A64)
+            .map_err(RenderError::Gpu)?;
+        let pipeline = self
+            .device
+            .create_render_pipeline(shader, 32, 0)
+            .map_err(RenderError::Gpu);
+        self.device
+            .destroy_shader_module(shader)
+            .map_err(RenderError::Gpu)?;
+        let pipeline = pipeline?;
+        let atlas_bytes = (atlas::ATLAS_SIZE * atlas::ATLAS_SIZE * 4) as usize;
+        self.textured = Some(Textured {
+            pipeline,
+            buffers: (
+                self.device
+                    .create_buffer(
+                        compositor::COLORED_VERTEX_BUDGET,
+                        vgpu::BUFFER_USAGE_VERTEX | vgpu::BUFFER_USAGE_MAP_WRITE,
+                    )
+                    .map_err(RenderError::Gpu)?,
+                self.device
+                    .create_buffer(
+                        compositor::COLORED_INDEX_BUDGET,
+                        vgpu::BUFFER_USAGE_INDEX | vgpu::BUFFER_USAGE_MAP_WRITE,
+                    )
+                    .map_err(RenderError::Gpu)?,
+            ),
+            atlas: self
+                .device
+                .create_buffer(atlas_bytes, vgpu::BUFFER_USAGE_MAP_WRITE)
+                .map_err(RenderError::Gpu)?,
+        });
+        Ok(())
+    }
+
+    /// One depth-tested triangle draw sampling the atlas. New atlas texels are
+    /// written first: the whole atlas before its first draw, then dirty rows.
+    pub(crate) fn draw_textured(
+        &mut self,
+        frame: &mut Frame,
+        vertices: &[u8],
+        indices: &[u8],
+        atlas: &mut atlas::Atlas,
+    ) -> Result<DrawTiming, RenderError> {
+        let textured = self
+            .textured
+            .as_ref()
+            .ok_or(RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
+        let (pipeline, buffers, atlas_buffer) =
+            (textured.pipeline, textured.buffers, textured.atlas);
+        if let Some(range) = atlas.take_upload() {
+            let written = self
+                .device
+                .write_buffer(atlas_buffer, range.start, &atlas.pixels[range.clone()])
+                .map_err(RenderError::Gpu)?;
+            if written != range.len() {
+                return Err(RenderError::Gpu(vgpu::ERR_IO));
+            }
+        }
+        self.draw_colored(
+            frame,
+            buffers,
+            vertices,
+            indices,
+            vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+            pipeline,
+            Some((atlas_buffer, atlas::ATLAS_SIZE)),
         )
     }
 
@@ -280,6 +392,8 @@ impl Renderer {
         vertices: &[u8],
         indices: &[u8],
         topology: u32,
+        pipeline: RenderPipeline,
+        sampled: Option<(Buffer, u32)>,
     ) -> Result<DrawTiming, RenderError> {
         let started = clock::monotonic_nanos();
         if !indices.is_empty() {
@@ -315,7 +429,7 @@ impl Renderer {
                 self.device.submit_ui4_indexed(
                     self.queue,
                     surface,
-                    self.pipeline,
+                    pipeline,
                     vertex_buffer,
                     index_buffer,
                     IndexedDraw {
@@ -323,6 +437,10 @@ impl Renderer {
                         index_count,
                         clear_rgba8_srgb: clear,
                         topology,
+                        sampled_texture: sampled.map_or(0, |(buffer, _)| buffer.raw()),
+                        texture_width: sampled.map_or(0, |(_, size)| size),
+                        texture_height: sampled.map_or(0, |(_, size)| size),
+                        texture_pitch: sampled.map_or(0, |(_, size)| size * 4),
                         ..Default::default()
                     },
                 )

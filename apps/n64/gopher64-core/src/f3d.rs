@@ -5,7 +5,10 @@
 //! triangle counts. Nothing here changes emulation. Vertex, matrix and display
 //! list addresses are resolved through the segment table the list itself sets.
 
-use crate::f3d_geometry::{Geometry, Triangle, decode_matrix};
+use crate::f3d_geometry::{
+    Geometry, NO_TEXTURE, TextureBinding, Triangle, Vertex, decode_matrix, painter_depth,
+};
+use crate::f3d_texture::{Texture, TextureState};
 
 pub const TASK_OFFSET: usize = 0xFC0;
 const TASK_TYPE_GRAPHICS: u32 = 1;
@@ -15,6 +18,7 @@ const MAX_COMMANDS_PER_TASK: u32 = 1 << 20;
 const MAX_CALL_DEPTH: usize = 18;
 const MAX_RECORDS: usize = 1 << 16;
 const MAX_MESH_TRIANGLES: usize = 1 << 17;
+const MAX_FRAME_TEXTURES: usize = 256;
 const RDRAM_ADDRESS_MASK: u32 = 0x00ff_ffff;
 
 const G_MTX: u8 = 0x01;
@@ -73,6 +77,11 @@ pub struct Config {
     pub clip_to_scissor: bool,
     /// Guard band in units of w; `f32::INFINITY` disables x/y clipping.
     pub clip_ratio: f32,
+    /// Decode the tiles triangles sample into `Frame::textures`. Off by
+    /// default: nothing consumes them yet, and decoding costs about 0.3 ms a frame.
+    pub textures: bool,
+    /// Count commands per opcode into `Frame::opcode_counts`, for probes.
+    pub count_opcodes: bool,
 }
 
 impl Default for Config {
@@ -81,6 +90,8 @@ impl Default for Config {
             front_positive: Some(false),
             clip_to_scissor: true,
             clip_ratio: 1.0,
+            textures: false,
+            count_opcodes: false,
         }
     }
 }
@@ -103,9 +114,21 @@ pub struct Frame {
     pub truncated: bool,
     /// Screen-space triangles the RSP would have sent to the RDP, in order.
     pub mesh: Vec<Triangle>,
+    /// Index into `textures` for each mesh triangle, `NO_TEXTURE` for none.
+    pub mesh_texture: Vec<u16>,
+    /// The RDP other-modes low word in force for each mesh triangle (render
+    /// mode: depth, alpha compare, blending).
+    pub mesh_mode: Vec<u32>,
+    /// Combiner of each mesh triangle, an index into `combiners`.
+    pub mesh_combiner: Vec<u16>,
+    pub combiners: Vec<crate::f3d_combiner::Combiner>,
+    /// Textures the mesh samples, deduplicated by content within the frame.
+    pub textures: Vec<Texture>,
     pub culled: u32,
     pub rejected: u32,
-    pub reasons: [u32; 5],
+    pub reasons: [u32; 6],
+    /// Commands seen per opcode (256 entries) when `Config::count_opcodes` is on.
+    pub opcode_counts: Vec<u32>,
     pub config: Config,
 }
 
@@ -130,9 +153,146 @@ struct Walker<'a> {
     segments: [u32; 16],
     budget: u32,
     geometry: Geometry,
+    tested: Vec<bool>,
+    texture_state: TextureState,
+    /// Texture binding must be recomputed before the next triangle.
+    texture_dirty: bool,
+    decode_textures: bool,
+    count_opcodes: bool,
 }
 
 impl Walker<'_> {
+    /// `G_TEXRECT`: two triangles over the rectangle, sampling the tile in
+    /// `w1` with the start coordinates and per-pixel steps of the two words that
+    /// follow the command.
+    fn texture_rectangle(
+        &mut self,
+        [w0, w1]: [u32; 2],
+        start: u32,
+        steps: u32,
+        flip: bool,
+        frame: &mut Frame,
+    ) {
+        if frame.mesh.len() + 2 > MAX_MESH_TRIANGLES {
+            frame.truncated = true;
+            return;
+        }
+        let tile_index = ((w1 >> 24) & 7) as usize;
+        let Some(texture) = self.texture_state.decode_tile(self.rdram, tile_index) else {
+            return;
+        };
+        let tile = self.texture_state.tiles[tile_index];
+        let id = match frame
+            .textures
+            .iter()
+            .position(|known| known.hash == texture.hash)
+        {
+            Some(index) => index,
+            None if frame.textures.len() < MAX_FRAME_TEXTURES => {
+                frame.textures.push(texture.clone());
+                frame.textures.len() - 1
+            }
+            None => return,
+        };
+        // Copy and fill mode include the last pixel, and copy mode steps four
+        // pixels per texel step.
+        let cycle = self.texture_state.cycle_type();
+        let extra = if cycle >= 2 { 1.0 } else { 0.0 };
+        let divisor = if cycle == 2 { 4.0 } else { 1.0 };
+        let (x1, y1) = (
+            ((w0 >> 12) & 0xfff) as f32 / 4.0 + extra,
+            (w0 & 0xfff) as f32 / 4.0 + extra,
+        );
+        let (x0, y0) = (((w1 >> 12) & 0xfff) as f32 / 4.0, (w1 & 0xfff) as f32 / 4.0);
+        let (s0, t0) = (
+            f32::from((start >> 16) as i16) / 32.0,
+            f32::from(start as i16) / 32.0,
+        );
+        let (dsdx, dtdy) = (
+            f32::from((steps >> 16) as i16) / 1024.0 / divisor,
+            f32::from(steps as i16) / 1024.0,
+        );
+        let (width, height) = (texture.width as f32, texture.height as f32);
+        // A rectangle has no shade; white makes shade-modulated combinations
+        // plain decals.
+        let color = [255; 4];
+        let corner = |x: f32, y: f32| {
+            let (dx, dy) = (x - x0, y - y0);
+            let (s, t) = if flip {
+                (s0 + dsdx * dy, t0 + dtdy * dx)
+            } else {
+                (s0 + dsdx * dx, t0 + dtdy * dy)
+            };
+            Vertex {
+                uv: [
+                    (s - tile.sl as f32 / 4.0) / width,
+                    (t - tile.tl as f32 / 4.0) / height,
+                ],
+                position: [x, y, 0.0],
+                rgba: color,
+            }
+        };
+        let (a, b, c, d) = (
+            corner(x0, y0),
+            corner(x1, y0),
+            corner(x1, y1),
+            corner(x0, y1),
+        );
+        let combiner = self.combiner_index(frame);
+        for triangle in [[a, b, c], [a, c, d]] {
+            frame.mesh.push(triangle);
+            self.tested.push(false);
+            frame.mesh_texture.push(id as u16);
+            frame.mesh_mode.push(self.geometry.other_mode_low());
+            frame.mesh_combiner.push(combiner);
+        }
+    }
+
+    /// Index of the current combiner in `frame.combiners`, added if new.
+    fn combiner_index(&self, frame: &mut Frame) -> u16 {
+        let combiner = self.geometry.combiner(self.texture_state.cycle_type() == 1);
+        match frame.combiners.iter().position(|known| *known == combiner) {
+            Some(index) => index as u16,
+            None => {
+                frame.combiners.push(combiner);
+                (frame.combiners.len() - 1) as u16
+            }
+        }
+    }
+
+    /// Rebinds the tile `G_TEXTURE` selected, decoding it if it is new.
+    fn bind_texture(&mut self, frame: &mut Frame) {
+        self.texture_dirty = false;
+        self.geometry.texture = None;
+        let state = &self.texture_state;
+        if !state.enabled || !self.decode_textures {
+            return;
+        }
+        let Some(texture) = state.decode(self.rdram) else {
+            return;
+        };
+        let tile = state.tiles[state.tile];
+        let id = match frame
+            .textures
+            .iter()
+            .position(|known| known.hash == texture.hash)
+        {
+            Some(index) => index,
+            None if frame.textures.len() < MAX_FRAME_TEXTURES => {
+                frame.textures.push(texture.clone());
+                frame.textures.len() - 1
+            }
+            None => return,
+        };
+        self.geometry.texture = Some(TextureBinding {
+            id: id as u16,
+            width: texture.width as f32,
+            height: texture.height as f32,
+            scale: state.scale.map(|value| value as f32 / 65536.0),
+            origin: [tile.sl as f32 / 4.0, tile.tl as f32 / 4.0],
+        });
+    }
+
     fn words<const N: usize>(&self, address: u32) -> Option<[u32; N]> {
         let mut out = [0u32; N];
         for (index, word) in out.iter_mut().enumerate() {
@@ -169,6 +329,12 @@ impl Walker<'_> {
             address = address.wrapping_add(8);
             frame.commands += 1;
             let opcode = (w0 >> 24) as u8;
+            if self.count_opcodes {
+                if frame.opcode_counts.is_empty() {
+                    frame.opcode_counts = vec![0; 256];
+                }
+                frame.opcode_counts[usize::from(opcode)] += 1;
+            }
             match opcode {
                 G_ENDDL => return,
                 G_DL => {
@@ -242,8 +408,8 @@ impl Walker<'_> {
                         Some(_) => frame.truncated = true,
                         None => frame.unresolved += 1,
                     }
-                    // The cache slot field holds first + count modulo 16.
-                    let first = (((w0 >> 16) & 0xf) + 16 - count % 16) as usize % 16;
+                    // Bits 16..19 are the first cache slot; SM64 loads at slot 0.
+                    let first = ((w0 >> 16) & 0xf) as usize;
                     let mut vertices = [[0u32; 4]; 16];
                     let mut complete = true;
                     for (index, vertex) in vertices.iter_mut().take(count as usize).enumerate() {
@@ -257,12 +423,44 @@ impl Walker<'_> {
                             .load_vertices(first, &vertices[..count as usize]);
                     }
                 }
+                0xe4 | 0xe5 => {
+                    frame.rdp_commands += 1;
+                    let flip = opcode == 0xe5;
+                    let (Some(half_a), Some(half_b)) = (
+                        read_word(self.rdram, address.wrapping_add(4)),
+                        read_word(self.rdram, address.wrapping_add(12)),
+                    ) else {
+                        frame.unresolved += 1;
+                        return;
+                    };
+                    address = address.wrapping_add(16);
+                    frame.commands += 2;
+                    if self.decode_textures {
+                        self.texture_rectangle([w0, w1], half_a, half_b, flip, frame);
+                    }
+                }
                 G_TRI1 => {
                     frame.triangles += 1;
                     let index = |shift: u32| ((w1 >> shift) & 0xff) as usize / 10;
                     if frame.mesh.len() < MAX_MESH_TRIANGLES {
-                        self.geometry
-                            .triangle([index(16), index(8), index(0)], &mut frame.mesh);
+                        if self.texture_dirty {
+                            self.bind_texture(frame);
+                        }
+                        let before = frame.mesh.len();
+                        self.geometry.triangle(
+                            [index(16), index(8), index(0)],
+                            &mut frame.mesh,
+                            &mut self.tested,
+                            &mut frame.mesh_texture,
+                        );
+                        let mode = self.geometry.other_mode_low();
+                        frame
+                            .mesh_mode
+                            .extend(std::iter::repeat_n(mode, frame.mesh.len() - before));
+                        let combiner = self.combiner_index(frame);
+                        frame
+                            .mesh_combiner
+                            .extend(std::iter::repeat_n(combiner, frame.mesh.len() - before));
                     } else {
                         frame.truncated = true;
                     }
@@ -276,7 +474,41 @@ impl Walker<'_> {
                 G_SETGEOMETRYMODE => self.geometry.set_geometry_mode(w1, 0),
                 G_CLEARGEOMETRYMODE => self.geometry.set_geometry_mode(0, w1),
                 G_MOVEWORD | G_MOVEMEM => {}
-                0xb0..=0xb4 | 0xb9..=0xbb | 0xbe | 0xaf | 0x00 => {}
+                0xb9 => self.geometry.set_other_mode_low(w0, w1),
+                0xba => {
+                    self.texture_state.set_other_mode_high(w0, w1);
+                    self.texture_dirty = true;
+                }
+                0xbb => {
+                    self.texture_state.set_texture(w0, w1);
+                    self.texture_dirty = true;
+                }
+                0xfd => {
+                    frame.rdp_commands += 1;
+                    let address = self.resolve(w1);
+                    self.texture_state.set_image(w0, w1, address);
+                }
+                0xf5 => {
+                    frame.rdp_commands += 1;
+                    self.texture_state.set_tile(w0, w1);
+                    self.texture_dirty = true;
+                }
+                0xf2 => {
+                    frame.rdp_commands += 1;
+                    self.texture_state.set_tile_size(w0, w1);
+                    self.texture_dirty = true;
+                }
+                0xf3 | 0xf4 => {
+                    frame.rdp_commands += 1;
+                    self.texture_state.load(w1);
+                    self.texture_dirty = true;
+                }
+                0xf0 => {
+                    frame.rdp_commands += 1;
+                    self.texture_state.load_tlut(self.rdram, w1);
+                    self.texture_dirty = true;
+                }
+                0xb0..=0xb4 | 0xbe | 0xaf | 0x00 => {}
                 G_SETSCISSOR => {
                     frame.rdp_commands += 1;
                     self.geometry.set_scissor([w0, w1]);
@@ -337,11 +569,18 @@ impl Frame {
             segments: [0; 16],
             budget: MAX_COMMANDS_PER_TASK,
             geometry: Geometry::default(),
+            tested: Vec::new(),
+            texture_state: TextureState::default(),
+            texture_dirty: true,
+            decode_textures: self.config.textures,
+            count_opcodes: self.config.count_opcodes,
         };
+        let first_triangle = self.mesh.len();
         walker.geometry.front_positive = self.config.front_positive;
         walker.geometry.clip_to_scissor = self.config.clip_to_scissor;
         walker.geometry.clip_ratio = self.config.clip_ratio;
         walker.walk(self, data & RDRAM_ADDRESS_MASK, 0);
+        painter_depth(&mut self.mesh[first_triangle..], &walker.tested);
         self.culled += walker.geometry.culled;
         self.rejected += walker.geometry.rejected;
         for (total, count) in self.reasons.iter_mut().zip(walker.geometry.reasons) {
@@ -421,6 +660,70 @@ mod tests {
         frame.observe_task(&task(0x1000), &mem);
         assert!(frame.unresolved > 0 && frame.truncated);
         assert_eq!(frame.vertices.len(), 0);
+    }
+
+    #[test]
+    fn vertex_loads_start_at_the_slot_in_bits_16_to_19() {
+        let mem = rdram(&[
+            // Three vertices (x, y in the first word, z in the second).
+            (0x2000, 0x0000_0000),
+            (0x2010, 0x0001_0000),
+            (0x2020, 0x0000_0001),
+            // Load 3 at slot 0, then one triangle over slots 0..2 (indices x10).
+            (0x1000, 0x0420_0030),
+            (0x1004, 0x0000_2000),
+            (0x1008, 0xbf00_0000),
+            (0x100c, 0x0000_0a14),
+            (0x1010, 0xb800_0000),
+        ]);
+        let mut frame = Frame::default();
+        frame.observe_task(&task(0x1000), &mem);
+        assert_eq!(
+            (frame.triangles, frame.mesh.len(), frame.reasons[0]),
+            (1, 1, 0)
+        );
+    }
+
+    #[test]
+    fn texture_rectangles_become_two_textured_triangles() {
+        let mem = rdram(&[
+            // A 2x2 RGBA16 texture.
+            (0x3000, 0xf801_07c1),
+            (0x3004, 0x003f_ffff),
+            // SETTIMG, SETTILE (tile 1), SETTILESIZE, LOADBLOCK.
+            (0x1000, 0xfd10_8001),
+            (0x1004, 0x0000_3000),
+            (0x1008, 0xf510_0200),
+            (0x100c, 0x0100_0000),
+            (0x1010, 0xf200_0000),
+            (0x1014, 0x0100_4004),
+            (0x1018, 0xf300_0000),
+            (0x101c, 0x0100_0000),
+            // TEXRECT (10,20)-(14,22), then the start and step words.
+            (0x1020, 0xe400_0000 | (14 * 4) << 12 | 22 * 4),
+            (0x1024, 0x0100_0000 | (10 * 4) << 12 | 20 * 4),
+            (0x1028, 0xb300_0000),
+            (0x102c, 0x0000_0000),
+            (0x1030, 0xb400_0000),
+            (0x1034, 512 << 16 | 512),
+            (0x1038, 0xb800_0000),
+        ]);
+        let mut frame = Frame::default();
+        frame.config.textures = true;
+        frame.observe_task(&task(0x1000), &mem);
+        assert_eq!((frame.mesh.len(), frame.textures.len()), (2, 1));
+        assert_eq!(frame.mesh_texture, [0, 0]);
+        let [a, b, c] = frame.mesh[0];
+        assert_eq!(
+            [a.position, b.position, c.position].map(|p| [p[0], p[1]]),
+            [[10.0, 20.0], [14.0, 20.0], [14.0, 22.0]]
+        );
+        assert_eq!([a.uv, b.uv, c.uv], [[0.0, 0.0], [1.0, 0.0], [1.0, 0.5]]);
+        assert_eq!(frame.unresolved, 0);
+        // Without decoding enabled the rectangle is skipped, not misdrawn.
+        let mut skipped = Frame::default();
+        skipped.observe_task(&task(0x1000), &mem);
+        assert!(skipped.mesh.is_empty());
     }
 
     #[test]

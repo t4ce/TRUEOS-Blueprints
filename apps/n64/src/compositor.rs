@@ -9,13 +9,19 @@ use crate::edge_geometry::{LINE_INDICES, edge_points};
 const MAX_BUFFERS: usize = 32;
 const MAX_LINES: usize = 524_288;
 pub const COLORED_CAMERA_BYTES: usize = 80;
-const COLORED_VERTEX_STRIDE: usize = 32;
-const COLORED_INDEX_STRIDE: usize = 4;
+pub(crate) const COLORED_VERTEX_STRIDE: usize = 32;
+pub(crate) const COLORED_INDEX_STRIDE: usize = 4;
 pub const COLORED_VERTEX_BUDGET: usize =
     COLORED_CAMERA_BYTES + MAX_LINES * 2 * COLORED_VERTEX_STRIDE;
 pub const COLORED_INDEX_BUDGET: usize = MAX_LINES * 2 * COLORED_INDEX_STRIDE;
 
-pub const MAX_TRIANGLES: usize = 1 << 17;
+/// Vertices the kernel's triangle stream is created with. The stream is keyed
+/// by topology and, unlike the line stream, is sized to its first draw and
+/// reallocated when a later draw needs more. Every reallocation seen so far
+/// faults the GPU, so the stream is created at this size once and frames are
+/// truncated to it.
+pub const TRIANGLE_STREAM_CAPACITY: usize = 98_304;
+pub const MAX_TRIANGLES: usize = TRIANGLE_STREAM_CAPACITY / 3;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
@@ -38,7 +44,8 @@ pub fn batch_end(start: usize, total: usize) -> usize {
         .min(total)
 }
 
-fn fit_transform(
+/// Scale and offset that fit the source extent into the output, centered.
+pub(crate) fn fit_transform(
     lines: &[Line],
     source_extent: Option<[f32; 2]>,
     output_extent: [u32; 2],
@@ -190,9 +197,7 @@ pub fn build_triangles(
     vertices: &mut Vec<u8>,
     indices: &mut Vec<u8>,
 ) -> io::Result<()> {
-    if triangles.len() > MAX_TRIANGLES {
-        return Err(io::Error::other("triangle count exceeds limit"));
-    }
+    let triangles = &triangles[..triangles.len().min(MAX_TRIANGLES)];
     let transform = fit_transform(&[], source_extent, output_extent)?;
     vertices.clear();
     indices.clear();
@@ -211,9 +216,24 @@ pub fn build_triangles(
     for value in camera {
         vertices.extend_from_slice(&value.to_le_bytes());
     }
-    for (index, triangle) in triangles.iter().enumerate() {
+    // The kernel rejects a draw holding any non-finite float, which would end
+    // the app, so a triangle with one is dropped here instead.
+    let finite = |triangle: &&Triangle| {
+        triangle
+            .iter()
+            .all(|vertex| vertex.position.iter().all(|value| value.is_finite()))
+    };
+    for (index, triangle) in triangles.iter().filter(finite).enumerate() {
         for (corner, vertex) in triangle.iter().enumerate() {
-            let rgba = vertex.rgba.map(|value| f32::from(value) / 255.0);
+            // Blending is not modeled, and the display treats alpha as window
+            // transparency, so a vertex alpha of zero would punch a hole in the
+            // frame. Every triangle is opaque.
+            let rgba = [
+                f32::from(vertex.rgba[0]) / 255.0,
+                f32::from(vertex.rgba[1]) / 255.0,
+                f32::from(vertex.rgba[2]) / 255.0,
+                1.0,
+            ];
             for value in [
                 (offset_x + vertex.position[0] * scale) / output_width as f32 * 2.0 - 1.0,
                 1.0 - (offset_y + vertex.position[1] * scale) / output_height as f32 * 2.0,
@@ -230,6 +250,21 @@ pub fn build_triangles(
         }
     }
     Ok(())
+}
+
+/// One all-degenerate draw of `TRIANGLE_STREAM_CAPACITY` vertices. Submitting
+/// it first makes the kernel create the triangle stream at full size, so no
+/// later frame has to grow it.
+pub fn prime_triangle_stream(vertices: &mut Vec<u8>, indices: &mut Vec<u8>) {
+    vertices.clear();
+    indices.clear();
+    let mut camera = [0.0f32; 20];
+    camera[16..20].copy_from_slice(&[1.0, 1.0, 1.0, 2.0]);
+    for value in camera {
+        vertices.extend_from_slice(&value.to_le_bytes());
+    }
+    vertices.resize(COLORED_CAMERA_BYTES + COLORED_VERTEX_STRIDE, 0);
+    indices.resize(TRIANGLE_STREAM_CAPACITY * COLORED_INDEX_STRIDE, 0);
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -855,13 +890,14 @@ mod tests {
     fn triangles_are_packed_with_fitted_positions_depth_and_color() {
         use n64_headless_core::f3d_geometry::Vertex;
         let vertex = |x: f32, y: f32, z: f32, rgba: [u8; 4]| Vertex {
+            uv: [0.0; 2],
             position: [x, y, z],
             rgba,
         };
         let triangle = [
             vertex(0.0, 0.0, 0.25, [255, 0, 0, 255]),
             vertex(320.0, 0.0, 0.5, [0, 255, 0, 255]),
-            vertex(0.0, 240.0, 0.75, [0, 0, 255, 255]),
+            vertex(0.0, 240.0, 0.75, [0, 0, 255, 0]),
         ];
         let (mut vertices, mut indices) = (Vec::new(), Vec::new());
         build_triangles(
@@ -896,6 +932,70 @@ mod tests {
         assert_eq!(order, [0, 1, 2]);
         build_triangles(&[], None, [1280, 720], &mut vertices, &mut indices).unwrap();
         assert!(vertices.is_empty() && indices.is_empty());
+    }
+
+    #[test]
+    fn oversized_triangle_frames_are_truncated_and_the_prime_draw_fills_the_stream() {
+        use n64_headless_core::f3d_geometry::Vertex;
+        let vertex = Vertex {
+            uv: [0.0; 2],
+            position: [1.0, 1.0, 0.5],
+            rgba: [1; 4],
+        };
+        let triangles = vec![[vertex; 3]; MAX_TRIANGLES + 5];
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        build_triangles(
+            &triangles,
+            Some([320.0, 240.0]),
+            [640, 480],
+            &mut vertices,
+            &mut indices,
+        )
+        .unwrap();
+        assert_eq!(
+            indices.len(),
+            TRIANGLE_STREAM_CAPACITY * COLORED_INDEX_STRIDE
+        );
+        prime_triangle_stream(&mut vertices, &mut indices);
+        assert_eq!(
+            indices.len(),
+            TRIANGLE_STREAM_CAPACITY * COLORED_INDEX_STRIDE
+        );
+        assert_eq!(TRIANGLE_STREAM_CAPACITY % 3, 0);
+        assert!(indices.iter().all(|byte| *byte == 0));
+        assert_eq!(vertices.len(), COLORED_CAMERA_BYTES + COLORED_VERTEX_STRIDE);
+    }
+
+    #[test]
+    fn triangles_with_non_finite_positions_are_dropped_before_upload() {
+        use n64_headless_core::f3d_geometry::Vertex;
+        let good = Vertex {
+            uv: [0.0; 2],
+            position: [10.0, 10.0, 0.5],
+            rgba: [9; 4],
+        };
+        let bad = Vertex {
+            uv: [0.0; 2],
+            position: [f32::NAN, 0.0, 0.5],
+            rgba: [9; 4],
+        };
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        build_triangles(
+            &[[good; 3], [good, bad, good], [good; 3]],
+            Some([320.0, 240.0]),
+            [640, 480],
+            &mut vertices,
+            &mut indices,
+        )
+        .unwrap();
+        assert_eq!(indices.len(), 6 * COLORED_INDEX_STRIDE);
+        assert!(
+            vertices[COLORED_CAMERA_BYTES..]
+                .chunks_exact(4)
+                .all(|bytes| f32::from_le_bytes(bytes.try_into().unwrap()).is_finite())
+        );
+        let last = u32::from_le_bytes(indices[indices.len() - 4..].try_into().unwrap());
+        assert_eq!(last, 5);
     }
 
     #[test]

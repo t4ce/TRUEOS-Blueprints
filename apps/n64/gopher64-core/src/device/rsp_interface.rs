@@ -184,7 +184,7 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
         }
     } else {
         ui::video::check_rdram_read(dram_addr, dram_length);
-        if offset == 0 {
+        if offset == 0 && DMA_TRACE_ON.load(std::sync::atomic::Ordering::Relaxed) {
             let start = dram_addr as usize;
             let bytes = device.rdram.mem.get(start..start + (length * count) as usize).unwrap_or(&[]).to_vec();
             DMA_TRACE.lock().unwrap().push((dram_addr, mem_addr & 0xfff, length * count, bytes));
@@ -554,5 +554,9 @@ pub fn init(device: &mut device::Device) {
     device.rsp.regs[SP_STATUS_REG] = 1;
     device::rsp_cpu::init(device);
 }
+
+/// Off unless a probe turns it on: the trace copies every RSP DMA and is never
+/// trimmed, which exhausted the guest's memory within minutes of play.
+pub static DMA_TRACE_ON: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub static DMA_TRACE: std::sync::Mutex<Vec<(u32, u32, u32, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());

@@ -18,12 +18,19 @@ const F3D_CONFIG: n64_headless_core::f3d::Config = n64_headless_core::f3d::Confi
     front_positive: Some(false),
     clip_to_scissor: true,
     clip_ratio: 1.0,
+    textures: false,
+    count_opcodes: false,
+};
+const F3D_TEXTURED_CONFIG: n64_headless_core::f3d::Config = n64_headless_core::f3d::Config {
+    textures: true,
+    ..F3D_CONFIG
 };
 
 enum Outcome {
     Unchanged,
     Loaded,
     Triangles(bool),
+    Textured,
 }
 
 #[derive(Debug)]
@@ -53,7 +60,23 @@ impl From<renderer::RenderError> for Error {
 }
 
 fn main() {
+    // A panic aborts the guest and its console disappears, so record it first.
+    std::panic::set_hook(Box::new(|info| {
+        let _ = logl::log_record(logl::level::ERROR, "n64", format_args!("panic: {info}"));
+    }));
     if let Err(error) = run() {
+        // The console disappears with the app, so the host log gets the cause too.
+        let status = logl::log_record(
+            logl::level::ERROR,
+            "n64",
+            format_args!("app ended with an error: {error:?}"),
+        );
+        if status != 0 {
+            logl::log(
+                logl::level::ERROR,
+                format_args!("n64: host log failed ({status})"),
+            );
+        }
         match error {
             Error::Core(error) => logl::log(logl::level::ERROR, format_args!("n64: {error}")),
             Error::Ui(error) => logl::log(logl::level::ERROR, format_args!("n64: UI4: {error:?}")),
@@ -179,8 +202,16 @@ fn present(
     let mut last_audio_error = None;
     let mut budget = n64::perf::Budget::new(clock::monotonic_nanos());
     let mut triangles = false;
+    let mut textured = false;
+    let mut atlas: Option<n64::atlas::Atlas> = None;
+    let mut held: Option<n64_headless_core::f3d::Frame> = None;
+    // Window sums of the textured packer: flat, textured, cutouts dropped.
+    let mut tex_window = [0u32; 3];
     let mut mesh = Vec::new();
     let mut silent_frames = 0u32;
+    // Fast3D observations summed over the report window: culled, rejected,
+    // unknown opcodes, unresolved addresses, truncated frames.
+    let mut hle_window = [0u32; 5];
     loop {
         let started = clock::monotonic_nanos();
         for _ in 0..256 {
@@ -194,20 +225,49 @@ fn present(
                         Outcome::Loaded => {
                             compositor = n64::compositor::Compositor::default();
                             mesh.clear();
+                            held = None;
                             silent_frames = 0;
                             machine.observe_f3d(triangles);
                             if triangles {
-                                machine.set_f3d_config(F3D_CONFIG);
+                                machine.set_f3d_config(if textured {
+                                    F3D_TEXTURED_CONFIG
+                                } else {
+                                    F3D_CONFIG
+                                });
                             }
                             if let Err(error) = audio.reset() {
                                 logl::log(logl::level::ERROR, format_args!("n64: {error}"));
                             }
                         }
-                        Outcome::Triangles(true) if !renderer.colored_lines() => {
+                        Outcome::Triangles(true) | Outcome::Textured
+                            if !renderer.colored_lines() =>
+                        {
                             vshell::line("n64: filled triangles need the colored vertex stream");
                         }
+                        Outcome::Textured => match renderer.enable_textured() {
+                            Ok(()) => {
+                                triangles = true;
+                                textured = true;
+                                mesh.clear();
+                                held = None;
+                                silent_frames = 0;
+                                atlas = Some(n64::atlas::Atlas::default());
+                                machine.observe_f3d(true);
+                                machine.set_f3d_config(F3D_TEXTURED_CONFIG);
+                                vshell::line(
+                                    "n64: textured triangles; opaque textures only, no lighting on them, flat color elsewhere",
+                                );
+                            }
+                            Err(error) => {
+                                vshell::linef(format_args!(
+                                    "n64: textured mode unavailable: {error:?}"
+                                ));
+                            }
+                        },
                         Outcome::Triangles(enabled) => {
                             triangles = enabled;
+                            textured = false;
+                            held = None;
                             mesh.clear();
                             silent_frames = 0;
                             machine.observe_f3d(enabled);
@@ -242,10 +302,11 @@ fn present(
                 Command::Empty => {}
                 Command::Help => {
                     vshell::line(
-                        "n64: list, then enter a ROM number from 1 to 9; tris or lines picks the renderer",
+                        "n64: list, then enter a ROM number from 1 to 9; tris, tex or lines picks the renderer",
                     );
                 }
                 Command::Triangles => return Outcome::Triangles(true),
+                Command::Textured => return Outcome::Textured,
                 Command::Lines => return Outcome::Triangles(false),
                 Command::Invalid => {
                     vshell::line("n64: commands: list, 1-9, tris, lines, help");
@@ -337,9 +398,18 @@ fn present(
         if triangles {
             composition_done = audio_done;
             let observed = machine.take_f3d_frame();
+            hle_window[0] += observed.culled;
+            hle_window[1] += observed.rejected;
+            hle_window[2] += observed.unknown_opcodes;
+            hle_window[3] += observed.unresolved;
+            hle_window[4] += u32::from(observed.truncated);
             if observed.tasks > 0 {
                 silent_frames = 0;
-                mesh = observed.mesh;
+                if textured {
+                    held = Some(observed);
+                } else {
+                    mesh = observed.mesh;
+                }
             } else {
                 silent_frames = silent_frames.saturating_add(1);
                 if silent_frames == 180 {
@@ -348,14 +418,38 @@ fn present(
                     );
                 }
             }
-            line_count = mesh.len();
-            n64::compositor::build_triangles(
-                &mesh,
-                scanout.source_extent,
-                [frame.width(), frame.height()],
-                &mut vertices,
-                &mut indices,
-            )?;
+            if textured {
+                match (held.as_ref(), atlas.as_mut()) {
+                    (Some(held), Some(atlas)) => {
+                        line_count = held.mesh.len();
+                        let stats = n64::atlas::build_textured(
+                            held,
+                            atlas,
+                            scanout.source_extent,
+                            [frame.width(), frame.height()],
+                            &mut vertices,
+                            &mut indices,
+                        )?;
+                        tex_window[0] += stats.flat;
+                        tex_window[1] += stats.textured;
+                        tex_window[2] += stats.cutouts_dropped;
+                    }
+                    _ => {
+                        line_count = 0;
+                        vertices.clear();
+                        indices.clear();
+                    }
+                }
+            } else {
+                line_count = mesh.len();
+                n64::compositor::build_triangles(
+                    &mesh,
+                    scanout.source_extent,
+                    [frame.width(), frame.height()],
+                    &mut vertices,
+                    &mut indices,
+                )?;
+            }
         } else {
             compositor.apply(&commands)?;
             composition_done = clock::monotonic_nanos();
@@ -381,7 +475,9 @@ fn present(
             }
         }
         let composed = clock::monotonic_nanos();
-        let draw = if triangles {
+        let draw = if let (true, Some(atlas)) = (textured, atlas.as_mut()) {
+            renderer.draw_textured(frame, &vertices, &indices, atlas)?
+        } else if triangles {
             renderer.draw_triangles(frame, &vertices, &indices)?
         } else {
             renderer.draw(frame, &vertices, &indices, &ranges)?
@@ -441,8 +537,14 @@ fn present(
                 logl::level::IMPORTANT,
                 "n64-perf",
                 format_args!(
-                    "mode={} frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={}",
-                    if triangles { "tris" } else { "lines" },
+                    "mode={} frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={} hle_culled={} hle_rejected={} hle_unknown={} hle_unresolved={} hle_truncated={} tex_flat={} tex_textured={} tex_cutouts={}",
+                    if textured {
+                        "tex"
+                    } else if triangles {
+                        "tris"
+                    } else {
+                        "lines"
+                    },
                     report.frames,
                     report.window_ms,
                     report.fps_tenths / 10,
@@ -467,8 +569,18 @@ fn present(
                     cpu.add_mhz,
                     placement.map_or(-1, |(slot, _)| i64::from(slot)),
                     placement.map_or("?", |(_, kind)| kind),
+                    hle_window[0],
+                    hle_window[1],
+                    hle_window[2],
+                    hle_window[3],
+                    hle_window[4],
+                    tex_window[0],
+                    tex_window[1],
+                    tex_window[2],
                 ),
             );
+            hle_window = [0; 5];
+            tex_window = [0; 3];
             if status != 0 {
                 logl::log(
                     logl::level::ERROR,

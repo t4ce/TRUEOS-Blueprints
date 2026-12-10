@@ -10,11 +10,29 @@ pub const GEOMETRY_CULL_FRONT: u32 = 0x0000_1000;
 pub const GEOMETRY_CULL_BACK: u32 = 0x0000_2000;
 pub const GEOMETRY_LIGHTING: u32 = 0x0002_0000;
 
+const OTHER_MODE_Z_COMPARE: u32 = 0x10;
+const OTHER_MODE_CVG_X_ALPHA: u32 = 0x1000;
+const OTHER_MODE_ALPHA_COMPARE: u32 = 0x3;
 const MATRIX_STACK_LIMIT: usize = 32;
 const VERTEX_CACHE: usize = 32;
 const MAX_LIGHTS: usize = 8;
 const NEAR_W: f32 = 1.0e-4;
 const GRAY: [u8; 4] = [128, 128, 128, 255];
+
+/// Marks a triangle that samples no texture.
+pub const NO_TEXTURE: u16 = u16::MAX;
+
+/// The tile `G_TEXTURE` selected, as far as texture coordinates need it.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TextureBinding {
+    pub id: u16,
+    pub width: f32,
+    pub height: f32,
+    /// `G_TEXTURE` scales, 1.0 being 0xffff.
+    pub scale: [f32; 2],
+    /// Tile origin in texels.
+    pub origin: [f32; 2],
+}
 
 pub type Matrix = [[f32; 4]; 4];
 
@@ -27,6 +45,9 @@ const IDENTITY: Matrix = [
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Vertex {
+    /// Texel position divided by the tile size, unwrapped: wrapping, mirroring
+    /// and clamping are left to the sampler. Zero when untextured.
+    pub uv: [f32; 2],
     /// Screen pixels with y down, and depth in 0..1 (0 nearest).
     pub position: [f32; 3],
     pub rgba: [u8; 4],
@@ -44,6 +65,8 @@ struct Light {
 struct Cached {
     clip: [f32; 4],
     color: [f32; 4],
+    /// Raw S10.5 texture coordinates from the vertex.
+    st: [f32; 2],
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -67,6 +90,7 @@ struct Rect {
 struct Point {
     position: [f32; 4],
     color: [f32; 4],
+    uv: [f32; 2],
 }
 
 impl Point {
@@ -75,6 +99,7 @@ impl Point {
         Self {
             position: std::array::from_fn(|i| mix(self.position[i], other.position[i])),
             color: std::array::from_fn(|i| mix(self.color[i], other.color[i])),
+            uv: std::array::from_fn(|i| mix(self.uv[i], other.uv[i])),
         }
     }
 }
@@ -88,10 +113,16 @@ pub struct Geometry {
     lights: [Light; MAX_LIGHTS + 1],
     light_count: usize,
     cache: [Cached; VERTEX_CACHE],
+    /// Cache slots written since the display list started.
+    loaded: u32,
     primitive: [u8; 4],
     environment: [u8; 4],
     combine: [u32; 2],
     scissor: Rect,
+    /// RDP other-modes low word: bit 4 is depth compare, bit 5 depth update.
+    other_mode_low: u32,
+    /// Set while the bound tile decoded; vertices then carry coordinates.
+    pub texture: Option<TextureBinding>,
     /// Sign of the screen-space winding that counts as the front face; `None`
     /// disables culling.
     pub front_positive: Option<bool>,
@@ -102,8 +133,8 @@ pub struct Geometry {
     pub culled: u32,
     pub rejected: u32,
     /// Rejections by cause: bad vertex index, outside the frustum, behind the
-    /// near plane, degenerate, outside the scissor.
-    pub reasons: [u32; 5],
+    /// near plane, degenerate, outside the scissor, texture-dependent alpha.
+    pub reasons: [u32; 6],
 }
 
 impl Default for Geometry {
@@ -117,9 +148,12 @@ impl Default for Geometry {
             lights: [Light::default(); MAX_LIGHTS + 1],
             light_count: 0,
             cache: [Cached::default(); VERTEX_CACHE],
+            loaded: 0,
             primitive: GRAY,
             environment: GRAY,
             combine: [0; 2],
+            other_mode_low: 0,
+            texture: None,
             scissor: Rect {
                 left: 0.0,
                 top: 0.0,
@@ -131,7 +165,7 @@ impl Default for Geometry {
             clip_ratio: 1.0,
             culled: 0,
             rejected: 0,
-            reasons: [0; 5],
+            reasons: [0; 6],
         }
     }
 }
@@ -237,6 +271,36 @@ impl Geometry {
         ];
     }
 
+    /// RDP other-modes low word as set so far.
+    pub fn other_mode_low(&self) -> u32 {
+        self.other_mode_low
+    }
+
+    /// `G_SETOTHERMODE_L`: replaces `len` bits at `shift` with the data word.
+    pub fn set_other_mode_low(&mut self, command: u32, data: u32) {
+        let shift = (command >> 8) & 0xff;
+        let length = command & 0xff;
+        if shift >= 32 || length == 0 || length > 32 {
+            return;
+        }
+        let mask = if length == 32 {
+            u32::MAX
+        } else {
+            ((1u32 << length) - 1) << shift
+        };
+        self.other_mode_low = (self.other_mode_low & !mask) | (data & mask);
+    }
+
+    /// The combiner as currently set, with the constants it reads.
+    pub fn combiner(&self, two_cycle: bool) -> crate::f3d_combiner::Combiner {
+        crate::f3d_combiner::Combiner {
+            words: self.combine,
+            primitive: self.primitive,
+            environment: self.environment,
+            two_cycle,
+        }
+    }
+
     pub fn set_primitive_color(&mut self, rgba: u32) {
         self.primitive = rgba.to_be_bytes();
     }
@@ -259,7 +323,7 @@ impl Geometry {
         };
     }
 
-    fn color_source(&self) -> Source {
+    fn color_source(&self) -> (Source, bool) {
         let [w0, w1] = self.combine;
         // Color inputs of both cycles: A, B, C and D codes.
         let fields = [
@@ -273,16 +337,18 @@ impl Geometry {
             (w1 >> 6) & 0x7,
         ];
         let uses = |code: u32| fields.contains(&code);
+        let texel = uses(1) || uses(2);
         // 4 is SHADE in every field; PRIMITIVE is 3 and ENVIRONMENT is 5.
-        if uses(4) {
+        let source = if uses(4) {
             Source::Shade
-        } else if uses(3) && !uses(1) && !uses(2) {
+        } else if uses(3) && !texel {
             Source::Primitive
-        } else if uses(5) && !uses(1) && !uses(2) {
+        } else if uses(5) && !texel {
             Source::Environment
         } else {
             Source::Texture
-        }
+        };
+        (source, texel)
     }
 
     /// Transforms `count` 16-byte vertices (four big-endian words each) into
@@ -292,7 +358,9 @@ impl Geometry {
         let mp = multiply(&top, &self.projection);
         let lighting = self.mode & GEOMETRY_LIGHTING != 0;
         for (offset, words) in vertices.iter().enumerate() {
-            let Some(slot) = self.cache.get_mut((first + offset) % VERTEX_CACHE) else {
+            let index = (first + offset) % VERTEX_CACHE;
+            self.loaded |= 1 << index;
+            let Some(slot) = self.cache.get_mut(index) else {
                 continue;
             };
             let position = [
@@ -307,6 +375,10 @@ impl Geometry {
                     + mp[3][column]
             });
             let byte = |shift: u32| (words[3] >> shift) as u8;
+            slot.st = [
+                signed_half(words[2], true) as f32,
+                signed_half(words[2], false) as f32,
+            ];
             let alpha = f32::from(byte(0));
             slot.color = if lighting {
                 let normal = [
@@ -357,16 +429,42 @@ impl Geometry {
     }
 
     /// Appends the visible part of one triangle to `out`.
-    pub fn triangle(&mut self, indices: [usize; 3], out: &mut Vec<Triangle>) {
-        let [a, b, c] = indices.map(|index| self.cache.get(index).copied());
+    pub fn triangle(
+        &mut self,
+        indices: [usize; 3],
+        out: &mut Vec<Triangle>,
+        tested: &mut Vec<bool>,
+        textures: &mut Vec<u16>,
+    ) {
+        // A slot nothing has loaded holds no vertex; real hardware would read
+        // stale data, so such triangles are dropped.
+        let [a, b, c] = indices.map(|index| {
+            (index < VERTEX_CACHE && self.loaded & (1 << index) != 0).then(|| self.cache[index])
+        });
         let (Some(a), Some(b), Some(c)) = (a, b, c) else {
             self.rejected += 1;
             self.reasons[0] += 1;
             return;
         };
-        let source = self.color_source();
+        let (source, texel) = self.color_source();
+        // Without the texture its alpha is unknown: cutouts and translucent
+        // layers would draw as opaque plates, so they are left out instead.
+        let alpha_from_texture =
+            self.other_mode_low & (OTHER_MODE_CVG_X_ALPHA | OTHER_MODE_ALPHA_COMPARE) != 0;
+        let translucent = (self.other_mode_low >> 10) & 3 == 2;
+        // A bound texture supplies the alpha these modes depend on.
+        if self.texture.is_none() && (translucent || (texel && alpha_from_texture)) {
+            self.rejected += 1;
+            self.reasons[5] += 1;
+            return;
+        }
         let flat = self.mode & GEOMETRY_SHADING_SMOOTH == 0;
         let shade = |vertex: &Cached, first: &Cached| -> [f32; 4] {
+            // A textured triangle keeps the raw vertex shade: the combiner
+            // decides per pixel what to do with it.
+            if self.texture.is_some() {
+                return if flat { first.color } else { vertex.color };
+            }
             match source {
                 Source::Shade if flat => first.color,
                 Source::Shade => vertex.color,
@@ -375,9 +473,16 @@ impl Geometry {
                 Source::Texture => GRAY.map(f32::from),
             }
         };
+        let binding = self.texture;
         let points = [a, b, c].map(|v| Point {
             position: v.clip,
             color: shade(&v, &a),
+            uv: binding.map_or([0.0; 2], |t| {
+                [
+                    (v.st[0] * t.scale[0] / 32.0 - t.origin[0]) / t.width,
+                    (v.st[1] * t.scale[1] / 32.0 - t.origin[1]) / t.height,
+                ]
+            }),
         });
         if (0..3).any(|axis| {
             points.iter().all(|p| p.position[axis] < -p.position[3])
@@ -420,6 +525,7 @@ impl Geometry {
                         1.0,
                     ],
                     color: p.color,
+                    uv: p.uv,
                 }
             })
             .collect();
@@ -462,13 +568,44 @@ impl Geometry {
             return;
         }
         let vertex = |p: &Point| Vertex {
+            uv: p.uv,
             position: [p.position[0], p.position[1], p.position[2]],
             rgba: p
                 .color
                 .map(|channel| channel.clamp(0.0, 255.0).round() as u8),
         };
+        let depth_tested = self.other_mode_low & OTHER_MODE_Z_COMPARE != 0;
         for pair in polygon[1..].windows(2) {
             out.push([vertex(&polygon[0]), vertex(&pair[0]), vertex(&pair[1])]);
+            tested.push(depth_tested);
+            textures.push(binding.map_or(NO_TEXTURE, |t| t.id));
+        }
+    }
+}
+
+/// Gives triangles drawn without a depth compare a depth that reproduces their
+/// painter order next to the depth-tested ones. The GPU draw has one depth
+/// test for everything, so backdrops (drawn before any tested triangle) are
+/// pushed to the far plane in draw order and overlays (drawn after) to the near
+/// plane in draw order, later meaning nearer.
+pub fn painter_depth(triangles: &mut [Triangle], tested: &[bool]) {
+    const STEP: f32 = 5.0e-7;
+    let first_tested = tested.iter().position(|&t| t).unwrap_or(tested.len());
+    let overlays = tested[first_tested..].iter().filter(|&&t| !t).count();
+    let (mut backdrop, mut overlay) = (0usize, 0usize);
+    for (index, triangle) in triangles.iter_mut().enumerate() {
+        if tested[index] {
+            continue;
+        }
+        let z = if index < first_tested {
+            backdrop += 1;
+            1.0 - backdrop as f32 * STEP
+        } else {
+            overlay += 1;
+            (overlays - overlay + 1) as f32 * STEP
+        };
+        for vertex in triangle.iter_mut() {
+            vertex.position[2] = z.clamp(0.0, 1.0);
         }
     }
 }
@@ -538,7 +675,7 @@ mod tests {
             ],
         );
         let mut out = Vec::new();
-        geometry.triangle([0, 1, 2], &mut out);
+        geometry.triangle([0, 1, 2], &mut out, &mut Vec::new(), &mut Vec::new());
         assert_eq!(out.len(), 1);
         assert_eq!(out[0][0].position, [160.0, 120.0, 0.5]);
         assert_eq!(out[0][1].position, [320.0, 120.0, 0.5]);
@@ -559,17 +696,17 @@ mod tests {
             ],
         );
         let mut out = Vec::new();
-        geometry.triangle([0, 1, 2], &mut out);
+        geometry.triangle([0, 1, 2], &mut out, &mut Vec::new(), &mut Vec::new());
         let p = &out[0];
         let area = (p[1].position[0] - p[0].position[0]) * (p[2].position[1] - p[0].position[1])
             - (p[2].position[0] - p[0].position[0]) * (p[1].position[1] - p[0].position[1]);
         out.clear();
         geometry.set_geometry_mode(GEOMETRY_CULL_BACK, 0);
         geometry.front_positive = Some(area > 0.0);
-        geometry.triangle([0, 1, 2], &mut out);
+        geometry.triangle([0, 1, 2], &mut out, &mut Vec::new(), &mut Vec::new());
         assert_eq!((out.len(), geometry.culled), (1, 0));
         geometry.front_positive = Some(area <= 0.0);
-        geometry.triangle([0, 1, 2], &mut out);
+        geometry.triangle([0, 1, 2], &mut out, &mut Vec::new(), &mut Vec::new());
         assert_eq!((out.len(), geometry.culled), (1, 1));
     }
 
@@ -590,12 +727,40 @@ mod tests {
             ],
         );
         let mut out = Vec::new();
-        geometry.triangle([0, 1, 2], &mut out);
+        geometry.triangle([0, 1, 2], &mut out, &mut Vec::new(), &mut Vec::new());
         assert!(!out.is_empty());
         assert!(out.iter().flatten().all(|v| v.position[0] >= 0.0
             && v.position[0] <= 320.0
             && v.position[1] >= 0.0
             && v.position[1] <= 240.0));
+    }
+
+    #[test]
+    fn untested_triangles_keep_painter_order_around_the_tested_ones() {
+        let flat = |z: f32| {
+            [Vertex {
+                uv: [0.0; 2],
+                position: [0.0, 0.0, z],
+                rgba: [0; 4],
+            }; 3]
+        };
+        // backdrop, backdrop, tested, overlay, overlay
+        let mut triangles = vec![flat(0.2), flat(0.2), flat(0.5), flat(0.2), flat(0.2)];
+        painter_depth(&mut triangles, &[false, false, true, false, false]);
+        let z: Vec<f32> = triangles.iter().map(|t| t[0].position[2]).collect();
+        assert!(z[0] > z[1] && z[1] < 1.0 && z[1] > 0.5);
+        assert_eq!(z[2], 0.5);
+        assert!(z[3] > z[4] && z[3] < 0.5 && z[4] > 0.0);
+    }
+
+    #[test]
+    fn other_mode_low_replaces_only_the_addressed_bits() {
+        let mut geometry = Geometry::default();
+        // Render mode field: shift 3, length 29, with depth compare and update.
+        geometry.set_other_mode_low((3 << 8) | 29, 0x30);
+        assert_eq!(geometry.other_mode_low & 0x30, 0x30);
+        geometry.set_other_mode_low((4 << 8) | 1, 0);
+        assert_eq!(geometry.other_mode_low & 0x30, 0x20);
     }
 
     #[test]
