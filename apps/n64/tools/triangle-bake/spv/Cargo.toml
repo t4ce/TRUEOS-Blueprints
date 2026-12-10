@@ -1,0 +1,7 @@
+[package]
+name = "wgsl-spv"
+version = "0.1.0"
+edition = "2024"
+[workspace]
+[dependencies]
+naga = { version = "30", features = ["wgsl-in", "spv-out"] }

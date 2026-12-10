@@ -2,6 +2,8 @@ use std::io;
 
 use n64_headless_core::{RdpCommand, Scanout};
 
+use n64_headless_core::f3d_geometry::Triangle;
+
 use crate::edge_geometry::{LINE_INDICES, edge_points};
 
 const MAX_BUFFERS: usize = 32;
@@ -9,8 +11,11 @@ const MAX_LINES: usize = 524_288;
 pub const COLORED_CAMERA_BYTES: usize = 80;
 const COLORED_VERTEX_STRIDE: usize = 32;
 const COLORED_INDEX_STRIDE: usize = 4;
-pub const COLORED_VERTEX_BUDGET: usize = COLORED_CAMERA_BYTES + MAX_LINES * 2 * COLORED_VERTEX_STRIDE;
+pub const COLORED_VERTEX_BUDGET: usize =
+    COLORED_CAMERA_BYTES + MAX_LINES * 2 * COLORED_VERTEX_STRIDE;
 pub const COLORED_INDEX_BUDGET: usize = MAX_LINES * 2 * COLORED_INDEX_STRIDE;
+
+pub const MAX_TRIANGLES: usize = 1 << 17;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Line {
@@ -170,6 +175,58 @@ pub fn build_colored(
         }
         for vertex in [index as u32 * 2, index as u32 * 2 + 1] {
             indices.extend_from_slice(&vertex.to_le_bytes());
+        }
+    }
+    Ok(())
+}
+
+/// Pack screen-space triangles for the same authenticated position/color
+/// shader as the colored lines. The vertices are already clip-space after the
+/// aspect fit, so the camera prefix is the same inert one; depth is in 0..1.
+pub fn build_triangles(
+    triangles: &[Triangle],
+    source_extent: Option<[f32; 2]>,
+    output_extent: [u32; 2],
+    vertices: &mut Vec<u8>,
+    indices: &mut Vec<u8>,
+) -> io::Result<()> {
+    if triangles.len() > MAX_TRIANGLES {
+        return Err(io::Error::other("triangle count exceeds limit"));
+    }
+    let transform = fit_transform(&[], source_extent, output_extent)?;
+    vertices.clear();
+    indices.clear();
+    let Some((scale, offset_x, offset_y)) = transform else {
+        return Ok(());
+    };
+    let [output_width, output_height] = output_extent;
+    vertices
+        .try_reserve(COLORED_CAMERA_BYTES + triangles.len() * 3 * COLORED_VERTEX_STRIDE)
+        .map_err(|error| io::Error::other(format!("triangle vertex allocation: {error}")))?;
+    indices
+        .try_reserve(triangles.len() * 3 * COLORED_INDEX_STRIDE)
+        .map_err(|error| io::Error::other(format!("triangle index allocation: {error}")))?;
+    let mut camera = [0.0f32; 20];
+    camera[16..20].copy_from_slice(&[1.0, 1.0, 1.0, 2.0]);
+    for value in camera {
+        vertices.extend_from_slice(&value.to_le_bytes());
+    }
+    for (index, triangle) in triangles.iter().enumerate() {
+        for (corner, vertex) in triangle.iter().enumerate() {
+            let rgba = vertex.rgba.map(|value| f32::from(value) / 255.0);
+            for value in [
+                (offset_x + vertex.position[0] * scale) / output_width as f32 * 2.0 - 1.0,
+                1.0 - (offset_y + vertex.position[1] * scale) / output_height as f32 * 2.0,
+                vertex.position[2],
+                0.0,
+                rgba[0],
+                rgba[1],
+                rgba[2],
+                rgba[3],
+            ] {
+                vertices.extend_from_slice(&value.to_le_bytes());
+            }
+            indices.extend_from_slice(&((index * 3 + corner) as u32).to_le_bytes());
         }
     }
     Ok(())
@@ -792,6 +849,53 @@ mod tests {
         );
         lines.push(line);
         assert!(build_colored(&lines, extent, [640, 480], &mut vertices, &mut indices).is_err());
+    }
+
+    #[test]
+    fn triangles_are_packed_with_fitted_positions_depth_and_color() {
+        use n64_headless_core::f3d_geometry::Vertex;
+        let vertex = |x: f32, y: f32, z: f32, rgba: [u8; 4]| Vertex {
+            position: [x, y, z],
+            rgba,
+        };
+        let triangle = [
+            vertex(0.0, 0.0, 0.25, [255, 0, 0, 255]),
+            vertex(320.0, 0.0, 0.5, [0, 255, 0, 255]),
+            vertex(0.0, 240.0, 0.75, [0, 0, 255, 255]),
+        ];
+        let (mut vertices, mut indices) = (Vec::new(), Vec::new());
+        build_triangles(
+            &[triangle],
+            Some([320.0, 240.0]),
+            [1280, 720],
+            &mut vertices,
+            &mut indices,
+        )
+        .unwrap();
+        let float =
+            |offset: usize| f32::from_le_bytes(vertices[offset..offset + 4].try_into().unwrap());
+        assert_eq!(
+            vertices.len(),
+            COLORED_CAMERA_BYTES + 3 * COLORED_VERTEX_STRIDE
+        );
+        assert_eq!(indices.len(), 3 * COLORED_INDEX_STRIDE);
+        // Aspect fit into 1280x720 leaves pillarboxes: x spans -0.75..0.75.
+        let first = COLORED_CAMERA_BYTES;
+        assert_eq!([float(first), float(first + 4)], [-0.75, 1.0]);
+        assert_eq!([float(first + 8), float(first + 12)], [0.25, 0.0]);
+        assert_eq!([float(first + 16), float(first + 20)], [1.0, 0.0]);
+        let second = first + COLORED_VERTEX_STRIDE;
+        assert_eq!([float(second), float(second + 8)], [0.75, 0.5]);
+        let third = second + COLORED_VERTEX_STRIDE;
+        assert_eq!([float(third + 4), float(third + 8)], [-1.0, 0.75]);
+        assert_eq!(float(third + 24), 1.0);
+        let order: Vec<u32> = indices
+            .chunks_exact(4)
+            .map(|bytes| u32::from_le_bytes(bytes.try_into().unwrap()))
+            .collect();
+        assert_eq!(order, [0, 1, 2]);
+        build_triangles(&[], None, [1280, 720], &mut vertices, &mut indices).unwrap();
+        assert!(vertices.is_empty() && indices.is_empty());
     }
 
     #[test]

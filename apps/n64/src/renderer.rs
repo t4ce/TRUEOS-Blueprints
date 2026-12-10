@@ -140,7 +140,13 @@ impl Renderer {
         ranges: &[ColorRange],
     ) -> Result<DrawTiming, RenderError> {
         if let Some(buffers) = self.colored_buffers {
-            return self.draw_colored(frame, buffers, vertices, indices);
+            return self.draw_colored(
+                frame,
+                buffers,
+                vertices,
+                indices,
+                vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
+            );
         }
         let started = clock::monotonic_nanos();
         let vertex_buffer = Self::upload(
@@ -248,12 +254,32 @@ impl Renderer {
         }
     }
 
+    /// Filled, depth-tested triangles through the colored-vertex package.
+    pub(crate) fn draw_triangles(
+        &mut self,
+        frame: &mut Frame,
+        vertices: &[u8],
+        indices: &[u8],
+    ) -> Result<DrawTiming, RenderError> {
+        let buffers = self
+            .colored_buffers
+            .ok_or(RenderError::Gpu(vgpu::ERR_UNSUPPORTED))?;
+        self.draw_colored(
+            frame,
+            buffers,
+            vertices,
+            indices,
+            vgpu::PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+        )
+    }
+
     fn draw_colored(
         &self,
         frame: &mut Frame,
         (vertex_buffer, index_buffer): (Buffer, Buffer),
         vertices: &[u8],
         indices: &[u8],
+        topology: u32,
     ) -> Result<DrawTiming, RenderError> {
         let started = clock::monotonic_nanos();
         if !indices.is_empty() {
@@ -296,7 +322,7 @@ impl Renderer {
                         vertex_offset: compositor::COLORED_CAMERA_BYTES as u64,
                         index_count,
                         clear_rgba8_srgb: clear,
-                        topology: vgpu::PRIMITIVE_TOPOLOGY_LINE_LIST,
+                        topology,
                         ..Default::default()
                     },
                 )

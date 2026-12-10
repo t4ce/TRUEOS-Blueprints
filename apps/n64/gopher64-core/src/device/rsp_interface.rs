@@ -184,6 +184,11 @@ fn do_dma(device: &mut device::Device, dma: RspDma) {
         }
     } else {
         ui::video::check_rdram_read(dram_addr, dram_length);
+        if offset == 0 {
+            let start = dram_addr as usize;
+            let bytes = device.rdram.mem.get(start..start + (length * count) as usize).unwrap_or(&[]).to_vec();
+            DMA_TRACE.lock().unwrap().push((dram_addr, mem_addr & 0xfff, length * count, bytes));
+        }
         let mut j = 0;
         while j < count {
             let mut i = 0;
@@ -496,6 +501,9 @@ fn update_sp_status(device: &mut device::Device, w: u32) {
 
     if device.rsp.regs[SP_STATUS_REG] & SP_STATUS_HALT == 0 && was_halted {
         device.rsp.cpu.broken = false;
+        if device.capture_f3d {
+            device.f3d.observe_task(&device.rsp.mem, &device.rdram.mem);
+        }
         do_task(device);
     }
 }
@@ -546,3 +554,5 @@ pub fn init(device: &mut device::Device) {
     device.rsp.regs[SP_STATUS_REG] = 1;
     device::rsp_cpu::init(device);
 }
+
+pub static DMA_TRACE: std::sync::Mutex<Vec<(u32, u32, u32, Vec<u8>)>> = std::sync::Mutex::new(Vec::new());

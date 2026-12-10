@@ -8,6 +8,10 @@ mod bindings_config;
 pub mod compositor;
 pub mod controls;
 mod edge_geometry;
+#[cfg(test)]
+mod growth_probe;
+#[cfg(test)]
+mod hle_probe;
 pub mod perf;
 pub mod probe;
 pub mod roms;

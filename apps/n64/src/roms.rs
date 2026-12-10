@@ -16,6 +16,8 @@ pub struct Catalog {
 pub enum Command {
     List,
     Select(usize),
+    Lines,
+    Triangles,
     Help,
     Empty,
     Invalid,
@@ -25,6 +27,8 @@ pub fn parse_command(line: &str) -> Command {
     match line.trim() {
         "" => Command::Empty,
         "list" => Command::List,
+        "lines" => Command::Lines,
+        "tris" => Command::Triangles,
         "help" | "?" => Command::Help,
         number if number.len() == 1 && (b'1'..=b'9').contains(&number.as_bytes()[0]) => {
             Command::Select(usize::from(number.as_bytes()[0] - b'1'))
@@ -209,6 +213,8 @@ mod tests {
     #[test]
     fn commands_are_bounded_and_only_accept_one_digit() {
         assert_eq!(parse_command("list"), Command::List);
+        assert_eq!(parse_command("tris"), Command::Triangles);
+        assert_eq!(parse_command(" lines "), Command::Lines);
         assert_eq!(parse_command(" 9 "), Command::Select(8));
         assert_eq!(parse_command("1"), Command::Select(0));
         for line in ["0", "10", "list x", "load x.z64", "01"] {

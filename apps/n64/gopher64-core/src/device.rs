@@ -49,7 +49,9 @@ pub mod vi;
 pub struct Device {
     pub player_one: crate::ControllerState,
     pub capture_frames: bool,
+    pub capture_f3d: bool,
     pub frame_ready: bool,
+    pub f3d: crate::f3d::Frame,
     pub ui: ui::Ui,
     pub byte_swap: usize,
     pub cpu: cpu::Cpu,
@@ -102,7 +104,9 @@ impl Device {
         Box::new(Device {
             player_one: crate::ControllerState::default(),
             capture_frames: false,
+            capture_f3d: false,
             frame_ready: false,
+            f3d: crate::f3d::Frame::default(),
             ui: if with_ui {
                 ui::Ui::new()
             } else {

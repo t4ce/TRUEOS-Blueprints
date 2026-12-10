@@ -1,6 +1,8 @@
 #![allow(dead_code, unused_imports)]
 
 mod device;
+pub mod f3d;
+pub mod f3d_geometry;
 mod savestates {}
 mod ui;
 
@@ -202,6 +204,32 @@ impl Machine {
         Ok((instructions, device::vi::scanout(&self.device)))
     }
 
+    pub fn take_dma_trace() -> Vec<(u32, u32, u32, Vec<u8>)> {
+        std::mem::take(&mut *device::rsp_interface::DMA_TRACE.lock().unwrap())
+    }
+
+    /// Starts recording the Fast3D display lists the RSP is given. Off by
+    /// default because walking them costs time on every graphics task.
+    pub fn observe_f3d(&mut self, enabled: bool) {
+        self.device.capture_f3d = enabled;
+        if !enabled {
+            self.device.f3d.clear_observations();
+        }
+    }
+
+    /// Display-list observations since the previous call.
+    pub fn take_f3d_frame(&mut self) -> f3d::Frame {
+        let config = self.device.f3d.config;
+        let mut frame = std::mem::take(&mut self.device.f3d);
+        self.device.f3d.config = config;
+        frame.config = config;
+        frame
+    }
+
+    pub fn set_f3d_config(&mut self, config: f3d::Config) {
+        self.device.f3d.config = config;
+    }
+
     pub fn program_counter(&self) -> u64 {
         self.device.cpu.pc
     }
@@ -220,6 +248,47 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::rc::Rc;
+
+    #[test]
+    #[ignore]
+    fn dma_probe() {
+        use std::collections::{HashMap, HashSet};
+        let rom = std::fs::read("/home/t4ce/Repositories/N64/Super Mario 64 (USA).z64").unwrap();
+        let mut m = Machine::new(&rom).unwrap();
+        m.boot_to_entry(50_000_000).unwrap();
+        let mut cmds = Vec::new();
+        let mut prev: HashSet<(u32, Vec<u8>)> = HashSet::new();
+        let mut shapes: HashMap<(u32, u32), (u64, u64)> = HashMap::new();
+        for f in 0..1500u32 {
+            if (300..310).contains(&f) || (600..610).contains(&f) {
+                m.set_player_one(ControllerState { buttons: ControllerState::START, ..Default::default() });
+            } else {
+                m.set_player_one(ControllerState::default());
+            }
+            m.run_frame(10_000_000, &mut cmds).unwrap();
+            let trace = Machine::take_dma_trace();
+            let mut cur = HashSet::new();
+            let (mut bytes, mut rep_bytes, mut n, mut rep_n) = (0u64, 0u64, 0u64, 0u64);
+            for (addr, dmem, len, data) in &trace {
+                let e = shapes.entry((*dmem, *len)).or_default();
+                e.0 += 1;
+                e.1 += *len as u64;
+                if *len < 16 { continue; }
+                n += 1;
+                bytes += *len as u64;
+                let key = (*addr, data.clone());
+                if prev.contains(&key) { rep_n += 1; rep_bytes += *len as u64; }
+                cur.insert(key);
+            }
+            if f % 100 == 99 {
+                println!("frame {f}: dma={} bytes={} identical_to_prev_frame: {}/{} blocks, {}/{} bytes, rdp_cmds={}", n, bytes, rep_n, n, rep_bytes, bytes, cmds.len());
+            }
+            prev = cur;
+        }
+        let mut v: Vec<_> = shapes.into_iter().collect();
+        v.sort_by_key(|(_, (_, b))| std::cmp::Reverse(*b));
+        for ((dmem, len), (c, b)) in v.iter().take(14) { println!("dmem=0x{dmem:03x} len={len} count={c} bytes={b}"); }
+    }
 
     #[test]
     fn joybus_exposes_only_player_one_and_reads_current_state() {

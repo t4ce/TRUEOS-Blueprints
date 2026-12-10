@@ -78,6 +78,48 @@ it equals `add_mhz` on a P-core and reads about 60% of it on an E-core. Each
 up. `realtime_pct` is `fps` as a percentage of the 60 Hz emulated rate and is
 also the fraction of real time at which game audio is produced.
 
+## Filled triangles from the Fast3D display list
+
+Enter `tris` in the minishell to draw filled, depth-tested triangles instead of
+RDP outlines; `lines` returns to outlines (the default). In `tris` mode the
+core observes the Fast3D display list each graphics task hands the RSP
+(`Machine::observe_f3d`, off by default; `n64_headless_core::f3d` and
+`f3d_geometry`) and performs the RSP's vertex stage itself: segments, calls,
+matrix load/multiply/push/pop, viewport, lights, vertex cache, near-plane and
+guard-band clipping, back-face culling and the scissor. The resulting
+screen-space triangles replace the RDP stream: each graphics task rebuilds the
+frame, so nothing accumulates and the upload is about 100 KB instead of the
+retained-line stream. Emulation is unchanged (the LLE RSP and RDP still run).
+The same colored-vertex package draws them as one depth-tested triangle list
+(position, depth, color), so no new shader and no kernel change is involved.
+
+Limits: it assumes the original Fast3D command set (Super Mario 64), not F3DEX
+or libdragon ROMs, which show nothing and print a note after three seconds.
+Textures, fog, blending, texture rectangles, fill-rectangle effects,
+transparency, decal depth and the combiner beyond choosing shade, primitive or
+environment color are not modeled; textured surfaces draw as their shade or a
+flat gray. The lighting model is a plain ambient plus diffuse sum. Against the
+triangles the RDP really receives on Super Mario 64, the covered-pixel overlap
+is about 0.64 on average (median 0.69, 90th percentile 0.92), and only about a
+quarter of the individual triangles agree within one pixel, so treat it as a
+first approximation, not a verified renderer. It has not been run on the
+TRUEOS GPU yet.
+
+Four ignored probes need a user-supplied ROM and take seconds with `--release`.
+Run them from a directory outside the repository, as for the other host tests:
+
+```sh
+N64_ROM=/path/game.z64 cargo test --release -p n64-headless-core --test f3d_probe -- --ignored --nocapture
+N64_ROM=/path/game.z64 N64_FRAMES=6000 cargo test --release -p n64 --lib growth_probe -- --ignored --nocapture
+N64_ROM=/path/game.z64 cargo test --release -p n64 --lib hle_ -- --ignored --nocapture
+```
+
+`f3d_probe` reports how much vertex and matrix data repeats between rendered
+frames; `growth_probe` compares retained compositor lines with the triangles
+actually drawn. The `hle_` probes compare the triangles above with the RDP's:
+`hle_triangles_against_the_rdp` by position, `hle_coverage` by covered pixels,
+`hle_overlay` writes `/tmp/hle_overlay.ppm`, and `hle_cost` times the observer.
+
 The embedded homebrew remains the startup default. In the attached VMX
 minishell, enter `list` to show up to nine `.z64` files under the app directory
 and its visible subdirectories, then enter a number `1` through `9` to load

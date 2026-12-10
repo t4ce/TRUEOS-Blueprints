@@ -14,6 +14,17 @@ mod renderer;
 const BOOT_INSTRUCTION_BUDGET: u64 = 50_000_000;
 const FRAME_INSTRUCTION_BUDGET: u64 = 10_000_000;
 const FRAME_NS: u64 = 1_000_000_000 / 60;
+const F3D_CONFIG: n64_headless_core::f3d::Config = n64_headless_core::f3d::Config {
+    front_positive: Some(false),
+    clip_to_scissor: true,
+    clip_ratio: 1.0,
+};
+
+enum Outcome {
+    Unchanged,
+    Loaded,
+    Triangles(bool),
+}
 
 #[derive(Debug)]
 enum Error {
@@ -63,9 +74,8 @@ fn log_cpu_probe() {
     let tsc_khz = n64::probe::calibrate_tsc(clock::monotonic_nanos);
     let clock = n64::probe::clock(n64::probe::tsc_ns, 1_000_000, 3);
     let kernel = n64::probe::placement();
-    let latency = |bytes, steps| {
-        n64::probe::load_latency_ps(n64::probe::tsc_ns, bytes, steps).unwrap_or(0)
-    };
+    let latency =
+        |bytes, steps| n64::probe::load_latency_ps(n64::probe::tsc_ns, bytes, steps).unwrap_or(0);
     let [base, max, bus] = n64::probe::cpuid_frequency_mhz().unwrap_or_default();
     log_important(
         "n64-probe",
@@ -102,7 +112,7 @@ fn run() -> Result<(), Error> {
             boot_ns.saturating_mul(1_000) / instructions.max(1),
         ),
     );
-    vshell::line("n64: commands: list, 1-9, help");
+    vshell::line("n64: commands: list, 1-9, tris, lines, help");
 
     let (screen_width, screen_height) = ui4_scene::output_dimensions()?;
     let (width, height) =
@@ -168,6 +178,9 @@ fn present(
     let mut audio_chunks = Vec::new();
     let mut last_audio_error = None;
     let mut budget = n64::perf::Budget::new(clock::monotonic_nanos());
+    let mut triangles = false;
+    let mut mesh = Vec::new();
+    let mut silent_frames = 0u32;
     loop {
         let started = clock::monotonic_nanos();
         for _ in 0..256 {
@@ -176,14 +189,38 @@ fn present(
             };
             if let Some(line) = shell.push(byte) {
                 match line {
-                    Ok(line) => {
-                        if handle_command(&line, app_root, &mut catalog, machine) {
+                    Ok(line) => match handle_command(&line, app_root, &mut catalog, machine) {
+                        Outcome::Unchanged => {}
+                        Outcome::Loaded => {
                             compositor = n64::compositor::Compositor::default();
+                            mesh.clear();
+                            silent_frames = 0;
+                            machine.observe_f3d(triangles);
+                            if triangles {
+                                machine.set_f3d_config(F3D_CONFIG);
+                            }
                             if let Err(error) = audio.reset() {
                                 logl::log(logl::level::ERROR, format_args!("n64: {error}"));
                             }
                         }
-                    }
+                        Outcome::Triangles(true) if !renderer.colored_lines() => {
+                            vshell::line("n64: filled triangles need the colored vertex stream");
+                        }
+                        Outcome::Triangles(enabled) => {
+                            triangles = enabled;
+                            mesh.clear();
+                            silent_frames = 0;
+                            machine.observe_f3d(enabled);
+                            if enabled {
+                                machine.set_f3d_config(F3D_CONFIG);
+                                vshell::line(
+                                    "n64: filled triangles from the Fast3D display list; untextured, Fast3D games only",
+                                );
+                            } else {
+                                vshell::line("n64: outlines from the RDP triangle stream");
+                            }
+                        }
+                    },
                     Err(error) => {
                         vshell::linef(format_args!("n64: {error}"));
                     }
@@ -199,15 +236,19 @@ fn present(
             app_root: &str,
             catalog: &mut Option<n64::roms::Catalog>,
             machine: &mut Machine,
-        ) -> bool {
+        ) -> Outcome {
             use n64::roms::Command;
             match n64::roms::parse_command(line) {
                 Command::Empty => {}
                 Command::Help => {
-                    vshell::line("n64: list, then enter a ROM number from 1 to 9");
+                    vshell::line(
+                        "n64: list, then enter a ROM number from 1 to 9; tris or lines picks the renderer",
+                    );
                 }
+                Command::Triangles => return Outcome::Triangles(true),
+                Command::Lines => return Outcome::Triangles(false),
                 Command::Invalid => {
-                    vshell::line("n64: commands: list, 1-9, help");
+                    vshell::line("n64: commands: list, 1-9, tris, lines, help");
                 }
                 Command::List => {
                     *catalog = None;
@@ -233,7 +274,7 @@ fn present(
                     let Some(path) = catalog.as_ref().and_then(|found| found.paths.get(index))
                     else {
                         vshell::line("n64: number not in the current list; run list first");
-                        return false;
+                        return Outcome::Unchanged;
                     };
                     let result = (|| -> io::Result<Machine> {
                         let rom = n64::roms::read(app_root, path)?;
@@ -249,7 +290,7 @@ fn present(
                     match result {
                         Ok(candidate) => {
                             *machine = candidate;
-                            return true;
+                            return Outcome::Loaded;
                         }
                         Err(error) => {
                             vshell::linef(format_args!("n64: cannot load {path}: {error}"));
@@ -257,7 +298,7 @@ fn present(
                     }
                 }
             }
-            false
+            Outcome::Unchanged
         }
         if let Some((width, height)) = pending_resize {
             match frame.resize(width, height) {
@@ -292,30 +333,59 @@ fn present(
             }
         }
         let audio_done = clock::monotonic_nanos();
-        compositor.apply(&commands)?;
-        let composition_done = clock::monotonic_nanos();
-        let lines = compositor.scanout(scanout);
-        let line_count = lines.len();
-        if renderer.colored_lines() {
-            n64::compositor::build_colored(
-                lines,
+        let (line_count, composition_done);
+        if triangles {
+            composition_done = audio_done;
+            let observed = machine.take_f3d_frame();
+            if observed.tasks > 0 {
+                silent_frames = 0;
+                mesh = observed.mesh;
+            } else {
+                silent_frames = silent_frames.saturating_add(1);
+                if silent_frames == 180 {
+                    vshell::line(
+                        "n64: no Fast3D graphics tasks seen; this game may need the lines renderer",
+                    );
+                }
+            }
+            line_count = mesh.len();
+            n64::compositor::build_triangles(
+                &mesh,
                 scanout.source_extent,
                 [frame.width(), frame.height()],
                 &mut vertices,
                 &mut indices,
             )?;
         } else {
-            n64::compositor::build(
-                lines,
-                scanout.source_extent,
-                [frame.width(), frame.height()],
-                &mut vertices,
-                &mut indices,
-                &mut ranges,
-            )?;
+            compositor.apply(&commands)?;
+            composition_done = clock::monotonic_nanos();
+            let lines = compositor.scanout(scanout);
+            line_count = lines.len();
+            if renderer.colored_lines() {
+                n64::compositor::build_colored(
+                    lines,
+                    scanout.source_extent,
+                    [frame.width(), frame.height()],
+                    &mut vertices,
+                    &mut indices,
+                )?;
+            } else {
+                n64::compositor::build(
+                    lines,
+                    scanout.source_extent,
+                    [frame.width(), frame.height()],
+                    &mut vertices,
+                    &mut indices,
+                    &mut ranges,
+                )?;
+            }
         }
         let composed = clock::monotonic_nanos();
-        let draw = renderer.draw(frame, &vertices, &indices, &ranges)?;
+        let draw = if triangles {
+            renderer.draw_triangles(frame, &vertices, &indices)?
+        } else {
+            renderer.draw(frame, &vertices, &indices, &ranges)?
+        };
         let rendered = clock::monotonic_nanos();
         let elapsed = rendered.saturating_sub(started);
         if elapsed >= 50_000_000
@@ -371,7 +441,8 @@ fn present(
                 logl::level::IMPORTANT,
                 "n64-perf",
                 format_args!(
-                    "frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={}",
+                    "mode={} frames={} window_ms={} fps={}.{} avg_us input={} emulation={} audio={} composition={} geometry={} upload={} submit_wait={} publish={} active={} sleep={} max_active_ms={} lines_avg={} lines_max={} instructions_avg={} colored={} realtime_pct={} imul_mhz={} add_mhz={} cpu_slot={} cpu_kind={}",
+                    if triangles { "tris" } else { "lines" },
                     report.frames,
                     report.window_ms,
                     report.fps_tenths / 10,
