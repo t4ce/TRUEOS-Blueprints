@@ -1,0 +1,10 @@
+target/
+models/
+out/
+common/
+*.gguf
+*.safetensors
+*.png
+*.jpg
+*.jpeg
+*.log

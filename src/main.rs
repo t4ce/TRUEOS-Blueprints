@@ -63,12 +63,12 @@ use app_catalog::{
     package_blueprint_stack_capture,
     package_blueprint_rustc_embed_sysroot, package_blueprint_rustc_payload_dependencies, package_blueprint_rustc_tier,
     package_blueprint_trueosfs_scope, package_name, push_app_or_trueos_feature,
-    package_blueprint_prefer_performance_core,
+    package_blueprint_prefer_performance_core, package_blueprint_universe_ram,
 };
 use artifact::{
     AssetBundleEntry, BLUEPRINT_CAP_ARGV_ENTRY_V1, BLUEPRINT_CAP_FILESYSTEM_INDEPENDENT,
     BLUEPRINT_CAP_REPLICATABLE, BLUEPRINT_CAP_TRUEOSFS_SCOPE, attach_trueos_asset_bundle,
-    BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE,
+    BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE, BLUEPRINT_CAP_UNIVERSE_RAM,
     cargo_artifact_stem, collect_rlibs_for_rlink, entry_hint_hex, entry_symbol_name,
     latest_cargo_root_artifacts, tool_command, verify_selected_panic_runtime, write_blueprint,
 };
@@ -505,6 +505,11 @@ fn build_one_target_to_mode(
         && package_blueprint_prefer_performance_core(manifest_path)?
     {
         capability_flags |= BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE;
+    }
+    if matches!(build_target, BuildTarget::Package)
+        && package_blueprint_universe_ram(manifest_path)?
+    {
+        capability_flags |= BLUEPRINT_CAP_UNIVERSE_RAM;
     }
     let cargo_profile = if matches!(build_target, BuildTarget::Package) {
         package_blueprint_profile(manifest_path)?.unwrap_or(cargo_profile)
@@ -2862,6 +2867,7 @@ fn add_shared_native_file_overlays(
         ("memmap2", "0.9.11", codex_native_data_overlay::stage_memmap),
         ("walkdir", "2.5.0", codex_native_data_overlay::stage_walkdir),
         ("dirs-sys", "0.5.0", native_identity_overlay::stage_dirs_sys),
+        ("zip", "9.1.3", xerj_native_dependency_overlays::stage_zip),
     ];
     let packages = lock_packages(&app_lockfile(app_dir))?;
     for &(name, version, stage) in providers {

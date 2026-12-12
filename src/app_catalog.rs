@@ -711,6 +711,42 @@ pub(crate) fn package_blueprint_prefer_performance_core(
     Ok(false)
 }
 
+/// Request the explicit 20 GiB softcap `universe-ram` VM memory profile and
+/// single-instance admission for high-RAM image generation Blueprints.
+pub(crate) fn package_blueprint_universe_ram(manifest_path: &Path) -> Result<bool, String> {
+    let cargo_toml = fs::read_to_string(manifest_path).map_err(io_string)?;
+    let mut in_metadata = false;
+    for line in cargo_toml.lines() {
+        let trimmed = line.split('#').next().unwrap_or("").trim();
+        if trimmed.starts_with('[') {
+            in_metadata = trimmed == "[package.metadata.trueos-blueprint]";
+            continue;
+        }
+        if !in_metadata {
+            continue;
+        }
+        let Some((key, value)) = trimmed.split_once('=') else {
+            continue;
+        };
+        if key.trim() != "memory-profile" {
+            continue;
+        }
+        return match toml_string_value(value.trim()).as_deref() {
+            Some("default") => Ok(false),
+            Some("universe-ram") => Ok(true),
+            Some(other) => Err(format!(
+                "unsupported trueos-blueprint memory-profile `{other}` in {}; expected default or universe-ram",
+                manifest_path.display()
+            )),
+            None => Err(format!(
+                "bad trueos-blueprint memory-profile in {}; expected a string: default or universe-ram",
+                manifest_path.display()
+            )),
+        };
+    }
+    Ok(false)
+}
+
 pub(crate) fn manifest_declared_features(manifest_path: &Path) -> Result<Vec<String>, String> {
     let cargo_toml = fs::read_to_string(manifest_path).map_err(io_string)?;
     let mut in_features = false;

@@ -14,6 +14,7 @@ pub(crate) const BLUEPRINT_CAP_ARGV_ENTRY_V1: u16 = 1 << 9;
 pub(crate) const BLUEPRINT_CAP_FILESYSTEM_INDEPENDENT: u16 = 1 << 10;
 pub(crate) const BLUEPRINT_CAP_TRUEOSFS_SCOPE: u16 = 1 << 11;
 pub(crate) const BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE: u16 = 1 << 12;
+pub(crate) const BLUEPRINT_CAP_UNIVERSE_RAM: u16 = 1 << 13;
 const TRUEOS_ASSET_BUNDLE_MAGIC: &[u8; 4] = b"TRAS";
 const TRUEOS_ASSET_BUNDLE_VERSION: u16 = 1;
 const TRUEOS_ASSET_BUNDLE_FLAGS: u16 = 0;
@@ -918,6 +919,11 @@ mod tests {
     #[test]
     fn trueosfs_scope_capability_keeps_the_payload_encoding() {
         assert_eq!(blueprint_header_flags(BLUEPRINT_CAP_TRUEOSFS_SCOPE), 0x0803);
+    }
+
+    #[test]
+    fn universe_ram_capability_keeps_the_payload_encoding() {
+        assert_eq!(blueprint_header_flags(BLUEPRINT_CAP_UNIVERSE_RAM), 0x2003);
     }
 
     #[test]

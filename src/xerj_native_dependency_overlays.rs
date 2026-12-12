@@ -1,6 +1,10 @@
 //! Pinned native boundaries for XERJ's display, network and file clients.
 use std::path::{Path, PathBuf};
 
+pub(crate) fn stage_zip(work: &Path, source: &Path) -> Result<PathBuf, String> {
+    stage(work, source, "zip", "9.1.3")
+}
+
 pub(crate) fn patches(
     app: &Path,
     work: &Path,
