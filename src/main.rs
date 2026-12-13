@@ -115,8 +115,23 @@ const TRUEOS_LIBC_VENDOR_DIR: &str = "libc-0.2.186";
 const TRUEOS_OPENSSL_SRC_VERSION: &str = "300.6.1+3.6.3";
 const RUSTFLAGS_ENCODED_SEPARATOR: char = '\u{1f}';
 const TRUEOS_CHECK_CFG_FLAG: &str = "--check-cfg=cfg(target_os,values(\"trueos\",\"zkvm\"))";
-const BLUEPRINT_RUSTFLAGS: &[&str] =
-    &[TRUEOS_CHECK_CFG_FLAG, "-A", "warnings", "-C", "panic=abort"];
+const BLUEPRINT_RUSTFLAGS: &[&str] = &[
+    TRUEOS_CHECK_CFG_FLAG,
+    "-A",
+    "warnings",
+    "-C",
+    "panic=abort",
+    "-Z",
+    "threads=8",
+];
+const BLUEPRINT_RELEASE_PROFILE_ENV: &[(&str, &str)] = &[
+    ("CARGO_PROFILE_RELEASE_OPT_LEVEL", "3"),
+    ("CARGO_PROFILE_RELEASE_LTO", "thin"),
+    ("CARGO_PROFILE_RELEASE_CODEGEN_UNITS", "16"),
+    ("CARGO_PROFILE_RELEASE_DEBUG", "false"),
+    ("CARGO_PROFILE_RELEASE_PANIC", "abort"),
+    ("CARGO_PROFILE_RELEASE_STRIP", "none"),
+];
 const PUMPKIN_DEV_RUSTFLAGS: &[&str] = &["-Z", "threads=16"];
 const REL_COALESCE_LINKER_SCRIPT: &str = r#"SECTIONS
 {
@@ -734,6 +749,9 @@ fn build_one_target_to_mode(
     }
     push_bindgen_clang_args(&mut cargo);
     push_trueos_cc_flags(&mut cargo);
+    if matches!(cargo_profile, CargoProfile::Release) {
+        cargo.envs(BLUEPRINT_RELEASE_PROFILE_ENV.iter().copied());
+    }
     if stack_capture {
         stack_capture::configure_cargo(&mut cargo, cargo_profile);
         println!(

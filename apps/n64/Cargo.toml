@@ -30,7 +30,4 @@ serde_json = "1"
 [profile.dev]
 panic = "abort"
 
-[profile.release]
-panic = "abort"
-
 [workspace]

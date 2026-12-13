@@ -11,7 +11,4 @@ trueos = { path = "../../api", features = ["ui4-scene"] }
 [profile.dev]
 panic = "abort"
 
-[profile.release]
-panic = "abort"
-
 [workspace]

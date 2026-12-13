@@ -20,7 +20,4 @@ trueos = { path = "../../api", features = ["tokio-runtime", "ui4-scene"] }
 [profile.dev]
 panic = "abort"
 
-[profile.release]
-panic = "abort"
-
 [workspace]

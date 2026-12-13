@@ -26,8 +26,5 @@ trueos = { path = "../../api", features = ["native-c-alloc"] }
 [dev-dependencies]
 ptts-cue-assets = { path = "../ptts/assets" }
 
-[profile.release]
-panic = "abort"
-
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }

@@ -54,8 +54,5 @@ tokio = { path = "../../../TRUEOS-Buildins/vendor/tokio-1.54.1" }
 crossterm = { path = "../../../TRUEOS-Buildins/vendor/crossterm-0.29.0-trueos" }
 mio = { path = "../../../TRUEOS/vendor/mio-1.2.0" }
 
-[profile.release]
-panic = "abort"
-
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos", "zkvm"))'] }

@@ -27,7 +27,4 @@ trueos-picasso = { path = "../../../TRUEOS-Picasso", default-features = false, f
 [profile.dev]
 panic = "abort"
 
-[profile.release]
-panic = "abort"
-
 [workspace]
