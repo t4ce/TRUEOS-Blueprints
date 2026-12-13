@@ -1,4 +1,5 @@
 mod engine;
+mod ui4_preview;
 
 use crossterm::{
     cursor::{Hide, Show},
@@ -39,6 +40,7 @@ enum Focus {
 
 enum WorkerEvent {
     Progress(StageProgress),
+    Preview(engine::PreviewFrame),
     Finished(Result<engine::GenerationOutcome, String>),
 }
 
@@ -48,8 +50,8 @@ struct App {
     prompt: String,
     resolution: Resolution,
     steps: usize,
-    quantized: bool,
     low_ram: bool,
+    warm_ram: bool,
     seed: u64,
     inventory: ModelInventory,
     running: bool,
@@ -59,16 +61,18 @@ struct App {
     progress: Option<StageProgress>,
     status: String,
     last_output: Option<String>,
-    viewer_session: Option<trueos::command_session::Session>,
+    preview: ui4_preview::Ui4Preview,
     rx: Option<Receiver<WorkerEvent>>,
 }
 
 impl App {
     fn new() -> Self {
-        let quantized = true;
-        let inventory = engine::inspect_models(quantized);
+        let inventory = engine::inspect_models();
         let status = if inventory.ready() {
-            format!("Ready — all {} FLUX.1-schnell assets found", inventory.assets.len())
+            format!(
+                "Ready — all {} FLUX.2 [klein] 4B assets found",
+                inventory.assets.len()
+            )
         } else {
             format!(
                 "Seed required — {}/{} assets missing in {}",
@@ -83,8 +87,8 @@ impl App {
             prompt: PRESET_PROMPTS[0].to_owned(),
             resolution: Resolution::Square512,
             steps: 4,
-            quantized,
             low_ram: engine::DEFAULT_LOW_RAM_PROFILE,
+            warm_ram: false,
             seed: 42,
             inventory,
             running: false,
@@ -94,13 +98,13 @@ impl App {
             progress: None,
             status,
             last_output: None,
-            viewer_session: None,
+            preview: ui4_preview::Ui4Preview::new(),
             rx: None,
         }
     }
 
     fn refresh_inventory(&mut self) {
-        self.inventory = engine::inspect_models(self.quantized);
+        self.inventory = engine::inspect_models();
     }
 
     fn submit(&mut self) {
@@ -112,8 +116,8 @@ impl App {
             prompt: self.prompt.trim().to_owned(),
             resolution: self.resolution,
             steps: self.steps,
-            quantized: self.quantized,
             low_ram: self.low_ram,
+            warm_ram: self.warm_ram,
             seed: self.seed,
         };
         let (tx, rx) = mpsc::channel();
@@ -127,7 +131,7 @@ impl App {
             stage: 0,
             total_stages: 4,
             percent: 2,
-            label: "Initializing FLUX.1-schnell pipeline...".to_owned(),
+            label: "Initializing FLUX.2 [klein] 4B pipeline...".to_owned(),
         });
         self.status = "Generating...".to_owned();
 
@@ -135,9 +139,17 @@ impl App {
             .name("flux-infer".to_owned())
             .stack_size(16 * 1024 * 1024)
             .spawn(move || {
-                let result = engine::run_generation(&cfg, |stage| {
-                    let _ = tx.send(WorkerEvent::Progress(stage));
-                });
+                let tx_prog = tx.clone();
+                let tx_prev = tx.clone();
+                let result = engine::run_generation(
+                    &cfg,
+                    move |stage| {
+                        let _ = tx_prog.send(WorkerEvent::Progress(stage));
+                    },
+                    move |frame| {
+                        let _ = tx_prev.send(WorkerEvent::Preview(frame));
+                    },
+                );
                 let _ = tx.send(WorkerEvent::Finished(result));
             });
         if let Err(err) = spawn_res {
@@ -160,12 +172,19 @@ impl App {
                     self.status = stage.label.clone();
                     self.progress = Some(stage);
                 }
+                WorkerEvent::Preview(frame) => {
+                    if let Err(err) =
+                        self.preview
+                            .present_rgb(frame.width, frame.height, &frame.title, &frame.rgb)
+                    {
+                        engine::log_event(&format!("ui4 preview error: {err}"));
+                    }
+                }
                 WorkerEvent::Finished(Ok(outcome)) => {
                     self.running = false;
                     self.run_started = None;
                     self.last_output = Some(outcome.output_path.display().to_string());
-                    self.viewer_session = outcome.viewer_session;
-                    self.status = outcome.viewer_note;
+                    self.status = outcome.status_note;
                 }
                 WorkerEvent::Finished(Err(err)) => {
                     self.running = false;
@@ -220,11 +239,56 @@ fn install_panic_hook() {
 
 fn main() {
     install_panic_hook();
+    #[cfg(not(target_os = "trueos"))]
+    if std::env::args().any(|a| a == "--smoke") {
+        if let Err(err) = run_smoke() {
+            eprintln!("flux smoke error: {err}");
+            std::process::exit(1);
+        }
+        return;
+    }
     if let Err(err) = run() {
         engine::log_event(&format!("fatal error: {err}"));
         eprintln!("flux: {err}");
         std::process::exit(1);
     }
+}
+
+#[cfg(not(target_os = "trueos"))]
+fn run_smoke() -> Result<(), String> {
+    let cfg1 = GenerationConfig {
+        prompt: PRESET_PROMPTS[0].to_owned(),
+        resolution: Resolution::Square256,
+        steps: 4,
+        low_ram: true,
+        warm_ram: true,
+        seed: 42,
+    };
+    eprintln!("=== Smoke run 1 (cold, prompt 0, 256x256, warm_ram=true, low_ram=true) ===");
+    let out1 = engine::run_generation(
+        &cfg1,
+        |p| eprintln!("[{}/{} {:>3}%] {}", p.stage, p.total_stages, p.percent, p.label),
+        |f| eprintln!("  preview: {} ({}x{})", f.title, f.width, f.height),
+    )?;
+    eprintln!("Smoke run 1 OK: {}", out1.output_path.display());
+
+    let cfg2 = GenerationConfig {
+        prompt: PRESET_PROMPTS[2].to_owned(),
+        resolution: Resolution::Square256,
+        steps: 4,
+        low_ram: true,
+        warm_ram: true,
+        seed: 43,
+    };
+    eprintln!("=== Smoke run 2 (warm, prompt 2, 256x256) ===");
+    let out2 = engine::run_generation(
+        &cfg2,
+        |p| eprintln!("[{}/{} {:>3}%] {}", p.stage, p.total_stages, p.percent, p.label),
+        |f| eprintln!("  preview: {} ({}x{})", f.title, f.width, f.height),
+    )?;
+    eprintln!("Smoke run 2 OK: {}", out2.output_path.display());
+    engine::clear_warm_cache();
+    Ok(())
 }
 
 fn run() -> io::Result<()> {
@@ -264,6 +328,8 @@ fn run() -> io::Result<()> {
         }
         #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
         let _ = should_park;
+        app.preview.close();
+        engine::clear_warm_cache();
         return Ok(());
     }
 }
@@ -324,12 +390,15 @@ fn interact(
                                 app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
                             }
                             KeyCode::Char('r') => app.resolution = app.resolution.next(),
-                            KeyCode::Char('g') => {
-                                app.quantized = !app.quantized;
-                                app.refresh_inventory();
-                            }
                             KeyCode::Char('m') => {
                                 app.low_ram = !app.low_ram;
+                            }
+                            KeyCode::Char('w') => {
+                                app.warm_ram = !app.warm_ram;
+                                if !app.warm_ram && !app.running {
+                                    engine::clear_warm_cache();
+                                    app.status = "Warm RAM cache cleared".to_owned();
+                                }
                             }
                             KeyCode::Char('+') | KeyCode::Char('=') => {
                                 app.steps = (app.steps + 1).min(16);
@@ -377,16 +446,16 @@ fn render(frame: &mut Frame, app: &App) {
             Constraint::Min(7),
             Constraint::Length(4),
             Constraint::Length(3),
-            Constraint::Length(7),
+            Constraint::Length(6),
         ])
         .split(frame.area());
 
     let settings = format!(
-        " FLUX.1-schnell | LowRAM: {} [m] | Res: {} [r] | Steps: {} [+/-] | GGUF: {} [g] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
+        " FLUX.2 [klein] 4B | LowRAM: {} [m] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
         if app.low_ram { "ON" } else { "OFF" },
+        if app.warm_ram { "ON" } else { "OFF" },
         app.resolution.label(),
         app.steps,
-        if app.quantized { "ON" } else { "OFF" },
         app.seed
     );
     frame.render_widget(
@@ -479,7 +548,7 @@ fn render(frame: &mut Frame, app: &App) {
         };
         inv_lines.push(Line::from(vec![
             Span::styled(format!(" {marker:<9} "), Style::default().fg(color)),
-            Span::raw(format!("{:<32} ({})", asset.rel_path, asset.approx_size)),
+            Span::raw(format!("{:<35} ({})", asset.rel_path, asset.approx_size)),
         ]));
     }
     frame.render_widget(

@@ -62,9 +62,17 @@ pub struct GenerationConfig {
     pub prompt: String,
     pub resolution: Resolution,
     pub steps: usize,
-    pub quantized: bool,
     pub low_ram: bool,
+    pub warm_ram: bool,
     pub seed: u64,
+}
+
+#[derive(Clone, Debug)]
+pub struct PreviewFrame {
+    pub width: u32,
+    pub height: u32,
+    pub title: String,
+    pub rgb: Vec<u8>,
 }
 
 #[derive(Clone, Debug)]
@@ -140,21 +148,25 @@ pub fn next_output_path() -> PathBuf {
     common_flux_dir().join(format!("flux-{ts}.png"))
 }
 
-pub fn inspect_models(quantized: bool) -> ModelInventory {
+pub fn inspect_models() -> ModelInventory {
     let root = model_root();
-    let denoiser = if quantized {
-        ("flux1-schnell.gguf", "FLUX.1-schnell quantized denoiser", "~11.8 GB")
-    } else {
-        ("flux1-schnell.safetensors", "FLUX.1-schnell BF16 denoiser", "~23.8 GB")
-    };
     let required = [
-        ("t5/model.safetensors", "T5-v1.1-XXL FP16 encoder weights", "~9.1 GB"),
-        ("t5/config.json", "T5-v1.1-XXL config", "~1 KB"),
-        ("t5/t5-v1_1-xxl.tokenizer.json", "T5-v1.1-XXL tokenizer", "~2.4 MB"),
-        ("clip/model.safetensors", "CLIP ViT-L/14 encoder weights", "~1.6 GB"),
-        ("clip/tokenizer.json", "CLIP ViT-L/14 tokenizer", "~2.2 MB"),
-        denoiser,
-        ("ae.safetensors", "FLUX AutoEncoder (VAE)", "~320 MB"),
+        (
+            "klein4b/Qwen3-4B-Q8_0.gguf",
+            "Qwen3-4B text encoder (Q8_0)",
+            "~4.0 GB",
+        ),
+        ("klein4b/tokenizer.json", "Qwen3 tokenizer", "~11 MB"),
+        (
+            "klein4b/flux-2-klein-4b-Q8_0.gguf",
+            "FLUX.2 [klein] 4B DiT (Q8_0)",
+            "~4.0 GB",
+        ),
+        (
+            "klein4b/flux2-vae.safetensors",
+            "FLUX.2 32-ch AutoEncoder (VAE)",
+            "~321 MB",
+        ),
     ];
 
     let assets = required
@@ -224,6 +236,8 @@ const IO_BACKEND_NAME: &str = "trueos-async-obj-1mib";
 #[cfg(not(target_os = "trueos"))]
 const IO_BACKEND_NAME: &str = "std-file";
 
+static LOG_FILE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn log_event(message: &str) {
     let ts = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -237,6 +251,7 @@ pub fn log_event(message: &str) {
             message,
         );
     }
+    let _guard = LOG_FILE_LOCK.lock();
     if let Ok(mut file) = fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -706,18 +721,123 @@ fn var_builder_from_parts<'a>(
 
 pub struct GenerationOutcome {
     pub output_path: PathBuf,
-    pub viewer_session: Option<trueos::command_session::Session>,
-    pub viewer_note: String,
+    pub status_note: String,
 }
 
-pub fn run_generation<F>(
+#[cfg(feature = "candle-cpu")]
+mod warm_cache {
+    use candle_core::Tensor;
+    use candle_transformers::models::flux::klein::{AutoEncoderFlux2, Flux2Klein, Qwen3Encoder};
+    use std::sync::{Arc, Mutex};
+    use tokenizers::Tokenizer;
+
+    const MAX_PROMPT_CACHE: usize = 16;
+
+    pub(super) struct WarmModelCache {
+        qwen3: Option<Arc<Qwen3Encoder>>,
+        tokenizer: Option<Arc<Tokenizer>>,
+        prompt_embeds: Vec<(String, Tensor)>,
+        dit: Option<Arc<Flux2Klein>>,
+        vae: Option<Arc<AutoEncoderFlux2>>,
+    }
+
+    static WARM_CACHE: Mutex<Option<WarmModelCache>> = Mutex::new(None);
+
+    fn with_cache<R>(f: impl FnOnce(&mut WarmModelCache) -> R) -> R {
+        let mut guard = WARM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = guard.get_or_insert_with(|| WarmModelCache {
+            qwen3: None,
+            tokenizer: None,
+            prompt_embeds: Vec::new(),
+            dit: None,
+            vae: None,
+        });
+        f(cache)
+    }
+
+    pub fn clear_warm_cache() {
+        let mut guard = WARM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+    }
+
+    pub(super) fn get_prompt_embed(prompt: &str) -> Option<Tensor> {
+        with_cache(|cache| {
+            cache
+                .prompt_embeds
+                .iter()
+                .find(|(p, _)| p == prompt)
+                .map(|(_, t)| t.clone())
+        })
+    }
+
+    pub(super) fn insert_prompt_embed(prompt: String, embed: Tensor) {
+        with_cache(|cache| {
+            if let Some((_, existing)) = cache.prompt_embeds.iter_mut().find(|(p, _)| *p == prompt)
+            {
+                *existing = embed;
+                return;
+            }
+            if cache.prompt_embeds.len() >= MAX_PROMPT_CACHE {
+                cache.prompt_embeds.remove(0);
+            }
+            cache.prompt_embeds.push((prompt, embed));
+        });
+    }
+
+    pub(super) fn get_qwen3() -> Option<Arc<Qwen3Encoder>> {
+        with_cache(|cache| cache.qwen3.clone())
+    }
+
+    pub(super) fn store_qwen3(model: Arc<Qwen3Encoder>) {
+        with_cache(|cache| cache.qwen3 = Some(model));
+    }
+
+    pub(super) fn get_tokenizer() -> Option<Arc<Tokenizer>> {
+        with_cache(|cache| cache.tokenizer.clone())
+    }
+
+    pub(super) fn store_tokenizer(tok: Arc<Tokenizer>) {
+        with_cache(|cache| cache.tokenizer = Some(tok));
+    }
+
+    pub(super) fn get_dit() -> Option<Arc<Flux2Klein>> {
+        with_cache(|cache| cache.dit.clone())
+    }
+
+    pub(super) fn store_dit(model: Arc<Flux2Klein>) {
+        with_cache(|cache| cache.dit = Some(model));
+    }
+
+    pub(super) fn get_vae() -> Option<Arc<AutoEncoderFlux2>> {
+        with_cache(|cache| cache.vae.clone())
+    }
+
+    pub(super) fn store_vae(model: Arc<AutoEncoderFlux2>) {
+        with_cache(|cache| cache.vae = Some(model));
+    }
+}
+
+#[cfg(feature = "candle-cpu")]
+pub fn clear_warm_cache() {
+    warm_cache::clear_warm_cache();
+}
+
+#[cfg(not(feature = "candle-cpu"))]
+pub fn clear_warm_cache() {}
+
+pub fn run_generation<F, P>(
     cfg: &GenerationConfig,
     mut on_progress: F,
+    mut on_preview: P,
 ) -> Result<GenerationOutcome, String>
 where
     F: FnMut(StageProgress),
+    P: FnMut(PreviewFrame),
 {
-    let inventory = inspect_models(cfg.quantized);
+    if !cfg.warm_ram {
+        clear_warm_cache();
+    }
+    let inventory = inspect_models();
     if !inventory.ready() {
         let missing: Vec<&str> = inventory
             .assets
@@ -738,253 +858,621 @@ where
         .map_err(|e| format!("failed to create output dir {}: {e}", out_dir.display()))?;
     let output_path = next_output_path();
 
-    run_candle_pipeline(&inventory.root, cfg, &output_path, &mut on_progress)?;
+    let res = run_candle_pipeline(
+        &inventory.root,
+        cfg,
+        &output_path,
+        &mut on_progress,
+        &mut on_preview,
+    );
+    if !cfg.warm_ram {
+        clear_warm_cache();
+    }
+    res?;
 
-    let (viewer_session, viewer_note) = open_with_img(&output_path);
     Ok(GenerationOutcome {
+        status_note: format!("Saved & displayed {}", output_path.display()),
         output_path,
-        viewer_session,
-        viewer_note,
     })
 }
 
 #[cfg(feature = "candle-cpu")]
-fn run_candle_pipeline<F>(
+fn render_latent_preview_rgb(
+    packed_latent: &candle_core::Tensor,
+    height: usize,
+    width: usize,
+) -> Option<Vec<u8>> {
+    use candle_core::IndexOp;
+    use candle_transformers::models::flux;
+
+    let unpacked = flux::klein::unpack_latents(packed_latent, height, width)
+        .and_then(|t| flux::klein::unpatchify_latents(&t))
+        .ok()?;
+    let (_b, c, lh, lw) = unpacked.dims4().ok()?;
+    if c == 0 || lh == 0 || lw == 0 {
+        return None;
+    }
+    let flat = unpacked
+        .i(0)
+        .and_then(|t| t.permute((1, 2, 0)))
+        .and_then(|t| t.contiguous())
+        .and_then(|t| t.flatten_all())
+        .and_then(|t| t.to_vec1::<f32>())
+        .ok()?;
+    if flat.len() != lh * lw * c {
+        return None;
+    }
+
+    let pixels = lh * lw;
+    let mut small = vec![0f32; pixels * 3];
+    let b1 = (c / 3).max(1);
+    let b2 = ((2 * c) / 3).max(b1 + 1).min(c);
+    let mut mean = [0f32; 3];
+    for i in 0..pixels {
+        let row = &flat[i * c..(i + 1) * c];
+        let r: f32 = row[..b1].iter().sum::<f32>() / (b1 as f32);
+        let g: f32 = row[b1..b2].iter().sum::<f32>() / ((b2 - b1).max(1) as f32);
+        let b: f32 = row[b2..c].iter().sum::<f32>() / ((c - b2).max(1) as f32);
+        small[i * 3] = r;
+        small[i * 3 + 1] = g;
+        small[i * 3 + 2] = b;
+        mean[0] += r;
+        mean[1] += g;
+        mean[2] += b;
+    }
+    for m in &mut mean {
+        *m /= pixels as f32;
+    }
+    let mut var = [0f32; 3];
+    for i in 0..pixels {
+        for ch in 0..3 {
+            let d = small[i * 3 + ch] - mean[ch];
+            var[ch] += d * d;
+        }
+    }
+    let mut inv_scale = [1f32; 3];
+    for ch in 0..3 {
+        let std = (var[ch] / pixels as f32).sqrt().max(1e-4);
+        inv_scale[ch] = 1.0 / (5.0 * std);
+    }
+    for i in 0..pixels {
+        for ch in 0..3 {
+            let v = (small[i * 3 + ch] - mean[ch]) * inv_scale[ch] + 0.5;
+            small[i * 3 + ch] = v.clamp(0.0, 1.0);
+        }
+    }
+
+    let mut rgb = vec![0u8; width * height * 3];
+    let sx_scale = lw as f32 / width as f32;
+    let sy_scale = lh as f32 / height as f32;
+    for y in 0..height {
+        let sy = ((y as f32 + 0.5) * sy_scale - 0.5).clamp(0.0, (lh - 1) as f32);
+        let y0 = sy.floor() as usize;
+        let y1 = (y0 + 1).min(lh - 1);
+        let fy = sy - y0 as f32;
+        for x in 0..width {
+            let sx = ((x as f32 + 0.5) * sx_scale - 0.5).clamp(0.0, (lw - 1) as f32);
+            let x0 = sx.floor() as usize;
+            let x1 = (x0 + 1).min(lw - 1);
+            let fx = sx - x0 as f32;
+
+            let i00 = (y0 * lw + x0) * 3;
+            let i10 = (y0 * lw + x1) * 3;
+            let i01 = (y1 * lw + x0) * 3;
+            let i11 = (y1 * lw + x1) * 3;
+            let dst = (y * width + x) * 3;
+            for ch in 0..3 {
+                let top = small[i00 + ch] * (1.0 - fx) + small[i10 + ch] * fx;
+                let bot = small[i01 + ch] * (1.0 - fx) + small[i11 + ch] * fx;
+                let val = top * (1.0 - fy) + bot * fy;
+                rgb[dst + ch] = (val * 255.0).round().clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+    Some(rgb)
+}
+
+#[cfg(all(feature = "candle-cpu", target_os = "trueos"))]
+mod multi_ap {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    const EXTRA_AP_WORKERS: usize = 3;
+    static LOGGED_DISPATCH: AtomicBool = AtomicBool::new(false);
+
+    struct WorkStealState {
+        cursor: AtomicUsize,
+        total_units: usize,
+        chunk: usize,
+        ctx_heap_ptr: usize,
+        run_range: fn(usize, std::ops::Range<usize>),
+    }
+
+    impl WorkStealState {
+        fn drain(&self) {
+            loop {
+                let start = self.cursor.fetch_add(self.chunk, Ordering::Relaxed);
+                if start >= self.total_units {
+                    break;
+                }
+                let end = self.total_units.min(start + self.chunk);
+                (self.run_range)(self.ctx_heap_ptr, start..end);
+            }
+        }
+    }
+
+    pub(super) struct RunnerGuard;
+
+    impl Drop for RunnerGuard {
+        fn drop(&mut self) {
+            candle_core::quantized::repack::set_external_range_runner(None);
+        }
+    }
+
+    pub(super) fn install_runner() -> RunnerGuard {
+        LOGGED_DISPATCH.store(false, Ordering::Relaxed);
+        candle_core::quantized::repack::set_external_range_runner(Some(range_runner));
+        RunnerGuard
+    }
+
+    pub(super) fn service_lane_capacity() -> usize {
+        trueos::worker::capacity()
+    }
+
+    pub(super) fn caller_placement() -> Option<trueos::worker::Placement> {
+        trueos::worker::placement()
+    }
+
+    fn range_runner(
+        total_units: usize,
+        ctx_heap_ptr: usize,
+        run_range: fn(usize, std::ops::Range<usize>),
+    ) {
+        if total_units < 64 || trueos::worker::cancellation_requested() {
+            run_range(ctx_heap_ptr, 0..total_units);
+            return;
+        }
+
+        let chunk = total_units.div_ceil((EXTRA_AP_WORKERS + 1) * 8).max(1);
+        let shared = Arc::new(WorkStealState {
+            cursor: AtomicUsize::new(0),
+            total_units,
+            chunk,
+            ctx_heap_ptr,
+            run_range,
+        });
+
+        let mut handles = Vec::with_capacity(EXTRA_AP_WORKERS);
+        for _ in 0..EXTRA_AP_WORKERS {
+            let worker_state = Arc::clone(&shared);
+            match trueos::worker::spawn_with_preference(
+                trueos::worker::CorePreference::PreferPerformance,
+                move || {
+                    let placement = trueos::worker::placement();
+                    worker_state.drain();
+                    placement
+                },
+            ) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => break,
+            }
+        }
+
+        shared.drain();
+
+        let should_log = !LOGGED_DISPATCH.swap(true, Ordering::Relaxed);
+        let mut placements = Vec::with_capacity(handles.len());
+        for handle in handles {
+            match handle.join_blocking() {
+                Ok(p) => placements.push(p),
+                Err(_) => placements.push(None),
+            }
+        }
+
+        if should_log {
+            let caller = trueos::worker::placement();
+            let active_aps = 1 + placements.len();
+            super::log_event(&format!(
+                "stage 3/4: multi-ap active caller={caller:?} workers={placements:?} (total={active_aps} APs)"
+            ));
+        }
+    }
+}
+
+#[cfg(all(feature = "candle-cpu", not(target_os = "trueos")))]
+mod multi_ap {
+    pub(super) struct RunnerGuard;
+
+    impl Drop for RunnerGuard {
+        fn drop(&mut self) {
+            candle_core::quantized::repack::set_external_range_runner(None);
+        }
+    }
+
+    pub(super) fn install_runner() -> RunnerGuard {
+        RunnerGuard
+    }
+
+    pub(super) fn service_lane_capacity() -> usize {
+        0
+    }
+
+    pub(super) fn caller_placement() -> Option<&'static str> {
+        None
+    }
+}
+
+#[cfg(feature = "candle-cpu")]
+fn format_progress_rate(
+    prefix: &str,
+    loaded: usize,
+    total: usize,
+    bytes: u64,
+    total_bytes: u64,
+    started: std::time::Instant,
+) -> (f64, u64, String) {
+    let secs = started.elapsed().as_secs_f64().max(0.01);
+    let mb_s = (bytes as f64 / (1024.0 * 1024.0)) / secs;
+    let rem_bytes = total_bytes.saturating_sub(bytes) as f64;
+    let eta_s = if bytes > 0 {
+        (rem_bytes / (bytes as f64 / secs)).round() as u64
+    } else {
+        0
+    };
+    let label = format!(
+        "{prefix} {loaded}/{total} ({:.1}/{:.1} GiB, {:.1} MB/s, ETA {}s)",
+        bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        total_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+        mb_s,
+        eta_s
+    );
+    (mb_s, eta_s, label)
+}
+
+#[cfg(feature = "candle-cpu")]
+fn run_candle_pipeline<F, P>(
     model_dir: &Path,
     cfg: &GenerationConfig,
     output_path: &Path,
     on_progress: &mut F,
+    on_preview: &mut P,
 ) -> Result<(), String>
 where
     F: FnMut(StageProgress),
+    P: FnMut(PreviewFrame),
 {
-    use candle_core::{DType, Device, IndexOp, Module, Tensor};
-    use candle_transformers::models::{clip, flux, t5};
+    use candle_core::{DType, Device, IndexOp};
+    use candle_transformers::models::flux;
+    use std::sync::Arc;
     use std::time::Instant;
     use tokenizers::Tokenizer;
 
     let (width, height) = cfg.resolution.dims();
     let device = Device::Cpu;
     let dtype = DType::F32;
+    let repack_cache = !cfg.low_ram;
+    candle_core::quantized::repack::set_x86_repack_cache_enabled(repack_cache);
+    let _runner_guard = multi_ap::install_runner();
     let candle_threads = candle_core::utils::get_num_threads();
     let avail_par = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
+    let ap_target = if cfg!(target_os = "trueos") { 4 } else { 1 };
     log_event(&format!(
-        "run start: res={}x{} steps={} quantized={} low_ram={} io_backend={} candle_threads={} avail_par={}",
-        width, height, cfg.steps, cfg.quantized, cfg.low_ram, IO_BACKEND_NAME, candle_threads, avail_par
+        "run start (klein-4b): res={}x{} steps={} low_ram={} warm_ram={} seed={} repack_cache={} io_backend={} candle_threads={} avail_par={} ap_target={} service_lane_cap={} caller_placement={:?}",
+        width,
+        height,
+        cfg.steps,
+        cfg.low_ram,
+        cfg.warm_ram,
+        cfg.seed,
+        repack_cache,
+        IO_BACKEND_NAME,
+        candle_threads,
+        avail_par,
+        ap_target,
+        multi_ap::service_lane_capacity(),
+        multi_ap::caller_placement()
     ));
 
-    let t5_dtype = if cfg.low_ram { DType::F16 } else { dtype };
-    on_progress(StageProgress {
-        stage: 1,
-        total_stages: 4,
-        percent: 5,
-        label: if cfg.low_ram {
-            "Loading & encoding with T5-v1.1-XXL (LowRAM F16 streaming)...".to_owned()
+    let cached_embed = if cfg.warm_ram {
+        warm_cache::get_prompt_embed(cfg.prompt.as_str())
+    } else {
+        None
+    };
+
+    let prompt_embeds = if let Some(emb) = cached_embed {
+        log_event("stage 1/4: warm prompt cache hit (0.0s)");
+        on_progress(StageProgress {
+            stage: 1,
+            total_stages: 4,
+            percent: 25,
+            label: "WarmRAM prompt cache hit — reusing Qwen3-4B embeddings...".to_owned(),
+        });
+        emb
+    } else {
+        let tokenizer = if let Some(tok) = if cfg.warm_ram {
+            warm_cache::get_tokenizer()
         } else {
-            "Loading & encoding with T5-v1.1-XXL (F32)...".to_owned()
-        },
-    });
-    let t5_started = Instant::now();
-    let t5_emb = {
-        let vb = var_builder_from_parts(&model_dir.join("t5/model.safetensors"), t5_dtype, &device)
-            .map_err(|e| format!("T5 weights: {e}"))?;
-        let config_str = fs::read_to_string(model_dir.join("t5/config.json"))
-            .map_err(|e| format!("T5 config: {e}"))?;
-        let config: t5::Config =
-            serde_json::from_str(&config_str).map_err(|e| format!("T5 config parse: {e}"))?;
-        let mut model = t5::T5EncoderModel::load(vb, &config).map_err(|e| format!("T5 load: {e}"))?;
-        let t5_load_s = t5_started.elapsed().as_secs_f32();
-        log_event(&format!("stage 1/4: T5 loaded in {t5_load_s:.1}s, encoding 256 tokens..."));
-        let tokenizer = Tokenizer::from_file(model_dir.join("t5/t5-v1_1-xxl.tokenizer.json"))
-            .map_err(|e| format!("T5 tokenizer: {e}"))?;
-        let mut tokens = tokenizer
-            .encode(cfg.prompt.as_str(), true)
-            .map_err(|e| format!("T5 encode: {e}"))?
-            .get_ids()
-            .to_vec();
-        tokens.resize(256, 0);
-        let input_token_ids = Tensor::new(&tokens[..], &device)
-            .and_then(|t| t.unsqueeze(0))
-            .map_err(|e| format!("T5 tensor: {e}"))?;
-        let fwd_started = Instant::now();
-        let out = model
-            .forward(&input_token_ids)
-            .and_then(|t| t.to_dtype(dtype))
-            .map_err(|e| format!("T5 forward: {e}"))?;
-        log_event(&format!(
-            "stage 1/4: T5 forward done in {:.1}s",
-            fwd_started.elapsed().as_secs_f32()
-        ));
-        out
-    };
-
-    on_progress(StageProgress {
-        stage: 2,
-        total_stages: 4,
-        percent: 25,
-        label: "Loading & encoding with CLIP ViT-L/14...".to_owned(),
-    });
-    let clip_started = Instant::now();
-    let clip_emb = {
-        let vb = var_builder_from_parts(&model_dir.join("clip/model.safetensors"), dtype, &device)
-            .map_err(|e| format!("CLIP weights: {e}"))?;
-        let config = clip::text_model::ClipTextConfig {
-            vocab_size: 49408,
-            projection_dim: 768,
-            activation: clip::text_model::Activation::QuickGelu,
-            intermediate_size: 3072,
-            embed_dim: 768,
-            max_position_embeddings: 77,
-            pad_with: None,
-            num_hidden_layers: 12,
-            num_attention_heads: 12,
+            None
+        } {
+            tok
+        } else {
+            let tok = Tokenizer::from_file(model_dir.join("klein4b/tokenizer.json"))
+                .map_err(|e| format!("Qwen3 tokenizer: {e}"))?;
+            let tok = Arc::new(tok);
+            if cfg.warm_ram {
+                warm_cache::store_tokenizer(tok.clone());
+            }
+            tok
         };
-        let model = clip::text_model::ClipTextTransformer::new(vb.pp("text_model"), &config)
-            .map_err(|e| format!("CLIP load: {e}"))?;
-        let tokenizer = Tokenizer::from_file(model_dir.join("clip/tokenizer.json"))
-            .map_err(|e| format!("CLIP tokenizer: {e}"))?;
-        let tokens = tokenizer
-            .encode(cfg.prompt.as_str(), true)
-            .map_err(|e| format!("CLIP encode: {e}"))?
-            .get_ids()
-            .to_vec();
-        let input_token_ids = Tensor::new(&tokens[..], &device)
-            .and_then(|t| t.unsqueeze(0))
-            .map_err(|e| format!("CLIP tensor: {e}"))?;
-        let out = model.forward(&input_token_ids).map_err(|e| format!("CLIP forward: {e}"))?;
-        log_event(&format!(
-            "stage 2/4: CLIP done in {:.1}s",
-            clip_started.elapsed().as_secs_f32()
-        ));
-        out
-    };
 
-    on_progress(StageProgress {
-        stage: 3,
-        total_stages: 4,
-        percent: 32,
-        label: "Loading FLUX.1-schnell weights...".to_owned(),
-    });
-    let latent = {
-        let _ = cfg.seed;
-        let flux_cfg = flux::model::Config::schnell();
-        let img = flux::sampling::get_noise(1, height, width, &device)
-            .and_then(|t| t.to_dtype(dtype))
-            .map_err(|e| format!("noise: {e}"))?;
-        let state = flux::sampling::State::new(&t5_emb, &clip_emb, &img)
-            .map_err(|e| format!("flux state: {e}"))?;
-        let timesteps = flux::sampling::get_schedule(cfg.steps, None);
-        let denoised = if cfg.quantized {
+        let qwen3 = if let Some(cached) = if cfg.warm_ram {
+            warm_cache::get_qwen3()
+        } else {
+            None
+        } {
+            log_event("stage 1/4: warm Qwen3-4B cache hit (0.0s)");
+            on_progress(StageProgress {
+                stage: 1,
+                total_stages: 4,
+                percent: 18,
+                label: "Encoding prompt with warm Qwen3-4B...".to_owned(),
+            });
+            cached
+        } else {
+            on_progress(StageProgress {
+                stage: 1,
+                total_stages: 4,
+                percent: 4,
+                label: "Loading Qwen3-4B-Q8_0 (27/36 layers)...".to_owned(),
+            });
             let load_started = Instant::now();
             let mut last_report = Instant::now();
-            let gguf_path = model_dir.join("flux1-schnell.gguf");
-            let mut reader = PartReader::open(&gguf_path)?;
+            let qwen_path = model_dir.join("klein4b/Qwen3-4B-Q8_0.gguf");
+            let mut reader = PartReader::open(&qwen_path)?;
             let total_bytes = reader.total_len.max(1);
-            log_event("stage 3/4: loading flux1-schnell.gguf (offset-sorted)...");
-            let model = {
-                let vb = candle_transformers::quantized_var_builder::VarBuilder::from_gguf_reader_with_progress(
-                    &mut reader,
-                    &device,
-                    |loaded, total, bytes| {
-                        if loaded == total || loaded % 128 == 0 {
-                            log_event(&format!(
-                                "stage 3/4: gguf tensor {loaded}/{total} ({:.2}/{:.2} GiB)",
-                                bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                                total_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
-                            ));
-                        }
-                        if loaded == total || last_report.elapsed().as_secs() >= 2 {
-                            last_report = Instant::now();
-                            let secs = load_started.elapsed().as_secs_f64().max(0.01);
-                            let mb_s = (bytes as f64 / (1024.0 * 1024.0)) / secs;
-                            let rem_bytes = total_bytes.saturating_sub(bytes) as f64;
-                            let eta_s = if bytes > 0 {
-                                (rem_bytes / (bytes as f64 / secs)).round() as u64
-                            } else {
-                                0
-                            };
-                            let pct = 32 + ((bytes * 23) / total_bytes) as u16;
-                            on_progress(StageProgress {
-                                stage: 3,
-                                total_stages: 4,
-                                percent: pct.min(55),
-                                label: format!(
-                                    "Loading GGUF {loaded}/{total} ({:.1}/{:.1} GiB, {:.1} MB/s, ETA {}s)",
-                                    bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                                    total_bytes as f64 / (1024.0 * 1024.0 * 1024.0),
-                                    mb_s,
-                                    eta_s
-                                ),
-                            });
-                        }
-                    },
-                )
-                .map_err(|e| format!("flux gguf: {e}"))?;
-                log_event(&format!(
-                    "stage 3/4: GGUF loaded in {:.1}s, constructing Flux model...",
-                    load_started.elapsed().as_secs_f32()
-                ));
-                flux::quantized_model::Flux::new(&flux_cfg, vb)
-                    .map_err(|e| format!("flux model: {e}"))?
-            };
-            log_event(&format!(
-                "stage 3/4: Flux model constructed in {:.1}s total, starting {} denoise steps",
-                load_started.elapsed().as_secs_f32(),
-                cfg.steps
-            ));
-            run_quantized_denoise_with_progress(
-                &model,
-                &state.img,
-                &state.img_ids,
-                &state.txt,
-                &state.txt_ids,
-                &state.vec,
-                &timesteps,
-                4.0,
-                on_progress,
-            )
-            .map_err(|e| format!("flux denoise: {e}"))?
-        } else {
-            let vb = var_builder_from_parts(
-                &model_dir.join("flux1-schnell.safetensors"),
-                dtype,
+            log_event("stage 1/4: loading Qwen3-4B-Q8_0.gguf (layers 0..27, offset-sorted)...");
+            let max_layer = *flux::klein::QWEN3_OUTPUT_LAYERS
+                .iter()
+                .max()
+                .unwrap_or(&27);
+            let encoder = flux::klein::Qwen3Encoder::from_gguf_reader_with_progress(
+                &mut reader,
+                max_layer,
                 &device,
+                |loaded, total, bytes| {
+                    if loaded == total || loaded % 64 == 0 {
+                        log_event(&format!(
+                            "stage 1/4: Qwen3 tensor {loaded}/{total} ({:.2}/{:.2} GiB)",
+                            bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                            total_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                        ));
+                    }
+                    if loaded == total || last_report.elapsed().as_secs() >= 2 {
+                        last_report = Instant::now();
+                        let (_, _, label) = format_progress_rate(
+                            "Loading Qwen3-4B",
+                            loaded,
+                            total,
+                            bytes,
+                            total_bytes,
+                            load_started,
+                        );
+                        let pct = 4 + ((bytes * 14) / total_bytes) as u16;
+                        on_progress(StageProgress {
+                            stage: 1,
+                            total_stages: 4,
+                            percent: pct.min(18),
+                            label,
+                        });
+                    }
+                },
             )
-            .map_err(|e| format!("flux safetensors: {e}"))?;
-            let model = flux::model::Flux::new(&flux_cfg, vb)
-                .map_err(|e| format!("flux model: {e}"))?;
-            run_denoise_with_progress(
-                &model,
-                &state.img,
-                &state.img_ids,
-                &state.txt,
-                &state.txt_ids,
-                &state.vec,
-                &timesteps,
-                4.0,
-                on_progress,
-            )
-            .map_err(|e| format!("flux denoise: {e}"))?
+            .map_err(|e| format!("Qwen3 load: {e}"))?;
+            log_event(&format!(
+                "stage 1/4: Qwen3-4B loaded in {:.1}s",
+                load_started.elapsed().as_secs_f32()
+            ));
+            let encoder = Arc::new(encoder);
+            if cfg.warm_ram {
+                warm_cache::store_qwen3(encoder.clone());
+            }
+            encoder
         };
-        flux::sampling::unpack(&denoised, height, width).map_err(|e| format!("unpack: {e}"))?
+
+        let formatted = flux::klein::format_klein_prompt(cfg.prompt.as_str());
+        let enc = tokenizer
+            .encode(formatted.as_str(), false)
+            .map_err(|e| format!("Qwen3 encode: {e}"))?;
+        let raw_ids = enc.get_ids();
+        let real_len = raw_ids.len().min(flux::klein::QWEN3_MAX_SEQ_LEN);
+        let mut input_ids = vec![flux::klein::QWEN3_PAD_TOKEN_ID; flux::klein::QWEN3_MAX_SEQ_LEN];
+        input_ids[..real_len].copy_from_slice(&raw_ids[..real_len]);
+        let mut attention_mask = vec![0u8; flux::klein::QWEN3_MAX_SEQ_LEN];
+        for m in &mut attention_mask[..real_len] {
+            *m = 1;
+        }
+        let preview_end = real_len.min(raw_ids.len());
+        let tail_start = preview_end.saturating_sub(8);
+        log_event(&format!(
+            "stage 1/4: Qwen3 tokens real_len={real_len} first={:?} tail={:?}",
+            &raw_ids[..preview_end.min(6)],
+            &raw_ids[tail_start..preview_end]
+        ));
+
+        let fwd_started = Instant::now();
+        let mut last_fwd_report = Instant::now();
+        let out = qwen3
+            .encode_hidden_states(
+                &input_ids,
+                &attention_mask,
+                &flux::klein::QWEN3_OUTPUT_LAYERS,
+                |done, total| {
+                    if done == total || last_fwd_report.elapsed().as_secs() >= 2 {
+                        last_fwd_report = Instant::now();
+                        let pct = 18 + ((done * 7) / total.max(1)) as u16;
+                        on_progress(StageProgress {
+                            stage: 1,
+                            total_stages: 4,
+                            percent: pct.min(25),
+                            label: format!("Encoding prompt Qwen3-4B layer {done}/{total}..."),
+                        });
+                    }
+                },
+            )
+            .map_err(|e| format!("Qwen3 forward: {e}"))?;
+        log_event(&format!(
+            "stage 1/4: Qwen3 forward done in {:.1}s shape={:?}",
+            fwd_started.elapsed().as_secs_f32(),
+            out.shape()
+        ));
+        if cfg.warm_ram {
+            warm_cache::insert_prompt_embed(cfg.prompt.clone(), out.clone());
+        }
+        out
+    };
+
+    let dit = if let Some(cached) = if cfg.warm_ram {
+        warm_cache::get_dit()
+    } else {
+        None
+    } {
+        log_event("stage 2/4: warm FLUX.2-klein-4B cache hit (0.0s)");
+        on_progress(StageProgress {
+            stage: 2,
+            total_stages: 4,
+            percent: 50,
+            label: "WarmRAM cache hit — FLUX.2 [klein] 4B ready...".to_owned(),
+        });
+        cached
+    } else {
+        on_progress(StageProgress {
+            stage: 2,
+            total_stages: 4,
+            percent: 27,
+            label: "Loading FLUX.2 [klein] 4B weights (Q8_0)...".to_owned(),
+        });
+        let load_started = Instant::now();
+        let mut last_report = Instant::now();
+        let gguf_path = model_dir.join("klein4b/flux-2-klein-4b-Q8_0.gguf");
+        let mut reader = PartReader::open(&gguf_path)?;
+        let total_bytes = reader.total_len.max(1);
+        log_event("stage 2/4: loading flux-2-klein-4b-Q8_0.gguf (offset-sorted)...");
+        let vb =
+            candle_transformers::quantized_var_builder::VarBuilder::from_gguf_reader_with_progress(
+                &mut reader,
+                &device,
+                |loaded, total, bytes| {
+                    if loaded == total || loaded % 32 == 0 {
+                        log_event(&format!(
+                            "stage 2/4: klein gguf tensor {loaded}/{total} ({:.2}/{:.2} GiB)",
+                            bytes as f64 / (1024.0 * 1024.0 * 1024.0),
+                            total_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                        ));
+                    }
+                    if loaded == total || last_report.elapsed().as_secs() >= 2 {
+                        last_report = Instant::now();
+                        let (_, _, label) = format_progress_rate(
+                            "Loading FLUX.2-klein",
+                            loaded,
+                            total,
+                            bytes,
+                            total_bytes,
+                            load_started,
+                        );
+                        let pct = 27 + ((bytes * 22) / total_bytes) as u16;
+                        on_progress(StageProgress {
+                            stage: 2,
+                            total_stages: 4,
+                            percent: pct.min(49),
+                            label,
+                        });
+                    }
+                },
+            )
+            .map_err(|e| format!("klein gguf: {e}"))?;
+        let klein_cfg = flux::klein::KleinConfig::klein_4b();
+        let built = flux::klein::Flux2Klein::new(&klein_cfg, vb)
+            .map_err(|e| format!("klein model: {e}"))?;
+        log_event(&format!(
+            "stage 2/4: FLUX.2-klein-4B loaded in {:.1}s",
+            load_started.elapsed().as_secs_f32()
+        ));
+        let built = Arc::new(built);
+        if cfg.warm_ram {
+            warm_cache::store_dit(built.clone());
+        }
+        built
+    };
+
+    let latents = {
+        if let Err(e) = device.set_seed(cfg.seed) {
+            log_event(&format!("set_seed warning: {e}"));
+        }
+        let (latents, img_ids) =
+            flux::klein::prepare_latents(height, width, &device).map_err(|e| format!("latents: {e}"))?;
+        let txt_ids = flux::klein::prepare_txt_ids(prompt_embeds.dim(1).unwrap_or(512), &device)
+            .map_err(|e| format!("txt_ids: {e}"))?;
+        let image_seq_len = latents.dim(1).map_err(|e| format!("seq_len: {e}"))?;
+        let sigmas = flux::klein::get_schedule(cfg.steps, image_seq_len);
+        log_event(&format!(
+            "stage 3/4: image_seq_len={image_seq_len} sigmas={sigmas:?}"
+        ));
+        if let Some(rgb) = render_latent_preview_rgb(&latents, height, width) {
+            on_preview(PreviewFrame {
+                width: width as u32,
+                height: height as u32,
+                title: format!("FLUX.2-klein · {width}x{height} · step 0/{}", cfg.steps),
+                rgb,
+            });
+        }
+        run_klein_denoise_with_progress(
+            &dit,
+            &latents,
+            &img_ids,
+            &prompt_embeds,
+            &txt_ids,
+            &sigmas,
+            height,
+            width,
+            on_progress,
+            on_preview,
+        )
+        .map_err(|e| format!("klein denoise: {e}"))?
     };
 
     on_progress(StageProgress {
         stage: 4,
         total_stages: 4,
         percent: 90,
-        label: "Decoding AutoEncoder & writing PNG...".to_owned(),
+        label: "Decoding 32-ch FLUX.2 VAE & writing PNG...".to_owned(),
     });
-    let ae_started = Instant::now();
+    let vae_started = Instant::now();
     let img = {
-        let vb = var_builder_from_parts(&model_dir.join("ae.safetensors"), dtype, &device)
-            .map_err(|e| format!("AE weights: {e}"))?;
-        let model = flux::autoencoder::AutoEncoder::new(&flux::autoencoder::Config::schnell(), vb)
-            .map_err(|e| format!("AE load: {e}"))?;
-        model.decode(&latent).map_err(|e| format!("AE decode: {e}"))?
+        let vae = if let Some(cached) = if cfg.warm_ram {
+            warm_cache::get_vae()
+        } else {
+            None
+        } {
+            log_event("stage 4/4: warm FLUX.2 VAE cache hit (0.0s)");
+            cached
+        } else {
+            let vb =
+                var_builder_from_parts(&model_dir.join("klein4b/flux2-vae.safetensors"), dtype, &device)
+                    .map_err(|e| format!("VAE weights: {e}"))?;
+            let built =
+                flux::klein::AutoEncoderFlux2::new(vb).map_err(|e| format!("VAE load: {e}"))?;
+            let built = Arc::new(built);
+            if cfg.warm_ram {
+                warm_cache::store_vae(built.clone());
+            }
+            built
+        };
+        vae.decode_packed(&latents, height, width)
+            .map_err(|e| format!("VAE decode: {e}"))?
     };
+
     let img = img
         .clamp(-1f32, 1f32)
         .and_then(|t| t + 1.0)
@@ -998,14 +1486,21 @@ where
     }
     let rgb = img
         .permute((1, 2, 0))
+        .and_then(|t| t.contiguous())
         .and_then(|t| t.flatten_all())
         .and_then(|t| t.to_vec1::<u8>())
         .map_err(|e| format!("rgb readback: {e}"))?;
     write_png(output_path, w as u32, h as u32, &rgb)?;
+    on_preview(PreviewFrame {
+        width: w as u32,
+        height: h as u32,
+        title: format!("FLUX.2-klein · {w}x{h} · done"),
+        rgb,
+    });
     log_event(&format!(
-        "stage 4/4: AE + PNG saved {} in {:.1}s",
+        "stage 4/4: VAE + PNG saved {} in {:.1}s",
         output_path.display(),
-        ae_started.elapsed().as_secs_f32()
+        vae_started.elapsed().as_secs_f32()
     ));
 
     on_progress(StageProgress {
@@ -1019,50 +1514,51 @@ where
 
 #[cfg(feature = "candle-cpu")]
 #[allow(clippy::too_many_arguments)]
-fn run_quantized_denoise_with_progress<F>(
-    model: &candle_transformers::models::flux::quantized_model::Flux,
-    img: &candle_core::Tensor,
+fn run_klein_denoise_with_progress<F, P>(
+    model: &candle_transformers::models::flux::klein::Flux2Klein,
+    latents: &candle_core::Tensor,
     img_ids: &candle_core::Tensor,
     txt: &candle_core::Tensor,
     txt_ids: &candle_core::Tensor,
-    vec_: &candle_core::Tensor,
-    timesteps: &[f64],
-    guidance: f64,
+    sigmas: &[f64],
+    height: usize,
+    width: usize,
     on_progress: &mut F,
+    on_preview: &mut P,
 ) -> candle_core::Result<candle_core::Tensor>
 where
     F: FnMut(StageProgress),
+    P: FnMut(PreviewFrame),
 {
-    let total_steps = timesteps.len().saturating_sub(1).max(1);
-    let b_sz = img.dim(0)?;
-    let dev = img.device();
-    let guidance = candle_core::Tensor::full(guidance as f32, b_sz, dev)?;
-    let mut img = img.clone();
+    let total_steps = sigmas.len().saturating_sub(1).max(1);
+    let b_sz = latents.dim(0)?;
+    let dev = latents.device();
+    let mut img = latents.clone();
     let denoise_started = std::time::Instant::now();
-    for (step_idx, window) in timesteps.windows(2).enumerate() {
-        let [t_curr, t_prev] = *window else {
+    for (step_idx, window) in sigmas.windows(2).enumerate() {
+        let [sigma, sigma_next] = *window else {
             continue;
         };
         let step_num = step_idx + 1;
         on_progress(StageProgress {
             stage: 3,
             total_stages: 4,
-            percent: 55 + ((step_idx * 35) / total_steps) as u16,
+            percent: 50 + ((step_idx * 40) / total_steps) as u16,
             label: format!("Denoising step {step_num}/{total_steps}: embed..."),
         });
-        log_event(&format!("stage 3/4: denoise step {step_num}/{total_steps} start"));
+        log_event(&format!(
+            "stage 3/4: denoise step {step_num}/{total_steps} sigma={sigma:.4}->{sigma_next:.4}"
+        ));
         let step_started = std::time::Instant::now();
         let mut block_started = step_started;
         let mut completed_blocks = 0usize;
-        let t_vec = candle_core::Tensor::full(t_curr as f32, b_sz, dev)?;
+        let t_vec = candle_core::Tensor::full(sigma as f32, b_sz, dev)?;
         let pred = model.forward_with_progress(
             &img,
             img_ids,
             txt,
             txt_ids,
             &t_vec,
-            vec_,
-            Some(&guidance),
             |phase, done, total| {
                 let block_s = block_started.elapsed().as_secs_f32();
                 block_started = std::time::Instant::now();
@@ -1072,12 +1568,13 @@ where
                 log_event(&format!(
                     "stage 3/4: step {step_num}/{total_steps} {phase} {done}/{total} ({block_s:.1}s)"
                 ));
-                let step_total_blocks = 57usize;
+                let step_total_blocks = 25usize;
                 let global_done = step_idx * step_total_blocks + completed_blocks;
                 let global_total = total_steps * step_total_blocks;
                 let avg_blk = denoise_started.elapsed().as_secs_f64() / global_done.max(1) as f64;
-                let rem_s = ((global_total.saturating_sub(global_done)) as f64 * avg_blk).round() as u64;
-                let pct = 55 + ((global_done * 35) / global_total.max(1)) as u16;
+                let rem_s =
+                    ((global_total.saturating_sub(global_done)) as f64 * avg_blk).round() as u64;
+                let pct = 50 + ((global_done * 40) / global_total.max(1)) as u16;
                 let eta_suffix = if global_done > 0 {
                     format!(", ~{avg_blk:.1}s/blk, ETA {rem_s}s")
                 } else {
@@ -1087,65 +1584,23 @@ where
                     stage: 3,
                     total_stages: 4,
                     percent: pct.min(89),
-                    label: format!("Denoising step {step_num}/{total_steps}: {phase} {done}/{total}{eta_suffix}"),
+                    label: format!(
+                        "Denoising step {step_num}/{total_steps}: {phase} {done}/{total}{eta_suffix}"
+                    ),
                 });
             },
         )?;
-        img = (img + pred * (t_prev - t_curr))?;
-        log_event(&format!(
-            "stage 3/4: denoise step {step_num}/{total_steps} done in {:.1}s",
-            step_started.elapsed().as_secs_f32()
-        ));
-    }
-    Ok(img)
-}
-
-#[cfg(feature = "candle-cpu")]
-#[allow(clippy::too_many_arguments)]
-fn run_denoise_with_progress<M, F>(
-    model: &M,
-    img: &candle_core::Tensor,
-    img_ids: &candle_core::Tensor,
-    txt: &candle_core::Tensor,
-    txt_ids: &candle_core::Tensor,
-    vec_: &candle_core::Tensor,
-    timesteps: &[f64],
-    guidance: f64,
-    on_progress: &mut F,
-) -> candle_core::Result<candle_core::Tensor>
-where
-    M: candle_transformers::models::flux::WithForward,
-    F: FnMut(StageProgress),
-{
-    let total_steps = timesteps.len().saturating_sub(1).max(1);
-    let b_sz = img.dim(0)?;
-    let dev = img.device();
-    let guidance = candle_core::Tensor::full(guidance as f32, b_sz, dev)?;
-    let mut img = img.clone();
-    let denoise_started = std::time::Instant::now();
-    for (step_idx, window) in timesteps.windows(2).enumerate() {
-        let [t_curr, t_prev] = *window else {
-            continue;
-        };
-        let step_num = step_idx + 1;
-        let eta_msg = if step_idx > 0 {
-            let avg = denoise_started.elapsed().as_secs_f64() / step_idx as f64;
-            let rem = (total_steps - step_idx) as f64 * avg;
-            format!(", ~{:.0}s/step, ETA {:.0}s", avg, rem)
-        } else {
-            String::new()
-        };
-        on_progress(StageProgress {
-            stage: 3,
-            total_stages: 4,
-            percent: 55 + ((step_idx * 35) / total_steps) as u16,
-            label: format!("Denoising step {step_num}/{total_steps}{eta_msg}..."),
-        });
-        log_event(&format!("stage 3/4: denoise step {step_num}/{total_steps} start"));
-        let step_started = std::time::Instant::now();
-        let t_vec = candle_core::Tensor::full(t_curr as f32, b_sz, dev)?;
-        let pred = model.forward(&img, img_ids, txt, txt_ids, &t_vec, vec_, Some(&guidance))?;
-        img = (img + pred * (t_prev - t_curr))?;
+        if let Ok(x0_est) = (&img - (&pred * sigma)?)
+            && let Some(rgb) = render_latent_preview_rgb(&x0_est, height, width)
+        {
+            on_preview(PreviewFrame {
+                width: width as u32,
+                height: height as u32,
+                title: format!("FLUX.2-klein · {width}x{height} · step {step_num}/{total_steps}"),
+                rgb,
+            });
+        }
+        img = (img + pred * (sigma_next - sigma))?;
         log_event(&format!(
             "stage 3/4: denoise step {step_num}/{total_steps} done in {:.1}s",
             step_started.elapsed().as_secs_f32()
@@ -1155,14 +1610,16 @@ where
 }
 
 #[cfg(not(feature = "candle-cpu"))]
-fn run_candle_pipeline<F>(
+fn run_candle_pipeline<F, P>(
     _model_dir: &Path,
     _cfg: &GenerationConfig,
     _output_path: &Path,
     on_progress: &mut F,
+    _on_preview: &mut P,
 ) -> Result<(), String>
 where
     F: FnMut(StageProgress),
+    P: FnMut(PreviewFrame),
 {
     on_progress(StageProgress {
         stage: 1,
@@ -1190,21 +1647,4 @@ fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), Str
             .map_err(|e| format!("png data: {e}"))?;
     }
     fs::write(path, &encoded).map_err(|e| format!("write {}: {e}", path.display()))
-}
-
-fn open_with_img(path: &Path) -> (Option<trueos::command_session::Session>, String) {
-    use trueos::command_session::{KernelBackend, Launch, Session};
-
-    let cmd = format!("img {}", path.display());
-    match Session::open(
-        &KernelBackend,
-        Launch {
-            script: cmd.clone(),
-            terminal: None,
-            stdin_open: false,
-        },
-    ) {
-        Ok(session) => (Some(session), format!("Opened in img: {}", path.display())),
-        Err(err) => (None, format!("img launch skipped ({err}); output at {}", path.display())),
-    }
 }
