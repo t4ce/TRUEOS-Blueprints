@@ -52,9 +52,9 @@ impl Resolution {
     }
 }
 
-/// Toggle default for Low-RAM mode (`true` keeps T5 in F16 and streams
-/// `.partNN` tensors without double-buffering so 24 GiB hosts stay under the
-/// 16–20 GiB VM arena; flip to `false` or press `m` in the TUI on 48 GiB hosts).
+/// Toggle default for Low-RAM mode (`true` disables persistent x86 quantized
+/// weight repack caching for FLUX.2 [klein] 4B so 24 GiB hosts stay well under
+/// the VM arena; flip to `false` or press `m` in the TUI when more RAM is available).
 pub const DEFAULT_LOW_RAM_PROFILE: bool = true;
 
 #[derive(Clone, Debug)]

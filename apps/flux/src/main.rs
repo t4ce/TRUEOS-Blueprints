@@ -30,6 +30,7 @@ const PRESET_PROMPTS: &[&str] = &[
     "Minimalist architectural concrete atrium with dramatic morning light shafts",
     "Retro-futuristic CRT workstation running an operating system kernel debugger",
     "Botanical glasshouse in rain, moody emerald lighting, high detail",
+    "A Buffet with all sorts of tasty dishes, elegantly arranged on a wooden grand table",
 ];
 
 #[derive(Clone, Copy, PartialEq, Eq)]

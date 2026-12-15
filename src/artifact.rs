@@ -45,6 +45,31 @@ pub(crate) fn tool_command(tool_names: &[&str]) -> Result<Command, String> {
     Ok(Command::new(tool))
 }
 
+pub(crate) fn write_linker_response_file(
+    response_file: &Path,
+    arguments: &[PathBuf],
+) -> Result<(), String> {
+    let mut contents = String::new();
+    for argument in arguments {
+        let value = argument.to_str().ok_or_else(|| {
+            format!(
+                "linker response argument is not UTF-8: {}",
+                argument.display()
+            )
+        })?;
+        if value.contains(['\n', '\r', '\0']) {
+            return Err(format!(
+                "invalid linker response argument: {}",
+                argument.display()
+            ));
+        }
+        contents.push('"');
+        contents.push_str(&value.replace('\\', "\\\\").replace('"', "\\\""));
+        contents.push_str("\"\n");
+    }
+    fs::write(response_file, contents).map_err(io_string)
+}
+
 fn find_tool(tool_names: &[&str]) -> Result<PathBuf, String> {
     let mut candidates = Vec::new();
 
@@ -800,6 +825,26 @@ mod tests {
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use super::*;
+
+    #[test]
+    fn linker_response_file_quotes_paths_and_rejects_newlines() {
+        let temp = test_directory("linker-response");
+        let response_file = temp.join("objects.rsp");
+        let arguments = vec![PathBuf::from("/a space/quote\"back\\.o")];
+
+        write_linker_response_file(&response_file, &arguments).unwrap();
+
+        assert_eq!(
+            fs::read_to_string(&response_file).unwrap(),
+            "\"/a space/quote\\\"back\\\\.o\"\n"
+        );
+        assert!(
+            write_linker_response_file(&response_file, &[PathBuf::from("/bad\npath.o")])
+                .unwrap_err()
+                .contains("invalid linker response argument")
+        );
+        fs::remove_dir_all(temp).unwrap();
+    }
 
     #[test]
     fn root_rlink_selects_complete_multi_codegen_unit_object_set() {

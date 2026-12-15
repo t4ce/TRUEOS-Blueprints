@@ -3,7 +3,7 @@ name = "flux"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Offline FLUX.1-schnell image generation Blueprint for TRUEOS (Candle + VNNI/iGPU target)"
+description = "Offline FLUX.2 [klein] 4B image generation Blueprint for TRUEOS (Candle + VNNI/iGPU target)"
 
 [workspace]
 resolver = "3"

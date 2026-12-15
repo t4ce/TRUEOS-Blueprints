@@ -70,7 +70,8 @@ use artifact::{
     BLUEPRINT_CAP_REPLICATABLE, BLUEPRINT_CAP_TRUEOSFS_SCOPE, attach_trueos_asset_bundle,
     BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE, BLUEPRINT_CAP_UNIVERSE_RAM,
     cargo_artifact_stem, collect_rlibs_for_rlink, entry_hint_hex, entry_symbol_name,
-    latest_cargo_root_artifacts, tool_command, verify_selected_panic_runtime, write_blueprint,
+    latest_cargo_root_artifacts, tool_command, verify_selected_panic_runtime,
+    write_blueprint, write_linker_response_file,
 };
 use build_plan::{BuildFlavor, BuildSettings, BuildTarget, resolve_build_settings};
 use cargo_output::{
@@ -985,9 +986,13 @@ fn build_one_target_to_mode(
             root_artifacts.objects.len()
         );
         let combined = work_dir.join("app.codegen.o");
+        let response_file = work_dir.join("root-codegen-objects.rsp");
+        write_linker_response_file(&response_file, &root_artifacts.objects)?;
         let mut ld = tool_command(&["ld.lld", "rust-lld", "ld"])?;
-        ld.arg("-r").arg("-o").arg(&combined);
-        ld.args(&root_artifacts.objects);
+        ld.arg("-r")
+            .arg("-o")
+            .arg(&combined)
+            .arg(format!("@{}", response_file.display()));
         run_command(&mut ld, "root codegen-unit link")?;
         combined
     };
