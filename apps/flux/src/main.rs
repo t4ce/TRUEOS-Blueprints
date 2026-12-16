@@ -51,8 +51,8 @@ struct App {
     prompt: String,
     resolution: Resolution,
     steps: usize,
-    low_ram: bool,
     warm_ram: bool,
+    extra_ap_workers: usize,
     seed: u64,
     inventory: ModelInventory,
     running: bool,
@@ -88,8 +88,8 @@ impl App {
             prompt: PRESET_PROMPTS[0].to_owned(),
             resolution: Resolution::Square512,
             steps: 4,
-            low_ram: engine::DEFAULT_LOW_RAM_PROFILE,
             warm_ram: false,
+            extra_ap_workers: 3,
             seed: 42,
             inventory,
             running: false,
@@ -117,8 +117,9 @@ impl App {
             prompt: self.prompt.trim().to_owned(),
             resolution: self.resolution,
             steps: self.steps,
-            low_ram: self.low_ram,
+            low_ram: true,
             warm_ram: self.warm_ram,
+            extra_ap_workers: self.extra_ap_workers,
             seed: self.seed,
         };
         let (tx, rx) = mpsc::channel();
@@ -263,6 +264,7 @@ fn run_smoke() -> Result<(), String> {
         steps: 4,
         low_ram: true,
         warm_ram: true,
+        extra_ap_workers: 3,
         seed: 42,
     };
     eprintln!("=== Smoke run 1 (cold, prompt 0, 256x256, warm_ram=true, low_ram=true) ===");
@@ -279,6 +281,7 @@ fn run_smoke() -> Result<(), String> {
         steps: 4,
         low_ram: true,
         warm_ram: true,
+        extra_ap_workers: 3,
         seed: 43,
     };
     eprintln!("=== Smoke run 2 (warm, prompt 2, 256x256) ===");
@@ -391,8 +394,12 @@ fn interact(
                                 app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
                             }
                             KeyCode::Char('r') => app.resolution = app.resolution.next(),
-                            KeyCode::Char('m') => {
-                                app.low_ram = !app.low_ram;
+                            KeyCode::Char('a') => {
+                                app.extra_ap_workers = if app.extra_ap_workers >= 12 {
+                                    3
+                                } else {
+                                    app.extra_ap_workers + 3
+                                };
                             }
                             KeyCode::Char('w') => {
                                 app.warm_ram = !app.warm_ram;
@@ -452,8 +459,8 @@ fn render(frame: &mut Frame, app: &App) {
         .split(frame.area());
 
     let settings = format!(
-        " FLUX.2 [klein] 4B | LowRAM: {} [m] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
-        if app.low_ram { "ON" } else { "OFF" },
+        " FLUX.2 [klein] 4B | AP: {:>2} [a] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
+        app.extra_ap_workers,
         if app.warm_ram { "ON" } else { "OFF" },
         app.resolution.label(),
         app.steps,

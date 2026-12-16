@@ -320,6 +320,7 @@ fn project(cell: &ratatui::buffer::Cell) -> io::Result<Cell> {
         style: CellStyle {
             foreground: color(cell.fg),
             background: color(cell.bg),
+            bold: false,
             underline: cell.modifier.contains(Modifier::UNDERLINED),
             reversed: cell.modifier.contains(Modifier::REVERSED),
         },

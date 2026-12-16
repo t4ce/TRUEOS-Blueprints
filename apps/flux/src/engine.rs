@@ -64,6 +64,7 @@ pub struct GenerationConfig {
     pub steps: usize,
     pub low_ram: bool,
     pub warm_ram: bool,
+    pub extra_ap_workers: usize,
     pub seed: u64,
 }
 
@@ -977,7 +978,7 @@ mod multi_ap {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    const EXTRA_AP_WORKERS: usize = 3;
+    static EXTRA_AP_WORKERS: AtomicUsize = AtomicUsize::new(3);
     static LOGGED_DISPATCH: AtomicBool = AtomicBool::new(false);
 
     struct WorkStealState {
@@ -1009,7 +1010,8 @@ mod multi_ap {
         }
     }
 
-    pub(super) fn install_runner() -> RunnerGuard {
+    pub(super) fn install_runner(extra_ap_workers: usize) -> RunnerGuard {
+        EXTRA_AP_WORKERS.store(extra_ap_workers, Ordering::Relaxed);
         LOGGED_DISPATCH.store(false, Ordering::Relaxed);
         candle_core::quantized::repack::set_external_range_runner(Some(range_runner));
         RunnerGuard
@@ -1033,7 +1035,8 @@ mod multi_ap {
             return;
         }
 
-        let chunk = total_units.div_ceil((EXTRA_AP_WORKERS + 1) * 8).max(1);
+        let extra_ap_workers = EXTRA_AP_WORKERS.load(Ordering::Relaxed);
+        let chunk = total_units.div_ceil((extra_ap_workers + 1) * 8).max(1);
         let shared = Arc::new(WorkStealState {
             cursor: AtomicUsize::new(0),
             total_units,
@@ -1042,8 +1045,8 @@ mod multi_ap {
             run_range,
         });
 
-        let mut handles = Vec::with_capacity(EXTRA_AP_WORKERS);
-        for _ in 0..EXTRA_AP_WORKERS {
+        let mut handles = Vec::with_capacity(extra_ap_workers);
+        for _ in 0..extra_ap_workers {
             let worker_state = Arc::clone(&shared);
             match trueos::worker::spawn_with_preference(
                 trueos::worker::CorePreference::PreferPerformance,
@@ -1089,7 +1092,7 @@ mod multi_ap {
         }
     }
 
-    pub(super) fn install_runner() -> RunnerGuard {
+    pub(super) fn install_runner(_extra_ap_workers: usize) -> RunnerGuard {
         RunnerGuard
     }
 
@@ -1152,12 +1155,16 @@ where
     let dtype = DType::F32;
     let repack_cache = !cfg.low_ram;
     candle_core::quantized::repack::set_x86_repack_cache_enabled(repack_cache);
-    let _runner_guard = multi_ap::install_runner();
+    let _runner_guard = multi_ap::install_runner(cfg.extra_ap_workers);
     let candle_threads = candle_core::utils::get_num_threads();
     let avail_par = std::thread::available_parallelism()
         .map(|n| n.get())
         .unwrap_or(1);
-    let ap_target = if cfg!(target_os = "trueos") { 4 } else { 1 };
+    let ap_target = if cfg!(target_os = "trueos") {
+        1 + cfg.extra_ap_workers
+    } else {
+        1
+    };
     log_event(&format!(
         "run start (klein-4b): res={}x{} steps={} low_ram={} warm_ram={} seed={} repack_cache={} io_backend={} candle_threads={} avail_par={} ap_target={} service_lane_cap={} caller_placement={:?}",
         width,
