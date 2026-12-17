@@ -214,6 +214,21 @@ pub struct BufferSlice {
     pub bytes: u64,
 }
 
+/// Bounded cooperative SIMD16 FlashAttention dispatch over a pinned VVideoMem arena.
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct FluxFlashAttnF32V1 {
+    pub arena_buffer: u64,
+    pub q_offset: u64,
+    pub k_offset: u64,
+    pub v_offset: u64,
+    pub out_offset: u64,
+    pub heads: u32,
+    pub seq_len: u32,
+    pub scale_bits: u32,
+    pub reserved: u32,
+}
+
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 #[repr(C)]
 pub struct SurfaceInfo {
@@ -974,6 +989,35 @@ impl Device {
         let mut result = 0.0;
         rc_result(unsafe { vcabi::trueos_cabi_vgpu_scalar_f32_v1(self.0, code.0, bytes, a, b, &mut result) })?;
         Ok(result)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn flux_flash_attn_f32_v1(
+        self,
+        arena: &VVideoMem,
+        q_offset: usize,
+        k_offset: usize,
+        v_offset: usize,
+        out_offset: usize,
+        heads: u32,
+        seq_len: u32,
+        scale: f32,
+    ) -> Result<(), i32> {
+        if arena.device != self {
+            return Err(ERR_BAD_HANDLE);
+        }
+        let req = FluxFlashAttnF32V1 {
+            arena_buffer: arena.buffer.0,
+            q_offset: q_offset as u64,
+            k_offset: k_offset as u64,
+            v_offset: v_offset as u64,
+            out_offset: out_offset as u64,
+            heads,
+            seq_len,
+            scale_bits: scale.to_bits(),
+            reserved: 0,
+        };
+        rc_result(unsafe { vcabi::trueos_cabi_vgpu_flux_flash_attn_f32_v1(self.0, &req) })
     }
 
     pub fn allocate_vvideo_mem(self, bytes: usize, usage: u32) -> Result<VVideoMem, i32> {
@@ -1945,6 +1989,7 @@ mod tests {
         assert_eq!(core::mem::size_of::<DeviceDiagnostics>(), 32);
         assert_eq!(core::mem::size_of::<BufferInfo>(), 16);
         assert_eq!(core::mem::size_of::<BufferSlice>(), 24);
+        assert_eq!(core::mem::size_of::<FluxFlashAttnF32V1>(), 56);
         assert_eq!(core::mem::size_of::<SurfaceInfo>(), 32);
         assert_eq!(core::mem::size_of::<IndexedDraw>(), 104);
         assert_eq!(core::mem::size_of::<IndexedBatchDraw>(), 16);

@@ -52,6 +52,7 @@ struct App {
     resolution: Resolution,
     steps: usize,
     warm_ram: bool,
+    igpu_attn: bool,
     extra_ap_workers: usize,
     seed: u64,
     inventory: ModelInventory,
@@ -89,6 +90,7 @@ impl App {
             resolution: Resolution::Square512,
             steps: 4,
             warm_ram: false,
+            igpu_attn: false,
             extra_ap_workers: 3,
             seed: 42,
             inventory,
@@ -119,6 +121,7 @@ impl App {
             steps: self.steps,
             low_ram: true,
             warm_ram: self.warm_ram,
+            igpu_attn: self.igpu_attn,
             extra_ap_workers: self.extra_ap_workers,
             seed: self.seed,
         };
@@ -264,6 +267,7 @@ fn run_smoke() -> Result<(), String> {
         steps: 4,
         low_ram: true,
         warm_ram: true,
+        igpu_attn: false,
         extra_ap_workers: 3,
         seed: 42,
     };
@@ -281,6 +285,7 @@ fn run_smoke() -> Result<(), String> {
         steps: 4,
         low_ram: true,
         warm_ram: true,
+        igpu_attn: false,
         extra_ap_workers: 3,
         seed: 43,
     };
@@ -394,6 +399,9 @@ fn interact(
                                 app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
                             }
                             KeyCode::Char('r') => app.resolution = app.resolution.next(),
+                            KeyCode::Char('g') => {
+                                app.igpu_attn = !app.igpu_attn;
+                            }
                             KeyCode::Char('a') => {
                                 app.extra_ap_workers = if app.extra_ap_workers >= 12 {
                                     3
@@ -459,7 +467,8 @@ fn render(frame: &mut Frame, app: &App) {
         .split(frame.area());
 
     let settings = format!(
-        " FLUX.2 [klein] 4B | AP: {:>2} [a] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
+        " FLUX.2 [klein] 4B | iGPU: {} [g] | AP: {:>2} [a] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
+        if app.igpu_attn { "ON" } else { "OFF" },
         app.extra_ap_workers,
         if app.warm_ram { "ON" } else { "OFF" },
         app.resolution.label(),

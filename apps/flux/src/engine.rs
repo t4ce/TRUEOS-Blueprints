@@ -64,6 +64,7 @@ pub struct GenerationConfig {
     pub steps: usize,
     pub low_ram: bool,
     pub warm_ram: bool,
+    pub igpu_attn: bool,
     pub extra_ap_workers: usize,
     pub seed: u64,
 }
@@ -1156,6 +1157,7 @@ where
     let repack_cache = !cfg.low_ram;
     candle_core::quantized::repack::set_x86_repack_cache_enabled(repack_cache);
     let _runner_guard = multi_ap::install_runner(cfg.extra_ap_workers);
+    let _igpu_guard = igpu_attn::install(cfg.igpu_attn);
     let candle_threads = candle_core::utils::get_num_threads();
     let avail_par = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -1166,12 +1168,13 @@ where
         1
     };
     log_event(&format!(
-        "run start (klein-4b): res={}x{} steps={} low_ram={} warm_ram={} seed={} repack_cache={} io_backend={} candle_threads={} avail_par={} ap_target={} service_lane_cap={} caller_placement={:?}",
+        "run start (klein-4b): res={}x{} steps={} low_ram={} warm_ram={} igpu_attn={} seed={} repack_cache={} io_backend={} candle_threads={} avail_par={} ap_target={} service_lane_cap={} caller_placement={:?}",
         width,
         height,
         cfg.steps,
         cfg.low_ram,
         cfg.warm_ram,
+        cfg.igpu_attn,
         cfg.seed,
         repack_cache,
         IO_BACKEND_NAME,
@@ -1614,6 +1617,264 @@ where
         ));
     }
     Ok(img)
+}
+
+#[cfg(all(feature = "candle-cpu", target_os = "trueos"))]
+mod igpu_attn {
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use trueos::vgpu::{
+        BUFFER_USAGE_MAP_READ, BUFFER_USAGE_MAP_WRITE, BUFFER_USAGE_STORAGE, Capabilities, Device,
+        VVideoMem,
+    };
+
+    const ARENA_BYTES: usize = 32 * 1024 * 1024;
+    const HEAD_DIM: usize = 128;
+    const MAX_HEADS: usize = 24;
+    const MAX_SEQ_LEN: usize = 8192;
+    const MAX_GROUPS: usize = 4096;
+    const QUERIES_PER_GROUP: usize = 12;
+
+    struct IgpuArena {
+        dev: Device,
+        mem: VVideoMem,
+    }
+
+    static ARENA: Mutex<Option<IgpuArena>> = Mutex::new(None);
+    static LOGGED_FIRST_OK: AtomicBool = AtomicBool::new(false);
+    static DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+
+    pub(super) struct Guard;
+
+    impl Drop for Guard {
+        fn drop(&mut self) {
+            candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
+        }
+    }
+
+    pub(super) fn install(enabled: bool) -> Guard {
+        LOGGED_FIRST_OK.store(false, Ordering::Relaxed);
+        if !enabled {
+            candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
+            return Guard;
+        }
+        DISABLED_ON_ERROR.store(false, Ordering::Relaxed);
+        let mut guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_none() {
+            match Device::open(Capabilities::DEFAULT).and_then(|dev| {
+                let usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE;
+                match dev.allocate_vvideo_mem(ARENA_BYTES, usage) {
+                    Ok(mem) => Ok(IgpuArena { dev, mem }),
+                    Err(e) => {
+                        let _ = dev.close();
+                        Err(e)
+                    }
+                }
+            }) {
+                Ok(arena) => {
+                    super::log_event("igpu-attn: allocated 32 MiB VVideoMem arena");
+                    *guard = Some(arena);
+                }
+                Err(rc) => {
+                    super::log_event(&format!(
+                        "igpu-attn: init failed rc={rc}; staying on CPU"
+                    ));
+                    return Guard;
+                }
+            }
+        }
+        drop(guard);
+        candle_transformers::models::flux::model::set_external_flash_attn_runner(Some(run_attn));
+        Guard
+    }
+
+    fn run_attn(
+        heads: usize,
+        seq_len: usize,
+        head_dim: usize,
+        scale: f32,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        out: &mut [f32],
+    ) -> bool {
+        if DISABLED_ON_ERROR.load(Ordering::Relaxed)
+            || head_dim != HEAD_DIM
+            || heads == 0
+            || heads > MAX_HEADS
+            || seq_len == 0
+            || seq_len > MAX_SEQ_LEN
+        {
+            return false;
+        }
+        let expected = heads * seq_len * HEAD_DIM;
+        if q.len() != expected || k.len() != expected || v.len() != expected || out.len() != expected
+        {
+            return false;
+        }
+
+        let groups_q = seq_len.div_ceil(QUERIES_PER_GROUP).max(1);
+        let mut max_chunk = (ARENA_BYTES / (seq_len * HEAD_DIM * 10))
+            .min(MAX_GROUPS / groups_q)
+            .min(heads);
+        while max_chunk > 0 {
+            let in_b = max_chunk * seq_len * HEAD_DIM * 2;
+            let k_o = in_b.next_multiple_of(64);
+            let v_o = (k_o + in_b).next_multiple_of(64);
+            let o_o = (v_o + in_b).next_multiple_of(64);
+            let o_b = max_chunk * seq_len * HEAD_DIM * 4;
+            if o_o + o_b <= ARENA_BYTES {
+                break;
+            }
+            max_chunk -= 1;
+        }
+        if max_chunk == 0 {
+            return false;
+        }
+
+        let mut arena_guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(arena) = arena_guard.as_mut() else {
+            return false;
+        };
+
+        let mut head_start = 0usize;
+        let mut chunks = 0usize;
+        while head_start < heads {
+            let chunk_heads = (heads - head_start).min(max_chunk);
+            let elem_off = head_start * seq_len * HEAD_DIM;
+            let elem_len = chunk_heads * seq_len * HEAD_DIM;
+            let in_bytes = elem_len * 2;
+            let out_bytes = elem_len * 4;
+
+            let q_off = 0usize;
+            let k_off = in_bytes.next_multiple_of(64);
+            let v_off = (k_off + in_bytes).next_multiple_of(64);
+            let out_off = (v_off + in_bytes).next_multiple_of(64);
+
+            {
+                let buf = arena.mem.as_bytes_mut();
+                pack_f32_to_f16(&q[elem_off..elem_off + elem_len], &mut buf[q_off..q_off + in_bytes]);
+                pack_f32_to_f16(&k[elem_off..elem_off + elem_len], &mut buf[k_off..k_off + in_bytes]);
+                pack_f32_to_f16(&v[elem_off..elem_off + elem_len], &mut buf[v_off..v_off + in_bytes]);
+            }
+
+            if let Err(rc) = arena.mem.flush(0, v_off + in_bytes) {
+                super::log_event(&format!("igpu-attn: flush failed rc={rc}; falling back to CPU"));
+                DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                return false;
+            }
+            if let Err(rc) = arena.dev.flux_flash_attn_f32_v1(
+                &arena.mem,
+                q_off,
+                k_off,
+                v_off,
+                out_off,
+                chunk_heads as u32,
+                seq_len as u32,
+                scale,
+            ) {
+                super::log_event(&format!(
+                    "igpu-attn: dispatch failed rc={rc} (heads={chunk_heads} seq={seq_len}); falling back to CPU"
+                ));
+                DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                if rc == trueos::vgpu::ERR_DEVICE_LOST || rc == trueos::vgpu::ERR_IO {
+                    *arena_guard = None;
+                }
+                return false;
+            }
+            if let Err(rc) = arena.mem.invalidate(out_off, out_bytes) {
+                super::log_event(&format!(
+                    "igpu-attn: invalidate failed rc={rc}; falling back to CPU"
+                ));
+                DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                return false;
+            }
+
+            let src_bytes = &arena.mem.as_bytes()[out_off..out_off + out_bytes];
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    src_bytes.as_ptr(),
+                    out[elem_off..elem_off + elem_len].as_mut_ptr().cast::<u8>(),
+                    out_bytes,
+                );
+            }
+
+            head_start += chunk_heads;
+            chunks += 1;
+        }
+
+        if !LOGGED_FIRST_OK.swap(true, Ordering::Relaxed) {
+            super::log_event(&format!(
+                "igpu-attn: active heads={heads} seq_len={seq_len} chunks={chunks} max_chunk={max_chunk}"
+            ));
+        }
+        true
+    }
+
+    fn pack_f32_to_f16(src: &[f32], dst_bytes: &mut [u8]) {
+        debug_assert_eq!(dst_bytes.len(), src.len() * 2);
+        #[cfg(target_arch = "x86_64")]
+        if std::arch::is_x86_feature_detected!("f16c") && src.len().is_multiple_of(8) {
+            unsafe { pack_f32_to_f16_f16c(src, dst_bytes) };
+            return;
+        }
+        for (x, out) in src.iter().zip(dst_bytes.chunks_exact_mut(2)) {
+            out.copy_from_slice(&f32_to_f16_bits(*x).to_le_bytes());
+        }
+    }
+
+    #[cfg(target_arch = "x86_64")]
+    #[target_feature(enable = "avx,f16c")]
+    unsafe fn pack_f32_to_f16_f16c(src: &[f32], dst_bytes: &mut [u8]) {
+        use core::arch::x86_64::{
+            _MM_FROUND_TO_NEAREST_INT, __m128i, _mm_storeu_si128, _mm256_cvtps_ph, _mm256_loadu_ps,
+        };
+        let mut i = 0usize;
+        let n = src.len();
+        while i < n {
+            unsafe {
+                let v = _mm256_loadu_ps(src.as_ptr().add(i));
+                let h = _mm256_cvtps_ph::<_MM_FROUND_TO_NEAREST_INT>(v);
+                _mm_storeu_si128(dst_bytes.as_mut_ptr().add(i * 2).cast::<__m128i>(), h);
+            }
+            i += 8;
+        }
+    }
+
+    fn f32_to_f16_bits(v: f32) -> u16 {
+        let bits = v.to_bits();
+        let sign = ((bits >> 16) & 0x8000) as u16;
+        let exp = ((bits >> 23) & 0xff) as i32;
+        let mant = bits & 0x007f_ffff;
+        if exp == 255 {
+            return sign | 0x7c00 | if mant != 0 { 0x0200 | ((mant >> 13) as u16) } else { 0 };
+        }
+        let unbiased = exp - 127 + 15;
+        if unbiased >= 31 {
+            return sign | 0x7c00;
+        }
+        if unbiased <= 0 {
+            if unbiased < -10 {
+                return sign;
+            }
+            let m = (mant | 0x0080_0000) >> (14 - unbiased);
+            return sign | ((m + 1) >> 1) as u16;
+        }
+        let rounded = mant + 0x0000_1000;
+        if rounded & 0x0080_0000 != 0 {
+            sign | (((unbiased + 1) as u16) << 10)
+        } else {
+            sign | ((unbiased as u16) << 10) | ((rounded >> 13) as u16)
+        }
+    }
+}
+
+#[cfg(all(feature = "candle-cpu", not(target_os = "trueos")))]
+mod igpu_attn {
+    pub(super) struct Guard;
+    pub(super) fn install(_enabled: bool) -> Guard {
+        Guard
+    }
 }
 
 #[cfg(not(feature = "candle-cpu"))]
