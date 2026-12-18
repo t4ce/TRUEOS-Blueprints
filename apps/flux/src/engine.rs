@@ -52,11 +52,6 @@ impl Resolution {
     }
 }
 
-/// Toggle default for Low-RAM mode (`true` disables persistent x86 quantized
-/// weight repack caching for FLUX.2 [klein] 4B so 24 GiB hosts stay well under
-/// the VM arena; flip to `false` or press `m` in the TUI when more RAM is available).
-pub const DEFAULT_LOW_RAM_PROFILE: bool = false;
-
 #[derive(Clone, Debug)]
 pub struct GenerationConfig {
     pub prompt: String,
@@ -734,22 +729,43 @@ pub struct GenerationOutcome {
 
 #[cfg(feature = "candle-cpu")]
 mod warm_cache {
+    use crate::qwen3_tok::FastQwen3Tokenizer;
     use candle_core::Tensor;
     use candle_transformers::models::flux::klein::{AutoEncoderFlux2, Flux2Klein, Qwen3Encoder};
     use std::sync::{Arc, Mutex};
     use tokenizers::Tokenizer;
 
+    pub(super) enum Qwen3TokBackend {
+        Fast(FastQwen3Tokenizer),
+        Hf(Tokenizer),
+    }
+
+    impl Qwen3TokBackend {
+        pub(super) fn encode(&self, text: &str) -> Result<Vec<u32>, String> {
+            match self {
+                Self::Fast(tok) => Ok(tok.encode(text)),
+                Self::Hf(tok) => tok
+                    .encode(text, false)
+                    .map(|enc| enc.get_ids().to_vec())
+                    .map_err(|e| format!("Qwen3 encode: {e}")),
+            }
+        }
+    }
+
     const MAX_PROMPT_CACHE: usize = 16;
 
     pub(super) struct WarmModelCache {
         qwen3: Option<Arc<Qwen3Encoder>>,
-        tokenizer: Option<Arc<Tokenizer>>,
+        tokenizer: Option<Arc<Qwen3TokBackend>>,
         prompt_embeds: Vec<(String, Tensor)>,
         dit: Option<Arc<Flux2Klein>>,
         vae: Option<Arc<AutoEncoderFlux2>>,
     }
 
     static WARM_CACHE: Mutex<Option<WarmModelCache>> = Mutex::new(None);
+    // Kept separate from WARM_CACHE: Qwen3's tokenizer is tiny compared to the
+    // 4 GiB weights, and parsing/dropping its 152k-token BPE maps is expensive.
+    static TOKENIZER_CACHE: Mutex<Option<Arc<Qwen3TokBackend>>> = Mutex::new(None);
 
     fn with_cache<R>(f: impl FnOnce(&mut WarmModelCache) -> R) -> R {
         let mut guard = WARM_CACHE.lock().unwrap_or_else(|e| e.into_inner());
@@ -800,11 +816,19 @@ mod warm_cache {
         with_cache(|cache| cache.qwen3 = Some(model));
     }
 
-    pub(super) fn get_tokenizer() -> Option<Arc<Tokenizer>> {
+    pub(super) fn get_tokenizer() -> Option<Arc<Qwen3TokBackend>> {
+        if let Some(tok) = TOKENIZER_CACHE
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Some(tok);
+        }
         with_cache(|cache| cache.tokenizer.clone())
     }
 
-    pub(super) fn store_tokenizer(tok: Arc<Tokenizer>) {
+    pub(super) fn store_tokenizer(tok: Arc<Qwen3TokBackend>) {
+        *TOKENIZER_CACHE.lock().unwrap_or_else(|e| e.into_inner()) = Some(tok.clone());
         with_cache(|cache| cache.tokenizer = Some(tok));
     }
 
@@ -1209,19 +1233,49 @@ where
         });
         emb
     } else {
-        let tokenizer = if let Some(tok) = if cfg.warm_ram {
-            warm_cache::get_tokenizer()
-        } else {
-            None
-        } {
+        let tokenizer = if let Some(tok) = warm_cache::get_tokenizer() {
+            log_event("stage 1/4: tokenizer cache hit (0.0s)");
             tok
         } else {
-            let tok = Tokenizer::from_file(model_dir.join("klein4b/tokenizer.json"))
-                .map_err(|e| format!("Qwen3 tokenizer: {e}"))?;
+            on_progress(StageProgress {
+                stage: 1,
+                total_stages: 4,
+                percent: 1,
+                label: "Loading Qwen3 tokenizer...".to_owned(),
+            });
+            let tok_path = model_dir.join("klein4b/tokenizer.json");
+            let read_started = Instant::now();
+            let mut reader = PartReader::open(&tok_path)?;
+            let mut tok_bytes = Vec::with_capacity(reader.total_len as usize);
+            std::io::Read::read_to_end(&mut reader, &mut tok_bytes)
+                .map_err(|e| format!("Qwen3 tokenizer read: {e}"))?;
+            let read_s = read_started.elapsed().as_secs_f32();
+            on_progress(StageProgress {
+                stage: 1,
+                total_stages: 4,
+                percent: 2,
+                label: "Parsing Qwen3 tokenizer...".to_owned(),
+            });
+            let parse_started = Instant::now();
+            let (tok, backend_name) = match crate::qwen3_tok::FastQwen3Tokenizer::from_json_bytes(&tok_bytes) {
+                Ok(fast) => (warm_cache::Qwen3TokBackend::Fast(fast), "fast-arena"),
+                Err(fast_err) => {
+                    log_event(&format!(
+                        "stage 1/4: fast tokenizer fallback ({fast_err}); using tokenizers crate"
+                    ));
+                    let hf = Tokenizer::from_bytes(&tok_bytes)
+                        .map_err(|e| format!("Qwen3 tokenizer parse: {e}"))?;
+                    (warm_cache::Qwen3TokBackend::Hf(hf), "hf-tokenizers")
+                }
+            };
+            drop(tok_bytes);
+            let parse_s = parse_started.elapsed().as_secs_f32();
+            log_event(&format!(
+                "stage 1/4: tokenizer loaded (backend={backend_name}, read={read_s:.2}s, parse={parse_s:.2}s, bytes={})",
+                reader.total_len
+            ));
             let tok = Arc::new(tok);
-            if cfg.warm_ram {
-                warm_cache::store_tokenizer(tok.clone());
-            }
+            warm_cache::store_tokenizer(tok.clone());
             tok
         };
 
@@ -1300,10 +1354,7 @@ where
         };
 
         let formatted = flux::klein::format_klein_prompt(cfg.prompt.as_str());
-        let enc = tokenizer
-            .encode(formatted.as_str(), false)
-            .map_err(|e| format!("Qwen3 encode: {e}"))?;
-        let raw_ids = enc.get_ids();
+        let raw_ids = tokenizer.encode(formatted.as_str())?;
         let real_len = raw_ids.len().min(flux::klein::QWEN3_MAX_SEQ_LEN).max(1);
         // Trim: run Qwen3 over the real tokens only (causal => identical rows).
         let enc_len = if cfg.txt_trim { real_len } else { flux::klein::QWEN3_MAX_SEQ_LEN };
@@ -1350,6 +1401,21 @@ where
         ));
         if cfg.warm_ram {
             warm_cache::insert_prompt_embed(embed_key.clone(), out.clone());
+        }
+        drop(tokenizer);
+        if !cfg.warm_ram {
+            on_progress(StageProgress {
+                stage: 1,
+                total_stages: 4,
+                percent: 26,
+                label: "Releasing Qwen3-4B weights...".to_owned(),
+            });
+            let drop_started = Instant::now();
+            drop(qwen3);
+            log_event(&format!(
+                "stage 1/4: Qwen3-4B dropped in {:.2}s",
+                drop_started.elapsed().as_secs_f32()
+            ));
         }
         out
     };

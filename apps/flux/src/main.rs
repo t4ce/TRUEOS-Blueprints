@@ -1,4 +1,5 @@
 mod engine;
+mod qwen3_tok;
 mod ui4_preview;
 
 use crossterm::{
@@ -121,7 +122,7 @@ impl App {
             prompt: self.prompt.trim().to_owned(),
             resolution: self.resolution,
             steps: self.steps,
-            low_ram: true,
+            low_ram: false,
             warm_ram: self.warm_ram,
             igpu_attn: self.igpu_attn,
             txt_trim: self.txt_trim,
@@ -275,14 +276,14 @@ fn run_smoke() -> Result<(), String> {
         prompt: PRESET_PROMPTS[0].to_owned(),
         resolution: Resolution::Square256,
         steps: 4,
-        low_ram: true,
+        low_ram: false,
         warm_ram: true,
         igpu_attn: false,
         txt_trim: true,
         extra_ap_workers: 3,
         seed: 42,
     };
-    eprintln!("=== Smoke run 1 (cold, prompt 0, 256x256, warm_ram=true, low_ram=true) ===");
+    eprintln!("=== Smoke run 1 (cold, prompt 0, 256x256, warm_ram=true, low_ram=false) ===");
     let out1 = engine::run_generation(
         &cfg1,
         |p| eprintln!("[{}/{} {:>3}%] {}", p.stage, p.total_stages, p.percent, p.label),
@@ -294,7 +295,7 @@ fn run_smoke() -> Result<(), String> {
         prompt: PRESET_PROMPTS[2].to_owned(),
         resolution: Resolution::Square256,
         steps: 4,
-        low_ram: true,
+        low_ram: false,
         warm_ram: true,
         igpu_attn: false,
         txt_trim: true,

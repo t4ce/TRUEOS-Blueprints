@@ -39,7 +39,7 @@ pub fn set_external_range_runner(runner: Option<ExternalRangeRunner>) {
     EXTERNAL_RANGE_RUNNER.store(ptr, Ordering::Release);
 }
 
-pub(crate) fn external_range_runner() -> Option<ExternalRangeRunner> {
+pub fn external_range_runner() -> Option<ExternalRangeRunner> {
     let ptr = EXTERNAL_RANGE_RUNNER.load(Ordering::Acquire);
     if ptr.is_null() {
         None
