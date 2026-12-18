@@ -87,7 +87,109 @@ fn conv2d_1x1<T: WithDType + num_traits::Num + Copy + 'static>(
     };
     let k_layout = Layout::contiguous((p.c_out, p.c_in));
 
-    // Process each batch
+    // Process each batch across spatial tiles via `external_range_runner()` when available.
+    if matches!(T::DTYPE, crate::DType::F32 | crate::DType::F64)
+        && inp_s1 == spatial_size
+        && inp_s2 == p.i_w
+        && inp_s3 == 1
+        && spatial_size >= 64
+    {
+        let tile_cap = (spatial_size.div_ceil(128).max(64).min(512) / 16).max(1) * 16;
+        let num_tiles = spatial_size.div_ceil(tile_cap);
+        let total_units = p.b_size * num_tiles;
+        struct Conv1x1Ctx {
+            inp_ptr: usize,
+            k_ptr: usize,
+            dst_ptr: usize,
+            inp_s0: usize,
+            c_in: usize,
+            c_out: usize,
+            spatial_size: usize,
+            tile_cap: usize,
+            num_tiles: usize,
+        }
+        fn run_1x1<T: WithDType + Copy + 'static>(ctx_ptr: usize, range: std::ops::Range<usize>) {
+            let ctx = unsafe { &*(ctx_ptr as *const Conv1x1Ctx) };
+            for unit in range {
+                let b_idx = unit / ctx.num_tiles;
+                let tile_idx = unit % ctx.num_tiles;
+                let tile_start = tile_idx * ctx.tile_cap;
+                let tile_size = (ctx.spatial_size - tile_start).min(ctx.tile_cap);
+                let inp_base = b_idx * ctx.inp_s0 + tile_start;
+                let out_base = b_idx * ctx.c_out * ctx.spatial_size + tile_start;
+                match T::DTYPE {
+                    crate::DType::F32 => unsafe {
+                        gemm::gemm(
+                            ctx.c_out,
+                            tile_size,
+                            ctx.c_in,
+                            (ctx.dst_ptr as *mut f32).add(out_base),
+                            1,
+                            ctx.spatial_size as isize,
+                            false,
+                            ctx.k_ptr as *const f32,
+                            1,
+                            ctx.c_in as isize,
+                            (ctx.inp_ptr as *const f32).add(inp_base),
+                            1,
+                            ctx.spatial_size as isize,
+                            0.0f32,
+                            1.0f32,
+                            false,
+                            false,
+                            false,
+                            gemm::Parallelism::None,
+                        );
+                    },
+                    crate::DType::F64 => unsafe {
+                        gemm::gemm(
+                            ctx.c_out,
+                            tile_size,
+                            ctx.c_in,
+                            (ctx.dst_ptr as *mut f64).add(out_base),
+                            1,
+                            ctx.spatial_size as isize,
+                            false,
+                            ctx.k_ptr as *const f64,
+                            1,
+                            ctx.c_in as isize,
+                            (ctx.inp_ptr as *const f64).add(inp_base),
+                            1,
+                            ctx.spatial_size as isize,
+                            0.0f64,
+                            1.0f64,
+                            false,
+                            false,
+                            false,
+                            gemm::Parallelism::None,
+                        );
+                    },
+                    _ => unreachable!(),
+                }
+            }
+        }
+        let ctx = Box::new(Conv1x1Ctx {
+            inp_ptr: inp.as_ptr() as usize,
+            k_ptr: k_reshaped.as_ptr() as usize,
+            dst_ptr: dst.as_ptr() as usize,
+            inp_s0,
+            c_in: p.c_in,
+            c_out: p.c_out,
+            spatial_size,
+            tile_cap,
+            num_tiles,
+        });
+        let ctx_ptr = (&*ctx as *const Conv1x1Ctx) as usize;
+        if let Some(runner) = crate::quantized::repack::external_range_runner() {
+            runner(total_units, ctx_ptr, run_1x1::<T>);
+        } else {
+            (0..total_units).into_par_iter().for_each(|unit| {
+                run_1x1::<T>(ctx_ptr, unit..unit + 1);
+            });
+        }
+        return Ok(dst);
+    }
+
     (0..p.b_size).into_par_iter().try_for_each(|b_idx| {
         // Reshape input to [c_in, h*w] for this batch
         let mut inp_reshaped = Vec::with_capacity(p.c_in * spatial_size);
@@ -677,6 +779,37 @@ mod tests {
             (2, 8, 12, 17, 19, 3, 3, 2, 2, 2),
             (1, 5, 7, 13, 11, 3, 5, 1, 1, 1),
         ];
+        // Also verify 1x1 zero-copy multi-AP fast path directly.
+        {
+            let p1 = ParamsConv2D {
+                b_size: 1,
+                i_h: 16,
+                i_w: 16,
+                k_h: 1,
+                k_w: 1,
+                c_out: 24,
+                c_in: 32,
+                padding: 0,
+                stride: 1,
+                dilation: 1,
+                cudnn_fwd_algo: None,
+            };
+            let inp: Vec<f32> = (0..32 * 16 * 16)
+                .map(|i| ((i * 19 + 5) % 83) as f32 * 0.01 - 0.4)
+                .collect();
+            let k: Vec<f32> = (0..24 * 32)
+                .map(|i| ((i * 11 + 3) % 79) as f32 * 0.01 - 0.3)
+                .collect();
+            let inp_l = Layout::contiguous((1, 32, 16, 16));
+            let k_l = Layout::contiguous((24, 32, 1, 1));
+            let ref_out = conv2d_direct(&p1, &inp, &inp_l, &k, &k_l).unwrap();
+            crate::quantized::repack::set_external_range_runner(Some(test_range_runner));
+            let fast_out = conv2d_1x1(&p1, &inp, &inp_l, &k, &k_l).unwrap();
+            crate::quantized::repack::set_external_range_runner(None);
+            for (i, (a, r)) in fast_out.iter().zip(&ref_out).enumerate() {
+                assert!((a - r).abs() < 1e-4, "conv1x1 mismatch idx={i}: got {a} expected {r}");
+            }
+        }
 
         for &(b, c_in, c_out, h, w, k_h, k_w, pad, stride, dil) in &cases {
             let p = ParamsConv2D {

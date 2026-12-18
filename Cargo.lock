@@ -3852,6 +3852,13 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
+name = "staticgl-triangle"
+version = "0.1.0"
+dependencies = [
+ "trueos",
+]
+
+[[package]]
 name = "strength_reduce"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4965,6 +4972,17 @@ name = "wit-bindgen"
 version = "0.46.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f17a85883d4e6d00e8a97c586de764dabcc06133f7f1d55dce5cdc070ad7fe59"
+
+[[package]]
+name = "xpapp"
+version = "0.1.0"
+dependencies = [
+ "pretty_assertions",
+ "sha2",
+ "staticgl-triangle",
+ "tokio",
+ "trueos",
+]
 
 [[package]]
 name = "yansi"

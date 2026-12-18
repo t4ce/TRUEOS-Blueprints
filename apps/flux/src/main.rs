@@ -419,7 +419,7 @@ fn interact(
                                 app.txt_trim = !app.txt_trim;
                             }
                             KeyCode::Char('a') => {
-                                app.extra_ap_workers = if app.extra_ap_workers >= 12 {
+                                app.extra_ap_workers = if app.extra_ap_workers >= 15 {
                                     3
                                 } else {
                                     app.extra_ap_workers + 3

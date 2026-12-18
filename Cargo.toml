@@ -32,6 +32,8 @@ members = [
     "apps/cubesrv",
     "apps/webmail",
     "apps/robomcp",
+    "apps/xpapp",
+    "apps/xpapp/staticgl-triangle",
 ]
 exclude = [
     "probes/alloc_probe",

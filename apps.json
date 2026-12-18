@@ -48,6 +48,8 @@
     "superseedr",
     "tantivy",
     "webmail",
+    "xpapp",
+    { "name": "staticgl-triangle", "path": "apps/xpapp/staticgl-triangle" },
     {
       "name": "rustc-min",
       "path": "../TRUEOS-Rust-Toolchain-nightly-2026-07-10/apps/rustc-min"
