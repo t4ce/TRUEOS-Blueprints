@@ -22,6 +22,15 @@ mod imp {
             }
         }
 
+        pub fn reset_white(
+            &mut self,
+            width: u32,
+            height: u32,
+            title: &str,
+        ) -> Result<String, String> {
+            self.present_inner(width, height, title, None)
+        }
+
         pub fn present_rgb(
             &mut self,
             width: u32,
@@ -29,18 +38,30 @@ mod imp {
             title: &str,
             rgb: &[u8],
         ) -> Result<String, String> {
+            self.present_inner(width, height, title, Some(rgb))
+        }
+
+        fn present_inner(
+            &mut self,
+            width: u32,
+            height: u32,
+            title: &str,
+            rgb: Option<&[u8]>,
+        ) -> Result<String, String> {
             if width == 0 || height == 0 {
                 return Err("preview frame has zero dimensions".to_owned());
             }
-            let expected_rgb = (width as usize)
-                .checked_mul(height as usize)
-                .and_then(|px| px.checked_mul(3))
-                .ok_or_else(|| "preview RGB buffer overflow".to_owned())?;
-            if rgb.len() != expected_rgb {
-                return Err(format!(
-                    "preview RGB size mismatch: got {}, expected {expected_rgb}",
-                    rgb.len()
-                ));
+            if let Some(rgb) = rgb {
+                let expected_rgb = (width as usize)
+                    .checked_mul(height as usize)
+                    .and_then(|px| px.checked_mul(3))
+                    .ok_or_else(|| "preview RGB buffer overflow".to_owned())?;
+                if rgb.len() != expected_rgb {
+                    return Err(format!(
+                        "preview RGB size mismatch: got {}, expected {expected_rgb}",
+                        rgb.len()
+                    ));
+                }
             }
 
             let (sw, sh) = ui4_scene::output_dimensions()
@@ -48,18 +69,11 @@ mod imp {
             let (fw, fh) = ui4_scene::fit_frame_extent(width.min(sw), height.min(sh))
                 .map_err(|e| format!("ui4 fit_frame_extent: {e:?}"))?;
 
+            // Reopen rather than Frame::resize when the extent changes so the
+            // compositor presents the new dimensions immediately without waiting
+            // for a pointer drag.
             if self.frame.is_some() && (self.width != fw || self.height != fh) {
-                let resize_res = self.frame.as_mut().unwrap().resize(fw, fh);
-                match resize_res {
-                    Ok(()) => {
-                        self.width = fw;
-                        self.height = fh;
-                    }
-                    Err(Error::NotFound) => {
-                        self.frame = None;
-                    }
-                    Err(e) => return Err(format!("ui4 resize({fw}x{fh}): {e:?}")),
-                }
+                self.close();
             }
 
             if self.frame.is_none() {
@@ -72,7 +86,14 @@ mod imp {
                 self.height = fh;
             }
 
-            fill_opaque_rgba8(rgb, width, height, fw, fh, &mut self.rgba);
+            match rgb {
+                Some(rgb) => fill_opaque_rgba8(rgb, width, height, fw, fh, &mut self.rgba),
+                None => {
+                    let byte_len = fw as usize * fh as usize * 4;
+                    self.rgba.resize(byte_len, 255);
+                    self.rgba.fill(255);
+                }
+            }
 
             let frame = self.frame.as_mut().unwrap();
             let _ = frame.set_title(title);
@@ -175,6 +196,15 @@ mod imp {
     impl Ui4Preview {
         pub fn new() -> Self {
             Self
+        }
+
+        pub fn reset_white(
+            &mut self,
+            _width: u32,
+            _height: u32,
+            _title: &str,
+        ) -> Result<String, String> {
+            Ok("UI4 preview unavailable on host target".to_owned())
         }
 
         pub fn present_rgb(

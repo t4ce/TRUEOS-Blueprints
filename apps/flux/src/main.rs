@@ -53,6 +53,7 @@ struct App {
     steps: usize,
     warm_ram: bool,
     igpu_attn: bool,
+    txt_trim: bool,
     extra_ap_workers: usize,
     seed: u64,
     inventory: ModelInventory,
@@ -91,6 +92,7 @@ impl App {
             steps: 4,
             warm_ram: false,
             igpu_attn: false,
+            txt_trim: true,
             extra_ap_workers: 3,
             seed: 42,
             inventory,
@@ -122,6 +124,7 @@ impl App {
             low_ram: true,
             warm_ram: self.warm_ram,
             igpu_attn: self.igpu_attn,
+            txt_trim: self.txt_trim,
             extra_ap_workers: self.extra_ap_workers,
             seed: self.seed,
         };
@@ -139,6 +142,13 @@ impl App {
             label: "Initializing FLUX.2 [klein] 4B pipeline...".to_owned(),
         });
         self.status = "Generating...".to_owned();
+        let (pw, ph) = self.resolution.dims();
+        if let Err(err) =
+            self.preview
+                .reset_white(pw as u32, ph as u32, "FLUX.2 [klein] 4B — Generating...")
+        {
+            engine::log_event(&format!("ui4 preview error: {err}"));
+        }
 
         let spawn_res = thread::Builder::new()
             .name("flux-infer".to_owned())
@@ -268,6 +278,7 @@ fn run_smoke() -> Result<(), String> {
         low_ram: true,
         warm_ram: true,
         igpu_attn: false,
+        txt_trim: true,
         extra_ap_workers: 3,
         seed: 42,
     };
@@ -286,6 +297,7 @@ fn run_smoke() -> Result<(), String> {
         low_ram: true,
         warm_ram: true,
         igpu_attn: false,
+        txt_trim: true,
         extra_ap_workers: 3,
         seed: 43,
     };
@@ -402,6 +414,9 @@ fn interact(
                             KeyCode::Char('g') => {
                                 app.igpu_attn = !app.igpu_attn;
                             }
+                            KeyCode::Char('t') => {
+                                app.txt_trim = !app.txt_trim;
+                            }
                             KeyCode::Char('a') => {
                                 app.extra_ap_workers = if app.extra_ap_workers >= 12 {
                                     3
@@ -467,8 +482,9 @@ fn render(frame: &mut Frame, app: &App) {
         .split(frame.area());
 
     let settings = format!(
-        " FLUX.2 [klein] 4B | iGPU: {} [g] | AP: {:>2} [a] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
+        "  iGPU: {} [g] | TxtTrim: {} [t] | AP: {:>2} [a] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
         if app.igpu_attn { "ON" } else { "OFF" },
+        if app.txt_trim { "ON" } else { "OFF" },
         app.extra_ap_workers,
         if app.warm_ram { "ON" } else { "OFF" },
         app.resolution.label(),
@@ -479,7 +495,7 @@ fn render(frame: &mut Frame, app: &App) {
         Paragraph::new(settings).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" TRUEOS FLUX Blueprint (Candle) "),
+                .title(" TRUEOS FLUX.2 [klein] 4B  (Candle) "),
         ),
         chunks[0],
     );

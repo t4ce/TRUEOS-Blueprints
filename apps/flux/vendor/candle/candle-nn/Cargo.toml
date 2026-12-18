@@ -1,0 +1,21 @@
+[package]
+name = "candle-nn"
+version = "0.11.1"
+edition = "2021"
+description = "Minimalist ML framework (vendored subset for the TRUEOS flux Blueprint)."
+repository = "https://github.com/huggingface/candle"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[dependencies]
+candle = { path = "../candle-core", package = "candle-core" }
+half = { version = "2.5.0", features = ["num-traits", "use-intrinsics", "rand_distr", "zerocopy"] }
+thiserror = "2"
+num-traits = "0.2.15"
+rayon = "1.7.0"
+safetensors = "0.8.0"
+serde = { version = "1.0.171", features = ["derive"] }
+libc = "0.2.147"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(feature, values("cuda", "cudnn", "cutile", "nccl", "metal", "metal-debug-labels", "mkl", "accelerate", "flash-attn"))', 'cfg(target_os, values("trueos", "zkvm"))'] }

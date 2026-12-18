@@ -55,7 +55,7 @@ impl Resolution {
 /// Toggle default for Low-RAM mode (`true` disables persistent x86 quantized
 /// weight repack caching for FLUX.2 [klein] 4B so 24 GiB hosts stay well under
 /// the VM arena; flip to `false` or press `m` in the TUI when more RAM is available).
-pub const DEFAULT_LOW_RAM_PROFILE: bool = true;
+pub const DEFAULT_LOW_RAM_PROFILE: bool = false;
 
 #[derive(Clone, Debug)]
 pub struct GenerationConfig {
@@ -65,6 +65,12 @@ pub struct GenerationConfig {
     pub low_ram: bool,
     pub warm_ram: bool,
     pub igpu_attn: bool,
+    /// Drop the 512-token Qwen3 pad tail and feed only the real prompt tokens
+    /// to the DiT. Qwen3 is causal, so the real-token hidden states are
+    /// bit-identical either way; only the DiT no longer attends over ~476
+    /// pad rows (reference pipeline pads to 512 and attends unmasked, so OFF
+    /// is the exact-reference mode).
+    pub txt_trim: bool,
     pub extra_ap_workers: usize,
     pub seed: u64,
 }
@@ -1168,13 +1174,14 @@ where
         1
     };
     log_event(&format!(
-        "run start (klein-4b): res={}x{} steps={} low_ram={} warm_ram={} igpu_attn={} seed={} repack_cache={} io_backend={} candle_threads={} avail_par={} ap_target={} service_lane_cap={} caller_placement={:?}",
+        "run start (klein-4b): res={}x{} steps={} low_ram={} warm_ram={} igpu_attn={} txt_trim={} seed={} repack_cache={} io_backend={} candle_threads={} avail_par={} ap_target={} service_lane_cap={} caller_placement={:?}",
         width,
         height,
         cfg.steps,
         cfg.low_ram,
         cfg.warm_ram,
         cfg.igpu_attn,
+        cfg.txt_trim,
         cfg.seed,
         repack_cache,
         IO_BACKEND_NAME,
@@ -1185,8 +1192,9 @@ where
         multi_ap::caller_placement()
     ));
 
+    let embed_key = format!("{}|{}", if cfg.txt_trim { "trim" } else { "pad512" }, cfg.prompt);
     let cached_embed = if cfg.warm_ram {
-        warm_cache::get_prompt_embed(cfg.prompt.as_str())
+        warm_cache::get_prompt_embed(embed_key.as_str())
     } else {
         None
     };
@@ -1296,17 +1304,20 @@ where
             .encode(formatted.as_str(), false)
             .map_err(|e| format!("Qwen3 encode: {e}"))?;
         let raw_ids = enc.get_ids();
-        let real_len = raw_ids.len().min(flux::klein::QWEN3_MAX_SEQ_LEN);
-        let mut input_ids = vec![flux::klein::QWEN3_PAD_TOKEN_ID; flux::klein::QWEN3_MAX_SEQ_LEN];
-        input_ids[..real_len].copy_from_slice(&raw_ids[..real_len]);
-        let mut attention_mask = vec![0u8; flux::klein::QWEN3_MAX_SEQ_LEN];
+        let real_len = raw_ids.len().min(flux::klein::QWEN3_MAX_SEQ_LEN).max(1);
+        // Trim: run Qwen3 over the real tokens only (causal => identical rows).
+        let enc_len = if cfg.txt_trim { real_len } else { flux::klein::QWEN3_MAX_SEQ_LEN };
+        let mut input_ids = vec![flux::klein::QWEN3_PAD_TOKEN_ID; enc_len];
+        let copy_len = real_len.min(raw_ids.len());
+        input_ids[..copy_len].copy_from_slice(&raw_ids[..copy_len]);
+        let mut attention_mask = vec![0u8; enc_len];
         for m in &mut attention_mask[..real_len] {
             *m = 1;
         }
         let preview_end = real_len.min(raw_ids.len());
         let tail_start = preview_end.saturating_sub(8);
         log_event(&format!(
-            "stage 1/4: Qwen3 tokens real_len={real_len} first={:?} tail={:?}",
+            "stage 1/4: Qwen3 tokens real_len={real_len} enc_len={enc_len} first={:?} tail={:?}",
             &raw_ids[..preview_end.min(6)],
             &raw_ids[tail_start..preview_end]
         ));
@@ -1338,7 +1349,7 @@ where
             out.shape()
         ));
         if cfg.warm_ram {
-            warm_cache::insert_prompt_embed(cfg.prompt.clone(), out.clone());
+            warm_cache::insert_prompt_embed(embed_key.clone(), out.clone());
         }
         out
     };
@@ -1545,6 +1556,12 @@ where
     let dev = latents.device();
     let mut img = latents.clone();
     let denoise_started = std::time::Instant::now();
+    let ctx = model.prepare_context(img_ids, txt, txt_ids)?;
+    log_event(&format!(
+        "stage 3/4: step-invariant context (txt_in + RoPE, txt_len={}) built once in {:.2}s",
+        txt.dim(1)?,
+        denoise_started.elapsed().as_secs_f32()
+    ));
     for (step_idx, window) in sigmas.windows(2).enumerate() {
         let [sigma, sigma_next] = *window else {
             continue;
@@ -1563,11 +1580,9 @@ where
         let mut block_started = step_started;
         let mut completed_blocks = 0usize;
         let t_vec = candle_core::Tensor::full(sigma as f32, b_sz, dev)?;
-        let pred = model.forward_with_progress(
+        let pred = model.forward_prepared(
             &img,
-            img_ids,
-            txt,
-            txt_ids,
+            &ctx,
             &t_vec,
             |phase, done, total| {
                 let block_s = block_started.elapsed().as_secs_f32();
