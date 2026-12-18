@@ -1,5 +1,6 @@
 #[cfg(target_os = "trueos")]
 mod imp {
+    use super::{fill_opaque_rgba8, preview_target_extent};
     use trueos::ui4_scene::{self, CloseRequest, Damage, Error, Frame};
     use trueos::vsys;
 
@@ -66,7 +67,8 @@ mod imp {
 
             let (sw, sh) = ui4_scene::output_dimensions()
                 .map_err(|e| format!("ui4 output_dimensions: {e:?}"))?;
-            let (fw, fh) = ui4_scene::fit_frame_extent(width.min(sw), height.min(sh))
+            let (req_w, req_h) = preview_target_extent(width, height, sw, sh);
+            let (fw, fh) = ui4_scene::fit_frame_extent(req_w, req_h)
                 .map_err(|e| format!("ui4 fit_frame_extent: {e:?}"))?;
 
             // Reopen rather than Frame::resize when the extent changes so the
@@ -150,42 +152,125 @@ mod imp {
             self.height = 0;
         }
     }
+}
 
-    fn fill_opaque_rgba8(
-        src_rgb: &[u8],
-        src_w: u32,
-        src_h: u32,
-        dst_w: u32,
-        dst_h: u32,
-        out_rgba: &mut Vec<u8>,
-    ) {
-        let px_count = dst_w as usize * dst_h as usize;
-        out_rgba.resize(px_count * 4, 255);
-        if src_w == dst_w && src_h == dst_h {
-            for (src, dst) in src_rgb.chunks_exact(3).zip(out_rgba.chunks_exact_mut(4)) {
-                dst[0] = src[0];
-                dst[1] = src[1];
-                dst[2] = src[2];
-                dst[3] = 255;
-            }
-            return;
+#[cfg(any(target_os = "trueos", test))]
+const MIN_PREVIEW_EXTENT: u32 = 512;
+
+/// Ensures images smaller than 512x512 open in at least a 512x512 preview frame
+/// (clamped to the output screen dimensions). Larger images keep their natural
+/// extent unless clamped to the screen.
+#[cfg(any(target_os = "trueos", test))]
+fn preview_target_extent(width: u32, height: u32, screen_w: u32, screen_h: u32) -> (u32, u32) {
+    let target_w = if width < MIN_PREVIEW_EXTENT {
+        MIN_PREVIEW_EXTENT
+    } else {
+        width
+    };
+    let target_h = if height < MIN_PREVIEW_EXTENT {
+        MIN_PREVIEW_EXTENT
+    } else {
+        height
+    };
+    (target_w.min(screen_w), target_h.min(screen_h))
+}
+
+/// Computes the centered `(off_x, off_y, fit_w, fit_h)` rectangle that fits
+/// `(src_w, src_h)` inside `(dst_w, dst_h)` while preserving aspect ratio.
+#[cfg(any(target_os = "trueos", test))]
+fn letterbox_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (usize, usize, usize, usize) {
+    let sw = src_w as u64;
+    let sh = src_h as u64;
+    let dw = dst_w as u64;
+    let dh = dst_h as u64;
+    let (fit_w, fit_h) = if sw * dh >= dw * sh {
+        (dw, ((sh * dw) / sw).max(1).min(dh))
+    } else {
+        (((sw * dh) / sh).max(1).min(dw), dh)
+    };
+    let off_x = (dw - fit_w) / 2;
+    let off_y = (dh - fit_h) / 2;
+    (off_x as usize, off_y as usize, fit_w as usize, fit_h as usize)
+}
+
+#[cfg(any(target_os = "trueos", test))]
+fn fill_opaque_rgba8(
+    src_rgb: &[u8],
+    src_w: u32,
+    src_h: u32,
+    dst_w: u32,
+    dst_h: u32,
+    out_rgba: &mut Vec<u8>,
+) {
+    let px_count = dst_w as usize * dst_h as usize;
+    out_rgba.resize(px_count * 4, 255);
+    if src_w == dst_w && src_h == dst_h {
+        for (src, dst) in src_rgb.chunks_exact(3).zip(out_rgba.chunks_exact_mut(4)) {
+            dst[0] = src[0];
+            dst[1] = src[1];
+            dst[2] = src[2];
+            dst[3] = 255;
         }
-        let sw = src_w as usize;
-        let sh = src_h as usize;
-        let dw = dst_w as usize;
-        let dh = dst_h as usize;
-        for y in 0..dh {
-            let sy = (y * sh) / dh;
-            for x in 0..dw {
-                let sx = (x * sw) / dw;
-                let si = (sy * sw + sx) * 3;
-                let di = (y * dw + x) * 4;
-                out_rgba[di] = src_rgb[si];
-                out_rgba[di + 1] = src_rgb[si + 1];
-                out_rgba[di + 2] = src_rgb[si + 2];
-                out_rgba[di + 3] = 255;
-            }
+        return;
+    }
+
+    // Fill background with opaque black for letterbox / pillarbox bars.
+    for px in out_rgba.chunks_exact_mut(4) {
+        px[0] = 0;
+        px[1] = 0;
+        px[2] = 0;
+        px[3] = 255;
+    }
+
+    let (off_x, off_y, fit_w, fit_h) = letterbox_rect(src_w, src_h, dst_w, dst_h);
+    let sw = src_w as usize;
+    let sh = src_h as usize;
+    let dw = dst_w as usize;
+    for y in 0..fit_h {
+        let sy = (y * sh) / fit_h;
+        let dy = off_y + y;
+        for x in 0..fit_w {
+            let sx = (x * sw) / fit_w;
+            let si = (sy * sw + sx) * 3;
+            let di = (dy * dw + off_x + x) * 4;
+            out_rgba[di] = src_rgb[si];
+            out_rgba[di + 1] = src_rgb[si + 1];
+            out_rgba[di + 2] = src_rgb[si + 2];
+            out_rgba[di + 3] = 255;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preview_upscale_min_512_and_letterbox() {
+        assert_eq!(preview_target_extent(256, 256, 1920, 1080), (512, 512));
+        assert_eq!(preview_target_extent(320, 200, 1920, 1080), (512, 512));
+        assert_eq!(preview_target_extent(768, 512, 1920, 1080), (768, 512));
+        assert_eq!(preview_target_extent(256, 256, 400, 300), (400, 300));
+
+        // Square 256x256 -> full 512x512 (no bars).
+        assert_eq!(letterbox_rect(256, 256, 512, 512), (0, 0, 512, 512));
+        // Wide 2:1 -> top/bottom black bars.
+        assert_eq!(letterbox_rect(256, 128, 512, 512), (0, 128, 512, 256));
+        // Tall 1:2 -> left/right black bars.
+        assert_eq!(letterbox_rect(128, 256, 512, 512), (128, 0, 256, 512));
+
+        // Verify bar pixels are opaque black and center pixel matches source.
+        let src = vec![200u8, 100, 50].repeat(4 * 2); // 4x2 solid color
+        let mut rgba = Vec::new();
+        fill_opaque_rgba8(&src, 4, 2, 8, 8, &mut rgba);
+        // Top bar (y=0, x=0) -> black opaque.
+        assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
+        // Bottom bar (y=7, x=0) -> black opaque.
+        let bot = (7 * 8) * 4;
+        assert_eq!(&rgba[bot..bot + 4], &[0, 0, 0, 255]);
+        // Center (y=4, x=4) -> source color.
+        let mid = (4 * 8 + 4) * 4;
+        assert_eq!(&rgba[mid..mid + 4], &[200, 100, 50, 255]);
     }
 }
 

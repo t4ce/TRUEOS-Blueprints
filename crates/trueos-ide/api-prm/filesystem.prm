@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/c3e25743aa00201b
-Reference source fingerprint: dbfe71676690f7423a20aa2d8292816fb3cf5347dbbc0ad3804a2a8b60b39c0f
+API PRM trueos-blueprint-api/1/91dfe886cbe8168c
+Reference source fingerprint: 03fd1926735f74476ce54346b878df8f5c93baa229e160ce2b17fb6b8d28188e
 
 
 # filesystem
@@ -19,119 +19,119 @@ Writes use write_begin, offset-based write_chunk, then write_commit. Commit subm
 
 extern "C" fn trueos_cabi_archive_discard(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1277
+Declaration: crates/trueos-v/src/bp_abi.rs:1316
 
 
 ## trueos_cabi_archive_lz4_decode_start_v1
 
 extern "C" fn trueos_cabi_archive_lz4_decode_start_v1(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1267
+Declaration: crates/trueos-v/src/bp_abi.rs:1306
 
 
 ## trueos_cabi_archive_pack_many_start
 
 extern "C" fn trueos_cabi_archive_pack_many_start(sources_ptr: *const u8, sources_len: usize, archive_ptr: *const u8, archive_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1255
+Declaration: crates/trueos-v/src/bp_abi.rs:1294
 
 
 ## trueos_cabi_archive_pack_start
 
 extern "C" fn trueos_cabi_archive_pack_start(source_ptr: *const u8, source_len: usize, archive_ptr: *const u8, archive_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1249
+Declaration: crates/trueos-v/src/bp_abi.rs:1288
 
 
 ## trueos_cabi_archive_report
 
 extern "C" fn trueos_cabi_archive_report(id: u32, out: *mut TrueosArchiveReport) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1276
+Declaration: crates/trueos-v/src/bp_abi.rs:1315
 
 
 ## trueos_cabi_archive_result_len_v1
 
 extern "C" fn trueos_cabi_archive_result_len_v1(id: u32) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1268
+Declaration: crates/trueos-v/src/bp_abi.rs:1307
 
 
 ## trueos_cabi_archive_result_read_v1
 
 extern "C" fn trueos_cabi_archive_result_read_v1(id: u32, offset: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1269
+Declaration: crates/trueos-v/src/bp_abi.rs:1308
 
 
 ## trueos_cabi_archive_status
 
 extern "C" fn trueos_cabi_archive_status(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1275
+Declaration: crates/trueos-v/src/bp_abi.rs:1314
 
 
 ## trueos_cabi_archive_unpack_start
 
 extern "C" fn trueos_cabi_archive_unpack_start(archive_ptr: *const u8, archive_len: usize, destination_ptr: *const u8, destination_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1261
+Declaration: crates/trueos-v/src/bp_abi.rs:1300
 
 
 ## trueos_cabi_async_fs_checked_write_begin_v1
 
 extern "C" fn trueos_cabi_async_fs_checked_write_begin_v1(path_ptr: *const u8, path_len: usize, total_len: usize, content_type: u32, flags: u32, expected_sha256: *const u8) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1195
+Declaration: crates/trueos-v/src/bp_abi.rs:1234
 
 
 ## trueos_cabi_async_fs_create_dir_all_start
 
 extern "C" fn trueos_cabi_async_fs_create_dir_all_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1210
+Declaration: crates/trueos-v/src/bp_abi.rs:1249
 
 
 ## trueos_cabi_async_fs_create_dir_start_v1
 
 extern "C" fn trueos_cabi_async_fs_create_dir_start_v1(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1211
+Declaration: crates/trueos-v/src/bp_abi.rs:1250
 
 
 ## trueos_cabi_async_fs_discard
 
 extern "C" fn trueos_cabi_async_fs_discard(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1248
+Declaration: crates/trueos-v/src/bp_abi.rs:1287
 
 
 ## trueos_cabi_async_fs_list_dir_start
 
 extern "C" fn trueos_cabi_async_fs_list_dir_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1217
+Declaration: crates/trueos-v/src/bp_abi.rs:1256
 
 
 ## trueos_cabi_async_fs_list_mounts_start
 
 extern "C" fn trueos_cabi_async_fs_list_mounts_start() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1225
+Declaration: crates/trueos-v/src/bp_abi.rs:1264
 
 
 ## trueos_cabi_async_fs_metadata_start_v2
 
 extern "C" fn trueos_cabi_async_fs_metadata_start_v2(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1213
+Declaration: crates/trueos-v/src/bp_abi.rs:1252
 
 
 ## trueos_cabi_async_fs_object_start_v1
 
 extern "C" fn trueos_cabi_async_fs_object_start_v1(request_ptr: *const u8, request_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1228
+Declaration: crates/trueos-v/src/bp_abi.rs:1267
 
 Native file-object operations use ordinary owner-scoped async FS jobs.
 
@@ -140,42 +140,42 @@ Native file-object operations use ordinary owner-scoped async FS jobs.
 
 extern "C" fn trueos_cabi_async_fs_read_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1183
+Declaration: crates/trueos-v/src/bp_abi.rs:1222
 
 
 ## trueos_cabi_async_fs_record_key_start
 
 extern "C" fn trueos_cabi_async_fs_record_key_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1216
+Declaration: crates/trueos-v/src/bp_abi.rs:1255
 
 
 ## trueos_cabi_async_fs_remove_leaf_start_v1
 
 extern "C" fn trueos_cabi_async_fs_remove_leaf_start_v1(path_ptr: *const u8, path_len: usize, expected_kind: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1212
+Declaration: crates/trueos-v/src/bp_abi.rs:1251
 
 
 ## trueos_cabi_async_fs_remove_start
 
 extern "C" fn trueos_cabi_async_fs_remove_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1226
+Declaration: crates/trueos-v/src/bp_abi.rs:1265
 
 
 ## trueos_cabi_async_fs_rename_start
 
 extern "C" fn trueos_cabi_async_fs_rename_start(source_ptr: *const u8, source_len: usize, destination_ptr: *const u8, destination_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1234
+Declaration: crates/trueos-v/src/bp_abi.rs:1273
 
 
 ## trueos_cabi_async_fs_rename_start_v2
 
 extern "C" fn trueos_cabi_async_fs_rename_start_v2(source_ptr: *const u8, source_len: usize, destination_ptr: *const u8, destination_len: usize, flags: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1230
+Declaration: crates/trueos-v/src/bp_abi.rs:1269
 
 flags bit 0 permits replacement of an existing file.
 
@@ -184,74 +184,74 @@ flags bit 0 permits replacement of an existing file.
 
 extern "C" fn trueos_cabi_async_fs_result_len(id: u32) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1241
+Declaration: crates/trueos-v/src/bp_abi.rs:1280
 
 
 ## trueos_cabi_async_fs_result_read
 
 extern "C" fn trueos_cabi_async_fs_result_read(id: u32, offset: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1242
+Declaration: crates/trueos-v/src/bp_abi.rs:1281
 
 
 ## trueos_cabi_async_fs_select_files_start_v1
 
 extern "C" fn trueos_cabi_async_fs_select_files_start_v1(path_ptr: *const u8, path_len: usize, content_type: u32, max_depth: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1219
+Declaration: crates/trueos-v/src/bp_abi.rs:1258
 
 
 ## trueos_cabi_async_fs_stat_start
 
 extern "C" fn trueos_cabi_async_fs_stat_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1214
+Declaration: crates/trueos-v/src/bp_abi.rs:1253
 
 
 ## trueos_cabi_async_fs_status
 
 extern "C" fn trueos_cabi_async_fs_status(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1240
+Declaration: crates/trueos-v/src/bp_abi.rs:1279
 
 
 ## trueos_cabi_async_fs_typed_list_dir_start
 
 extern "C" fn trueos_cabi_async_fs_typed_list_dir_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1218
+Declaration: crates/trueos-v/src/bp_abi.rs:1257
 
 
 ## trueos_cabi_async_fs_typed_stat_start
 
 extern "C" fn trueos_cabi_async_fs_typed_stat_start(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1215
+Declaration: crates/trueos-v/src/bp_abi.rs:1254
 
 
 ## trueos_cabi_async_fs_typed_write_begin
 
 extern "C" fn trueos_cabi_async_fs_typed_write_begin(path_ptr: *const u8, path_len: usize, total_len: usize, content_type: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1189
+Declaration: crates/trueos-v/src/bp_abi.rs:1228
 
 
 ## trueos_cabi_async_fs_write_begin
 
 extern "C" fn trueos_cabi_async_fs_write_begin(path_ptr: *const u8, path_len: usize, total_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1184
+Declaration: crates/trueos-v/src/bp_abi.rs:1223
 
 
 ## trueos_cabi_async_fs_write_chunk
 
 extern "C" fn trueos_cabi_async_fs_write_chunk(id: u32, offset: usize, data_ptr: *const u8, data_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1203
+Declaration: crates/trueos-v/src/bp_abi.rs:1242
 
 
 ## trueos_cabi_async_fs_write_commit
 
 extern "C" fn trueos_cabi_async_fs_write_commit(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1209
+Declaration: crates/trueos-v/src/bp_abi.rs:1248

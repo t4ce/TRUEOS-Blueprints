@@ -1007,6 +1007,7 @@ fn run_quantize_q8_0_range(ctx_ptr: usize, range: std::ops::Range<usize>) {
 }
 
 pub(crate) fn quantize_lhs_q8_0(lhs: &[f32], m: usize, k: usize) -> Vec<ActQ8_0> {
+    let t0 = std::time::Instant::now();
     let kb = k / QK8_0;
     let mut out: Vec<ActQ8_0> = Vec::with_capacity(m * kb);
     let out_ptr = out.as_mut_ptr() as usize;
@@ -1014,6 +1015,7 @@ pub(crate) fn quantize_lhs_q8_0(lhs: &[f32], m: usize, k: usize) -> Vec<ActQ8_0>
         let dst = unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut ActQ8_0, kb) };
         quantize_act_q8_0_row(&lhs[..k], dst);
         unsafe { out.set_len(kb) };
+        super::repack::record_q8_quant_ns(t0.elapsed().as_nanos() as u64);
         return out;
     }
     if m >= 64 && crate::utils::barrier_pool().n_workers() == 0 {
@@ -1028,6 +1030,7 @@ pub(crate) fn quantize_lhs_q8_0(lhs: &[f32], m: usize, k: usize) -> Vec<ActQ8_0>
             runner(m, ctx_ptr, run_quantize_q8_0_range);
             drop(ctx);
             unsafe { out.set_len(m * kb) };
+            super::repack::record_q8_quant_ns(t0.elapsed().as_nanos() as u64);
             return out;
         }
     }
@@ -1040,6 +1043,7 @@ pub(crate) fn quantize_lhs_q8_0(lhs: &[f32], m: usize, k: usize) -> Vec<ActQ8_0>
         }
     });
     unsafe { out.set_len(m * kb) };
+    super::repack::record_q8_quant_ns(t0.elapsed().as_nanos() as u64);
     out
 }
 
@@ -1513,7 +1517,42 @@ struct Q8MatmulHeapCtx {
     m: usize,
     n: usize,
     m_units: usize,
+    n_tiles: usize,
+    panel_m: usize,
     lv: X86Level,
+}
+
+/// Maps a flat work unit to `(nt, m_unit)` in cache-blocked `(m_panel, nt)`
+/// order so large `lhs_q` buffers (e.g. `linear2` k=12288) stay hot in L2
+/// instead of thrashing across every `nt` column.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn decode_q8_unit(unit: usize, m_units: usize, n_tiles: usize, panel_m: usize) -> (usize, usize) {
+    let full_panels = m_units / panel_m;
+    let per_panel = panel_m * n_tiles;
+    let full_total = full_panels * per_panel;
+    if unit < full_total {
+        let p = unit / per_panel;
+        let rem = unit % per_panel;
+        (rem / panel_m, p * panel_m + (rem % panel_m))
+    } else {
+        let tail_m = m_units - full_panels * panel_m;
+        let rem = unit - full_total;
+        (rem / tail_m, full_panels * panel_m + (rem % tail_m))
+    }
+}
+
+/// Chooses the number of `Q8_MT_STEP`-row `m_units` per panel so each panel's
+/// `lhs_q` working set fits comfortably in a P-core's ~2 MiB L2 cache.
+#[cfg(target_arch = "x86_64")]
+#[inline]
+fn q8_panel_m_units(m_units: usize, kb: usize) -> usize {
+    let bytes_per_m_unit = (Q8_MT_STEP * kb * std::mem::size_of::<ActQ8_0>()).max(1);
+    let total_lhs_bytes = m_units * bytes_per_m_unit;
+    if total_lhs_bytes <= 1536 * 1024 {
+        return m_units.max(1);
+    }
+    ((1024 * 1024) / bytes_per_m_unit).clamp(1, m_units.max(1))
 }
 
 #[cfg(target_arch = "x86_64")]
@@ -1525,8 +1564,8 @@ fn run_q8_matmul_heap_range(ctx_ptr: usize, range: std::ops::Range<usize>) {
         unsafe { std::slice::from_raw_parts(ctx.lhs_ptr as *const ActQ8_0, ctx.lhs_len) };
     let dst_ptr = ctx.dst_ptr as *mut f32;
     for unit in range {
-        let nt = unit / ctx.m_units;
-        let m0 = (unit % ctx.m_units) * Q8_MT_STEP;
+        let (nt, mu) = decode_q8_unit(unit, ctx.m_units, ctx.n_tiles, ctx.panel_m);
+        let m0 = mu * Q8_MT_STEP;
         let mt = (ctx.m - m0).min(Q8_MT_STEP);
         unsafe {
             dispatch_q8_0_unit(ctx.lv, tiles, lhs_q, ctx.kb, nt, m0, mt, dst_ptr, ctx.n);
@@ -1544,10 +1583,12 @@ pub(crate) fn matmul_q8_0_tiles(
 ) {
     #[cfg(target_arch = "x86_64")]
     {
+        let t0 = std::time::Instant::now();
         let lv = level().expect("Q8_0 VNNI gated");
         let kb = k / QK8_0;
         let n_tiles = n / TILE_N;
         let m_units = m.div_ceil(Q8_MT_STEP);
+        let panel_m = q8_panel_m_units(m_units, kb);
         let total_units = n_tiles * m_units;
         let dst_ptr = dst.as_mut_ptr() as usize;
         if total_units >= 64 && crate::utils::barrier_pool().n_workers() == 0 {
@@ -1562,25 +1603,29 @@ pub(crate) fn matmul_q8_0_tiles(
                     m,
                     n,
                     m_units,
+                    n_tiles,
+                    panel_m,
                     lv,
                 });
                 let ctx_ptr = (&*ctx as *const Q8MatmulHeapCtx) as usize;
                 runner(total_units, ctx_ptr, run_q8_matmul_heap_range);
                 drop(ctx);
+                super::repack::record_q8_matmul(t0.elapsed().as_nanos() as u64, total_units as u64);
                 return;
             }
         }
         crate::utils::barrier_pool().execute_chunked(total_units, |range| {
             let dst_ptr = dst_ptr as *mut f32;
             for unit in range {
-                let nt = unit / m_units;
-                let m0 = (unit % m_units) * Q8_MT_STEP;
+                let (nt, mu) = decode_q8_unit(unit, m_units, n_tiles, panel_m);
+                let m0 = mu * Q8_MT_STEP;
                 let mt = (m - m0).min(Q8_MT_STEP);
                 unsafe {
                     dispatch_q8_0_unit(lv, tiles, lhs_q, kb, nt, m0, mt, dst_ptr, n);
                 }
             }
         });
+        super::repack::record_q8_matmul(t0.elapsed().as_nanos() as u64, total_units as u64);
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
@@ -1803,7 +1848,23 @@ mod q8_vnni {
     ) {
         for b in 0..kb {
             if b + 2 < kb {
-                _mm_prefetch(t_ptr.add(2) as *const i8, _MM_HINT_T0);
+                // Prefetch the full 544-byte TileQ8_0 (9 x 64 B cache lines)
+                // instead of only the first 64 bytes, plus upcoming activation blocks.
+                let pf = t_ptr.add(2) as *const i8;
+                _mm_prefetch(pf, _MM_HINT_T0);
+                _mm_prefetch(pf.add(64), _MM_HINT_T0);
+                _mm_prefetch(pf.add(128), _MM_HINT_T0);
+                _mm_prefetch(pf.add(192), _MM_HINT_T0);
+                _mm_prefetch(pf.add(256), _MM_HINT_T0);
+                _mm_prefetch(pf.add(320), _MM_HINT_T0);
+                _mm_prefetch(pf.add(384), _MM_HINT_T0);
+                _mm_prefetch(pf.add(448), _MM_HINT_T0);
+                _mm_prefetch(pf.add(512), _MM_HINT_T0);
+            }
+            if b + 4 < kb {
+                for i in 0..MT {
+                    _mm_prefetch(act_rows[i].add(4) as *const i8, _MM_HINT_T0);
+                }
             }
             let tile = &*t_ptr;
             let mut isum = [[_mm256_setzero_si256(); 2]; MT];
@@ -2059,6 +2120,37 @@ mod kernels256 {
                         _mm256_fmadd_ps(f, _mm256_mul_ps(dw, _mm256_set1_ps(act.d)), acc[m][h]);
                 }
             }
+        }
+    }
+}
+
+#[cfg(all(test, target_arch = "x86_64"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn decode_q8_unit_is_bijection() {
+        for &(m_units, n_tiles, kb) in &[
+            (175, 192, 384), // 512x512 linear2
+            (175, 1728, 96), // 512x512 linear1
+            (688, 192, 384), // 1024x1024 linear2
+            (7, 5, 16),      // small
+            (1, 16, 128),    // single row
+        ] {
+            let panel_m = q8_panel_m_units(m_units, kb);
+            let total = m_units * n_tiles;
+            let mut seen = vec![false; total];
+            for u in 0..total {
+                let (nt, mu) = decode_q8_unit(u, m_units, n_tiles, panel_m);
+                assert!(
+                    nt < n_tiles && mu < m_units,
+                    "oob ({nt}, {mu}) for ({m_units}, {n_tiles}, {panel_m})"
+                );
+                let idx = nt * m_units + mu;
+                assert!(!seen[idx], "duplicate ({nt}, {mu})");
+                seen[idx] = true;
+            }
+            assert!(seen.iter().all(|&v| v));
         }
     }
 }

@@ -228,6 +228,33 @@ pub struct FluxFlashAttnF32V1 {
     pub scale_bits: u32,
     pub reserved: u32,
 }
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct FluxQ8MatmulDp4aV1 {
+    pub arena_buffer: u64,
+    pub tiles_offset: u64,
+    pub lhs_offset: u64,
+    pub out_offset: u64,
+    pub m: u32,
+    pub kb: u32,
+    pub n: u32,
+    pub reserved: u32,
+}
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct FluxConv3x3F16V1 {
+    pub arena_buffer: u64,
+    pub inp_offset: u64,
+    pub weights_offset: u64,
+    pub bias_offset: u64,
+    pub out_offset: u64,
+    pub c_in: u32,
+    pub c_out: u32,
+    pub h: u32,
+    pub w: u32,
+    pub has_bias: u32,
+    pub reserved: u32,
+}
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 #[repr(C)]
@@ -1018,6 +1045,66 @@ impl Device {
             reserved: 0,
         };
         rc_result(unsafe { vcabi::trueos_cabi_vgpu_flux_flash_attn_f32_v1(self.0, &req) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn flux_q8_matmul_dp4a_v1(
+        self,
+        arena: &VVideoMem,
+        tiles_offset: usize,
+        lhs_offset: usize,
+        out_offset: usize,
+        m: u32,
+        kb: u32,
+        n: u32,
+    ) -> Result<(), i32> {
+        if arena.device != self {
+            return Err(ERR_BAD_HANDLE);
+        }
+        let req = FluxQ8MatmulDp4aV1 {
+            arena_buffer: arena.buffer.0,
+            tiles_offset: tiles_offset as u64,
+            lhs_offset: lhs_offset as u64,
+            out_offset: out_offset as u64,
+            m,
+            kb,
+            n,
+            reserved: 0,
+        };
+        rc_result(unsafe { vcabi::trueos_cabi_vgpu_flux_q8_matmul_dp4a_v1(self.0, &req) })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn flux_conv3x3_f16_v1(
+        self,
+        arena: &VVideoMem,
+        inp_offset: usize,
+        weights_offset: usize,
+        bias_offset: usize,
+        out_offset: usize,
+        c_in: u32,
+        c_out: u32,
+        h: u32,
+        w: u32,
+        has_bias: bool,
+    ) -> Result<(), i32> {
+        if arena.device != self {
+            return Err(ERR_BAD_HANDLE);
+        }
+        let req = FluxConv3x3F16V1 {
+            arena_buffer: arena.buffer.0,
+            inp_offset: inp_offset as u64,
+            weights_offset: weights_offset as u64,
+            bias_offset: bias_offset as u64,
+            out_offset: out_offset as u64,
+            c_in,
+            c_out,
+            h,
+            w,
+            has_bias: u32::from(has_bias),
+            reserved: 0,
+        };
+        rc_result(unsafe { vcabi::trueos_cabi_vgpu_flux_conv3x3_f16_v1(self.0, &req) })
     }
 
     pub fn allocate_vvideo_mem(self, bytes: usize, usage: u32) -> Result<VVideoMem, i32> {

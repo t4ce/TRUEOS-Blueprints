@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/c3e25743aa00201b
-Reference source fingerprint: dbfe71676690f7423a20aa2d8292816fb3cf5347dbbc0ad3804a2a8b60b39c0f
+API PRM trueos-blueprint-api/1/91dfe886cbe8168c
+Reference source fingerprint: 03fd1926735f74476ce54346b878df8f5c93baa229e160ce2b17fb6b8d28188e
 
 
 # terminal
@@ -23,126 +23,126 @@ ANSI alternate screen, cursor, color and mouse modes travel over the attached by
 
 extern "C" fn trueos_cabi_blueprint_terminal_lease_current_v1(ready_epoch: u64, out_epoch: *mut u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1893
+Declaration: crates/trueos-v/src/bp_abi.rs:1970
 
 
 ## trueos_cabi_blueprint_terminal_lease_poll_reentry_v1
 
 extern "C" fn trueos_cabi_blueprint_terminal_lease_poll_reentry_v1(ticket: u64, out_epoch: *mut u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1901
+Declaration: crates/trueos-v/src/bp_abi.rs:1978
 
 
 ## trueos_cabi_blueprint_terminal_lease_release_v1
 
 extern "C" fn trueos_cabi_blueprint_terminal_lease_release_v1(expected_epoch: u64, out_ticket: *mut u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1897
+Declaration: crates/trueos-v/src/bp_abi.rs:1974
 
 
 ## trueos_cabi_blueprint_terminal_surface_snapshot_v1
 
 extern "C" fn trueos_cabi_blueprint_terminal_surface_snapshot_v1(out_generation: *mut u64, out_cols: *mut u32, out_rows: *mut u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1905
+Declaration: crates/trueos-v/src/bp_abi.rs:1982
 
 
 ## trueos_cabi_konsole_begin_frame
 
 extern "C" fn trueos_cabi_konsole_begin_frame(cols: u32, rows: u32, reserved_top_rows: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1911
+Declaration: crates/trueos-v/src/bp_abi.rs:1988
 
 
 ## trueos_cabi_konsole_size
 
 extern "C" fn trueos_cabi_konsole_size(out_cols: *mut u32, out_rows: *mut u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1910
+Declaration: crates/trueos-v/src/bp_abi.rs:1987
 
 
 ## trueos_cabi_shell3_session_control_v1
 
 extern "C" fn trueos_cabi_shell3_session_control_v1(session: u64, operation: u32, cols: u32, rows: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1853
+Declaration: crates/trueos-v/src/bp_abi.rs:1930
 
 
 ## trueos_cabi_shell3_session_open_v1
 
 extern "C" fn trueos_cabi_shell3_session_open_v1(script_ptr: *const u8, script_len: usize, cols: u32, rows: u32, stdin_open: u32) -> i64;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1836
+Declaration: crates/trueos-v/src/bp_abi.rs:1913
 
 
 ## trueos_cabi_shell3_session_read_v1
 
 extern "C" fn trueos_cabi_shell3_session_read_v1(session: u64, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1843
+Declaration: crates/trueos-v/src/bp_abi.rs:1920
 
 
 ## trueos_cabi_shell3_session_write_v1
 
 extern "C" fn trueos_cabi_shell3_session_write_v1(session: u64, bytes_ptr: *const u8, bytes_len: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1848
+Declaration: crates/trueos-v/src/bp_abi.rs:1925
 
 
 ## trueos_cabi_shell_attached_observe_v1
 
 extern "C" fn trueos_cabi_shell_attached_observe_v1() -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1829
+Declaration: crates/trueos-v/src/bp_abi.rs:1906
 
 
 ## trueos_cabi_shell_attached_read_byte
 
 extern "C" fn trueos_cabi_shell_attached_read_byte() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1833
+Declaration: crates/trueos-v/src/bp_abi.rs:1910
 
 
 ## trueos_cabi_shell_attached_read_v1
 
 extern "C" fn trueos_cabi_shell_attached_read_v1(out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1828
+Declaration: crates/trueos-v/src/bp_abi.rs:1905
 
 
 ## trueos_cabi_shell_attached_retarget_slot
 
 extern "C" fn trueos_cabi_shell_attached_retarget_slot(slot_ptr: *const u8, slot_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1834
+Declaration: crates/trueos-v/src/bp_abi.rs:1911
 
 
 ## trueos_cabi_shell_attached_wait_after_v1
 
 extern "C" fn trueos_cabi_shell_attached_wait_after_v1(observed: u32, timeout_ms: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1830
+Declaration: crates/trueos-v/src/bp_abi.rs:1907
 
 
 ## trueos_cabi_shell_attached_wake_v1
 
 extern "C" fn trueos_cabi_shell_attached_wake_v1() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1831
+Declaration: crates/trueos-v/src/bp_abi.rs:1908
 
 
 ## trueos_cabi_shell_attached_write
 
 extern "C" fn trueos_cabi_shell_attached_write(data_ptr: *const u8, data_len: usize) -> usize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1827
+Declaration: crates/trueos-v/src/bp_abi.rs:1904
 
 
 ## trueos_cabi_stdio_is_terminal_v1
 
 extern "C" fn trueos_cabi_stdio_is_terminal_v1(stream: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1797
+Declaration: crates/trueos-v/src/bp_abi.rs:1874
 
 Read-only native stream classification; stream 0/1/2 means stdin/out/err.
 Returns 1 for a terminal route, 0 otherwise, without claiming its lease.

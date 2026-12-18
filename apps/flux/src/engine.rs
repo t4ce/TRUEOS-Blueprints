@@ -1623,6 +1623,8 @@ where
     let mut img = latents.clone();
     let denoise_started = std::time::Instant::now();
     let ctx = model.prepare_context(img_ids, txt, txt_ids)?;
+    let _ = candle_core::quantized::repack::take_q8_profile();
+    let _ = igpu_attn::take_profile();
     log_event(&format!(
         "stage 3/4: step-invariant context (txt_in + RoPE, txt_len={}) built once in {:.2}s",
         txt.dim(1)?,
@@ -1692,9 +1694,18 @@ where
             });
         }
         img = (img + pred * (sigma_next - sigma))?;
+        let step_s = step_started.elapsed().as_secs_f32();
+        let (q_ns, mm_ns, q8_calls, _q8_units) = candle_core::quantized::repack::take_q8_profile();
+        let (ig_pack_ns, ig_gpu_ns, ig_copy_ns, ig_calls) = igpu_attn::take_profile();
+        let q_s = q_ns as f32 * 1e-9;
+        let mm_s = mm_ns as f32 * 1e-9;
+        let ig_p_s = ig_pack_ns as f32 * 1e-9;
+        let ig_g_s = ig_gpu_ns as f32 * 1e-9;
+        let ig_c_s = ig_copy_ns as f32 * 1e-9;
+        let ig_s = ig_p_s + ig_g_s + ig_c_s;
+        let other_s = (step_s - q_s - mm_s - ig_s).max(0.0);
         log_event(&format!(
-            "stage 3/4: denoise step {step_num}/{total_steps} done in {:.1}s",
-            step_started.elapsed().as_secs_f32()
+            "stage 3/4: denoise step {step_num}/{total_steps} done in {step_s:.1}s (q8_mm={mm_s:.2}s quant={q_s:.2}s calls={q8_calls} | igpu={ig_s:.2}s pack={ig_p_s:.2}s gpu={ig_g_s:.2}s copy={ig_c_s:.2}s calls={ig_calls} | other={other_s:.2}s)"
         ));
     }
     Ok(img)
@@ -1724,6 +1735,19 @@ mod igpu_attn {
     static ARENA: Mutex<Option<IgpuArena>> = Mutex::new(None);
     static LOGGED_FIRST_OK: AtomicBool = AtomicBool::new(false);
     static DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+    static PROF_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static PROF_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static PROF_COPY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static PROF_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    pub(super) fn take_profile() -> (u64, u64, u64, u64) {
+        (
+            PROF_PACK_NS.swap(0, Ordering::Relaxed),
+            PROF_GPU_NS.swap(0, Ordering::Relaxed),
+            PROF_COPY_NS.swap(0, Ordering::Relaxed),
+            PROF_CALLS.swap(0, Ordering::Relaxed),
+        )
+    }
 
     pub(super) struct Guard;
 
@@ -1752,8 +1776,9 @@ mod igpu_attn {
                     }
                 }
             }) {
-                Ok(arena) => {
+                Ok(mut arena) => {
                     super::log_event("igpu-attn: allocated 32 MiB VVideoMem arena");
+                    run_new_shader_smoke(&mut arena);
                     *guard = Some(arena);
                 }
                 Err(rc) => {
@@ -1767,6 +1792,188 @@ mod igpu_attn {
         drop(guard);
         candle_transformers::models::flux::model::set_external_flash_attn_runner(Some(run_attn));
         Guard
+    }
+
+    fn run_new_shader_smoke(arena: &mut IgpuArena) {
+        // 1. Smoke test `flux_q8_matmul_dp4a_v1` (m=8, kb=2 (k=64), n=32).
+        {
+            let (m, kb, n) = (8usize, 2usize, 32usize);
+            let n_tiles = n / 16;
+            let tiles_bytes = n_tiles * kb * 544;
+            let lhs_bytes = m * kb * 40;
+            let out_bytes = m * n * 4;
+            let tiles_off = 0usize;
+            let lhs_off = tiles_bytes.next_multiple_of(64);
+            let out_off = (lhs_off + lhs_bytes).next_multiple_of(64);
+
+            let mut w_f32 = vec![0.0f32; n * kb * 32];
+            let mut a_f32 = vec![0.0f32; m * kb * 32];
+            let mut ref_out = vec![0.0f32; m * n];
+            let buf = arena.mem.as_bytes_mut();
+            buf[tiles_off..out_off + out_bytes].fill(0);
+
+            for nt in 0..n_tiles {
+                for b in 0..kb {
+                    let base = tiles_off + (nt * kb + b) * 544;
+                    for col in 0..16 {
+                        let d_f16 = f32_to_f16_bits(0.5);
+                        buf[base + col * 2..base + col * 2 + 2].copy_from_slice(&d_f16.to_le_bytes());
+                        for g4 in 0..8 {
+                            for j in 0..4 {
+                                let q = (((nt * 16 + col) * 7 + b * 11 + g4 * 3 + j) % 15) as i32 - 7;
+                                let u = (q + 128) as u8;
+                                buf[base + 32 + (g4 * 16 + col) * 4 + j] = u;
+                                w_f32[(nt * 16 + col) * (kb * 32) + b * 32 + g4 * 4 + j] = q as f32 * 0.5;
+                            }
+                        }
+                    }
+                }
+            }
+            for r in 0..m {
+                for b in 0..kb {
+                    let base = lhs_off + (r * kb + b) * 40;
+                    let d: f32 = 0.25;
+                    let mut sum_q = 0i32;
+                    for g4 in 0..8 {
+                        for j in 0..4 {
+                            let q = ((r * 5 + b * 13 + g4 * 7 + j) % 11) as i32 - 5;
+                            sum_q += q;
+                            buf[base + 8 + g4 * 4 + j] = q as i8 as u8;
+                            a_f32[r * (kb * 32) + b * 32 + g4 * 4 + j] = q as f32 * d;
+                        }
+                    }
+                    let bsum128 = 128.0 * sum_q as f32;
+                    buf[base..base + 4].copy_from_slice(&d.to_le_bytes());
+                    buf[base + 4..base + 8].copy_from_slice(&bsum128.to_le_bytes());
+                }
+            }
+            for r in 0..m {
+                for c in 0..n {
+                    let mut acc = 0.0f32;
+                    for k_i in 0..kb * 32 {
+                        acc += a_f32[r * kb * 32 + k_i] * w_f32[c * kb * 32 + k_i];
+                    }
+                    ref_out[r * n + c] = acc;
+                }
+            }
+            let _ = arena.mem.flush(0, out_off);
+            let t0 = std::time::Instant::now();
+            match arena.dev.flux_q8_matmul_dp4a_v1(
+                &arena.mem,
+                tiles_off,
+                lhs_off,
+                out_off,
+                m as u32,
+                kb as u32,
+                n as u32,
+            ) {
+                Ok(()) => {
+                    let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    let _ = arena.mem.invalidate(out_off, out_bytes);
+                    let got_bytes = &arena.mem.as_bytes()[out_off..out_off + out_bytes];
+                    let mut max_err = 0.0f32;
+                    for (i, ch) in got_bytes.chunks_exact(4).enumerate() {
+                        let v = f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]);
+                        max_err = max_err.max((v - ref_out[i]).abs());
+                    }
+                    super::log_event(&format!(
+                        "igpu-smoke: flux_q8_matmul_dp4a OK max_err={max_err:.6} time={ms:.2}ms"
+                    ));
+                }
+                Err(rc) => {
+                    super::log_event(&format!("igpu-smoke: flux_q8_matmul_dp4a ERR rc={rc}"));
+                }
+            }
+        }
+
+        // 2. Smoke test `flux_conv3x3_f16_v1` (c_in=4, c_out=8, h=8, w=16, bias=true).
+        {
+            let (c_in, c_out, h, w) = (4usize, 8usize, 8usize, 16usize);
+            let sp = h * w;
+            let inp_bytes = c_in * sp * 2;
+            let wt_bytes = c_out * c_in * 9 * 2;
+            let b_bytes = c_out * 4;
+            let out_bytes = c_out * sp * 4;
+            let inp_off = 0usize;
+            let wt_off = inp_bytes.next_multiple_of(64);
+            let b_off = (wt_off + wt_bytes).next_multiple_of(64);
+            let out_off = (b_off + b_bytes).next_multiple_of(64);
+
+            let mut inp_f = vec![0.0f32; c_in * sp];
+            let mut wt_f = vec![0.0f32; c_out * c_in * 9];
+            let mut b_f = vec![0.0f32; c_out];
+            let buf = arena.mem.as_bytes_mut();
+            buf[inp_off..out_off + out_bytes].fill(0);
+            for (i, v) in inp_f.iter_mut().enumerate() {
+                *v = ((i * 7 + 3) % 13) as f32 * 0.125 - 0.75;
+                buf[inp_off + i * 2..inp_off + i * 2 + 2]
+                    .copy_from_slice(&f32_to_f16_bits(*v).to_le_bytes());
+            }
+            for (i, v) in wt_f.iter_mut().enumerate() {
+                *v = ((i * 5 + 1) % 9) as f32 * 0.125 - 0.5;
+                buf[wt_off + i * 2..wt_off + i * 2 + 2]
+                    .copy_from_slice(&f32_to_f16_bits(*v).to_le_bytes());
+            }
+            for (i, v) in b_f.iter_mut().enumerate() {
+                *v = i as f32 * 0.25 - 0.5;
+                buf[b_off + i * 4..b_off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+            }
+            let _ = arena.mem.flush(0, out_off);
+            let t0 = std::time::Instant::now();
+            match arena.dev.flux_conv3x3_f16_v1(
+                &arena.mem,
+                inp_off,
+                wt_off,
+                b_off,
+                out_off,
+                c_in as u32,
+                c_out as u32,
+                h as u32,
+                w as u32,
+                true,
+            ) {
+                Ok(()) => {
+                    let ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    let _ = arena.mem.invalidate(out_off, out_bytes);
+                    let got_bytes = &arena.mem.as_bytes()[out_off..out_off + out_bytes];
+                    let mut max_err = 0.0f32;
+                    for oc in 0..c_out {
+                        for y in 0..h {
+                            for x in 0..w {
+                                let mut acc = b_f[oc];
+                                for ic in 0..c_in {
+                                    for ky in 0..3isize {
+                                        let iy = y as isize + ky - 1;
+                                        if iy < 0 || iy >= h as isize {
+                                            continue;
+                                        }
+                                        for kx in 0..3isize {
+                                            let ix = x as isize + kx - 1;
+                                            if ix < 0 || ix >= w as isize {
+                                                continue;
+                                            }
+                                            let iv = inp_f[ic * sp + iy as usize * w + ix as usize];
+                                            let wv = wt_f[(oc * c_in + ic) * 9 + (ky * 3 + kx) as usize];
+                                            acc += iv * wv;
+                                        }
+                                    }
+                                }
+                                let idx = oc * sp + y * w + x;
+                                let ch = &got_bytes[idx * 4..idx * 4 + 4];
+                                let v = f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]);
+                                max_err = max_err.max((v - acc).abs());
+                            }
+                        }
+                    }
+                    super::log_event(&format!(
+                        "igpu-smoke: flux_conv3x3_f16 OK max_err={max_err:.6} time={ms:.2}ms"
+                    ));
+                }
+                Err(rc) => {
+                    super::log_event(&format!("igpu-smoke: flux_conv3x3_f16 ERR rc={rc}"));
+                }
+            }
+        }
     }
 
     fn run_attn(
@@ -1832,13 +2039,16 @@ mod igpu_attn {
             let v_off = (k_off + in_bytes).next_multiple_of(64);
             let out_off = (v_off + in_bytes).next_multiple_of(64);
 
+            let t_pack = std::time::Instant::now();
             {
                 let buf = arena.mem.as_bytes_mut();
                 pack_f32_to_f16(&q[elem_off..elem_off + elem_len], &mut buf[q_off..q_off + in_bytes]);
                 pack_f32_to_f16(&k[elem_off..elem_off + elem_len], &mut buf[k_off..k_off + in_bytes]);
                 pack_f32_to_f16(&v[elem_off..elem_off + elem_len], &mut buf[v_off..v_off + in_bytes]);
             }
+            PROF_PACK_NS.fetch_add(t_pack.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
+            let t_gpu = std::time::Instant::now();
             if let Err(rc) = arena.mem.flush(0, v_off + in_bytes) {
                 super::log_event(&format!("igpu-attn: flush failed rc={rc}; falling back to CPU"));
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
@@ -1870,7 +2080,9 @@ mod igpu_attn {
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
                 return false;
             }
+            PROF_GPU_NS.fetch_add(t_gpu.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
+            let t_copy = std::time::Instant::now();
             let src_bytes = &arena.mem.as_bytes()[out_off..out_off + out_bytes];
             unsafe {
                 std::ptr::copy_nonoverlapping(
@@ -1879,10 +2091,12 @@ mod igpu_attn {
                     out_bytes,
                 );
             }
+            PROF_COPY_NS.fetch_add(t_copy.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
             head_start += chunk_heads;
             chunks += 1;
         }
+        PROF_CALLS.fetch_add(1, Ordering::Relaxed);
 
         if !LOGGED_FIRST_OK.swap(true, Ordering::Relaxed) {
             super::log_event(&format!(
@@ -1955,6 +2169,9 @@ mod igpu_attn {
     pub(super) struct Guard;
     pub(super) fn install(_enabled: bool) -> Guard {
         Guard
+    }
+    pub(super) fn take_profile() -> (u64, u64, u64, u64) {
+        (0, 0, 0, 0)
     }
 }
 

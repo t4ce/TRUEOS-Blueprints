@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/c3e25743aa00201b
-Reference source fingerprint: dbfe71676690f7423a20aa2d8292816fb3cf5347dbbc0ad3804a2a8b60b39c0f
+API PRM trueos-blueprint-api/1/91dfe886cbe8168c
+Reference source fingerprint: 03fd1926735f74476ce54346b878df8f5c93baa229e160ce2b17fb6b8d28188e
 
 
 # services
@@ -15,7 +15,7 @@ These are additional Blueprint service declarations. Consult attached rustdoc no
 
 extern "C" fn sys_dealloc(ptr: *mut u8) -> ();
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1136
+Declaration: crates/trueos-v/src/bp_abi.rs:1175
 
 Free a native Rust layout allocation through its address-owned heap.
 
@@ -24,238 +24,119 @@ Free a native Rust layout allocation through its address-owned heap.
 
 extern "C" fn sys_rand(recv_buf: *mut u32, words: usize) -> ();
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1137
-
-
-## trueos_cabi_audio_buffer_frames
-
-extern "C" fn trueos_cabi_audio_buffer_frames(handle: u32) -> isize;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1459
-
-
-## trueos_cabi_audio_close
-
-extern "C" fn trueos_cabi_audio_close(handle: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1441
-
-
-## trueos_cabi_audio_drain
-
-extern "C" fn trueos_cabi_audio_drain(handle: u32, timeout_ms: u64) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1448
-
-
-## trueos_cabi_audio_drop
-
-extern "C" fn trueos_cabi_audio_drop(handle: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1443
-
-
-## trueos_cabi_audio_endpoint_caps_v1
-
-extern "C" fn trueos_cabi_audio_endpoint_caps_v1(out: *mut crate::vaudio::AudioEndpointCapabilitiesV1, out_size: usize) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1461
-
-
-## trueos_cabi_audio_monitor_read_i16_since
-
-extern "C" fn trueos_cabi_audio_monitor_read_i16_since(cursor: u64, out_ptr: *mut i16, out_cap: usize, out_next_cursor: *mut u64) -> isize;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1466
-
-
-## trueos_cabi_audio_monitor_start_cursor
-
-extern "C" fn trueos_cabi_audio_monitor_start_cursor(preroll_samples: usize) -> u64;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1465
-
-
-## trueos_cabi_audio_open_playback
-
-extern "C" fn trueos_cabi_audio_open_playback(format: u32, channels: u32, rate_hz: u32, out_handle: *mut u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1435
-
-
-## trueos_cabi_audio_paused
-
-extern "C" fn trueos_cabi_audio_paused(handle: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1445
-
-
-## trueos_cabi_audio_queued_frames
-
-extern "C" fn trueos_cabi_audio_queued_frames(handle: u32) -> isize;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1458
-
-
-## trueos_cabi_audio_set_paused
-
-extern "C" fn trueos_cabi_audio_set_paused(handle: u32, paused: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1444
-
-
-## trueos_cabi_audio_set_volume_percent
-
-extern "C" fn trueos_cabi_audio_set_volume_percent(handle: u32, percent: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1446
-
-
-## trueos_cabi_audio_start
-
-extern "C" fn trueos_cabi_audio_start(handle: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1442
-
-
-## trueos_cabi_audio_state
-
-extern "C" fn trueos_cabi_audio_state(handle: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1460
-
-
-## trueos_cabi_audio_volume_percent
-
-extern "C" fn trueos_cabi_audio_volume_percent(handle: u32) -> i32;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1447
-
-
-## trueos_cabi_audio_write_i16_interleaved
-
-extern "C" fn trueos_cabi_audio_write_i16_interleaved(handle: u32, samples_ptr: *const i16, sample_count: usize) -> isize;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1449
-
-
-## trueos_cabi_audio_write_i16_stereo_48k
-
-extern "C" fn trueos_cabi_audio_write_i16_stereo_48k(samples_ptr: *const i16, sample_count: usize) -> isize;
-
-Declaration: crates/trueos-v/src/bp_abi.rs:1454
+Declaration: crates/trueos-v/src/bp_abi.rs:1176
 
 
 ## trueos_cabi_boot_timestamp_secs
 
 extern "C" fn trueos_cabi_boot_timestamp_secs() -> u64;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1145
+Declaration: crates/trueos-v/src/bp_abi.rs:1184
 
 
 ## trueos_cabi_calculator_evaluate
 
 extern "C" fn trueos_cabi_calculator_evaluate(operation: u32, arguments: *const f64, argument_count: usize, out_value: *mut f64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1139
+Declaration: crates/trueos-v/src/bp_abi.rs:1178
 
 
 ## trueos_cabi_clipboard_command_v1
 
 extern "C" fn trueos_cabi_clipboard_command_v1(window_id: u32, command: u32, kind: u32, input: *const u8, input_len: usize, output: *mut u8, output_cap: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:783
+Declaration: crates/trueos-v/src/bp_abi.rs:808
 
 
 ## trueos_cabi_dns_resolve_ipv4
 
 extern "C" fn trueos_cabi_dns_resolve_ipv4(host: *const u8, host_len: usize, out_octets: *mut u8) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1355
+Declaration: crates/trueos-v/src/bp_abi.rs:1394
 
 
 ## trueos_cabi_dobby_ui4_focus
 
 extern "C" fn trueos_cabi_dobby_ui4_focus(window_id: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:613
+Declaration: crates/trueos-v/src/bp_abi.rs:638
 
 
 ## trueos_cabi_dobby_ui4_key
 
 extern "C" fn trueos_cabi_dobby_ui4_key(key: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:623
+Declaration: crates/trueos-v/src/bp_abi.rs:648
 
 
 ## trueos_cabi_dobby_ui4_observe_metadata
 
 extern "C" fn trueos_cabi_dobby_ui4_observe_metadata(out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:615
+Declaration: crates/trueos-v/src/bp_abi.rs:640
 
 
 ## trueos_cabi_dobby_ui4_observe_prepare
 
 extern "C" fn trueos_cabi_dobby_ui4_observe_prepare() -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:614
+Declaration: crates/trueos-v/src/bp_abi.rs:639
 
 
 ## trueos_cabi_dobby_ui4_observe_read
 
 extern "C" fn trueos_cabi_dobby_ui4_observe_read(offset: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:616
+Declaration: crates/trueos-v/src/bp_abi.rs:641
 
 
 ## trueos_cabi_dobby_ui4_pointer
 
 extern "C" fn trueos_cabi_dobby_ui4_pointer(x: u16, y: u16, action: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:621
+Declaration: crates/trueos-v/src/bp_abi.rs:646
 
 
 ## trueos_cabi_dobby_ui4_type
 
 extern "C" fn trueos_cabi_dobby_ui4_type(text_ptr: *const u8, text_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:622
+Declaration: crates/trueos-v/src/bp_abi.rs:647
 
 
 ## trueos_cabi_dobby_ui4_windows
 
 extern "C" fn trueos_cabi_dobby_ui4_windows(out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:612
+Declaration: crates/trueos-v/src/bp_abi.rs:637
 
 
 ## trueos_cabi_env_arg
 
 extern "C" fn trueos_cabi_env_arg(index: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1802
+Declaration: crates/trueos-v/src/bp_abi.rs:1879
 
 
 ## trueos_cabi_env_args_count
 
 extern "C" fn trueos_cabi_env_args_count() -> usize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1801
+Declaration: crates/trueos-v/src/bp_abi.rs:1878
 
 
 ## trueos_cabi_env_current_dir
 
 extern "C" fn trueos_cabi_env_current_dir(out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1832
+Declaration: crates/trueos-v/src/bp_abi.rs:1909
 
 
 ## trueos_cabi_env_get_v1
 
 extern "C" fn trueos_cabi_env_get_v1(key: *const u8, key_len: usize, out: *mut u8, capacity: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1786
+Declaration: crates/trueos-v/src/bp_abi.rs:1863
 
 Native byte-pair environment. Null/short output queries required bytes;
 get returns -2 when absent. Other errors are negative native codes.
@@ -265,21 +146,21 @@ get returns -2 when absent. Other errors are negative native codes.
 
 extern "C" fn trueos_cabi_env_remove_v1(key: *const u8, key_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1794
+Declaration: crates/trueos-v/src/bp_abi.rs:1871
 
 
 ## trueos_cabi_env_set_v1
 
 extern "C" fn trueos_cabi_env_set_v1(key: *const u8, key_len: usize, value: *const u8, value_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1791
+Declaration: crates/trueos-v/src/bp_abi.rs:1868
 
 
 ## trueos_cabi_env_snapshot_v1
 
 extern "C" fn trueos_cabi_env_snapshot_v1(out: *mut u8, capacity: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1790
+Declaration: crates/trueos-v/src/bp_abi.rs:1867
 
 Consistent LE u32 pair count, then key/value lengths and raw bytes.
 
@@ -288,469 +169,507 @@ Consistent LE u32 pair count, then key/value lengths and raw bytes.
 
 extern "C" fn trueos_cabi_env_var(key_ptr: *const u8, key_len: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1803
+Declaration: crates/trueos-v/src/bp_abi.rs:1880
 
 
 ## trueos_cabi_gamepad_control_idle
 
 extern "C" fn trueos_cabi_gamepad_control_idle(handle: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1697
+Declaration: crates/trueos-v/src/bp_abi.rs:1774
 
 
 ## trueos_cabi_gamepad_control_release
 
 extern "C" fn trueos_cabi_gamepad_control_release(handle: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1687
+Declaration: crates/trueos-v/src/bp_abi.rs:1764
 
 
 ## trueos_cabi_gamepad_control_request
 
 extern "C" fn trueos_cabi_gamepad_control_request(label_ptr: *const u8, label_len: usize, out_gamepad: *mut GamepadControlDeviceInfo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1682
+Declaration: crates/trueos-v/src/bp_abi.rs:1759
 
 
 ## trueos_cabi_gamepad_control_snapshot
 
 extern "C" fn trueos_cabi_gamepad_control_snapshot(handle: u64, out_snapshot: *mut GamepadControlSnapshot) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1698
+Declaration: crates/trueos-v/src/bp_abi.rs:1775
 
 
 ## trueos_cabi_gamepad_control_submit
 
 extern "C" fn trueos_cabi_gamepad_control_submit(handle: u64, command: *const GamepadControlCommand) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1688
+Declaration: crates/trueos-v/src/bp_abi.rs:1765
 
 
 ## trueos_cabi_gamepad_control_submit_json
 
 extern "C" fn trueos_cabi_gamepad_control_submit_json(handle: u64, json_ptr: *const u8, json_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1692
+Declaration: crates/trueos-v/src/bp_abi.rs:1769
 
 
 ## trueos_cabi_gridpaper_close
 
 extern "C" fn trueos_cabi_gridpaper_close() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:667
+Declaration: crates/trueos-v/src/bp_abi.rs:692
 
 
 ## trueos_cabi_gridpaper_close_instance
 
 extern "C" fn trueos_cabi_gridpaper_close_instance(instance_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:668
+Declaration: crates/trueos-v/src/bp_abi.rs:693
 
 
 ## trueos_cabi_gridpaper_print_request_take
 
 extern "C" fn trueos_cabi_gridpaper_print_request_take() -> u64;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:669
+Declaration: crates/trueos-v/src/bp_abi.rs:694
 
 
 ## trueos_cabi_gridpaper_print_request_take_instance
 
 extern "C" fn trueos_cabi_gridpaper_print_request_take_instance(instance_id: u32) -> u64;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:670
+Declaration: crates/trueos-v/src/bp_abi.rs:695
 
 
 ## trueos_cabi_gridpaper_snapshot_checkpoint
 
 extern "C" fn trueos_cabi_gridpaper_snapshot_checkpoint(out_ptr: *mut u8, out_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:638
+Declaration: crates/trueos-v/src/bp_abi.rs:663
 
 
 ## trueos_cabi_gridpaper_snapshot_checkpoint_instance
 
 extern "C" fn trueos_cabi_gridpaper_snapshot_checkpoint_instance(instance_id: u32, out_ptr: *mut u8, out_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:639
+Declaration: crates/trueos-v/src/bp_abi.rs:664
 
 
 ## trueos_cabi_gridpaper_snapshot_submit
 
 extern "C" fn trueos_cabi_gridpaper_snapshot_submit(generation: u64, scale_percent: u32, raw_ptr: *const u8, raw_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:625
+Declaration: crates/trueos-v/src/bp_abi.rs:650
 
 
 ## trueos_cabi_gridpaper_snapshot_submit_instance
 
 extern "C" fn trueos_cabi_gridpaper_snapshot_submit_instance(instance_id: u32, generation: u64, scale_percent: u32, raw_ptr: *const u8, raw_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:631
+Declaration: crates/trueos-v/src/bp_abi.rs:656
 
 
 ## trueos_cabi_gridpaper_snapshot_submit_instance_sized
 
 extern "C" fn trueos_cabi_gridpaper_snapshot_submit_instance_sized(instance_id: u32, generation: u64, scale_percent: u32, columns: u32, rows: u32, raw_ptr: *const u8, raw_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:652
+Declaration: crates/trueos-v/src/bp_abi.rs:677
 
 
 ## trueos_cabi_gridpaper_snapshot_submit_sized
 
 extern "C" fn trueos_cabi_gridpaper_snapshot_submit_sized(generation: u64, scale_percent: u32, columns: u32, rows: u32, raw_ptr: *const u8, raw_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:644
+Declaration: crates/trueos-v/src/bp_abi.rs:669
 
 
 ## trueos_cabi_gridpaper_text_animations_submit
 
 extern "C" fn trueos_cabi_gridpaper_text_animations_submit(raw_ptr: *const u8, raw_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:661
+Declaration: crates/trueos-v/src/bp_abi.rs:686
 
 
 ## trueos_cabi_gridpaper_text_animations_submit_instance
 
 extern "C" fn trueos_cabi_gridpaper_text_animations_submit_instance(instance_id: u32, raw_ptr: *const u8, raw_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:662
+Declaration: crates/trueos-v/src/bp_abi.rs:687
 
 
 ## trueos_cabi_hid_hut_read_keyboards
 
 extern "C" fn trueos_cabi_hid_hut_read_keyboards(out: *mut TrueosHidHutKeyboardState, out_cap: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1763
+Declaration: crates/trueos-v/src/bp_abi.rs:1840
 
 
 ## trueos_cabi_hid_hut_read_mice
 
 extern "C" fn trueos_cabi_hid_hut_read_mice(out: *mut TrueosHidHutMouseState, out_cap: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1760
+Declaration: crates/trueos-v/src/bp_abi.rs:1837
 
 
 ## trueos_cabi_hid_hut_read_tablets
 
 extern "C" fn trueos_cabi_hid_hut_read_tablets(out: *mut TrueosHidHutTabletState, out_cap: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1761
+Declaration: crates/trueos-v/src/bp_abi.rs:1838
 
 
 ## trueos_cabi_hid_keyboard_read
 
 extern "C" fn trueos_cabi_hid_keyboard_read(controller_id: u32, slot_id: u32, ep_target: u32, out: *mut TrueosHidKeyboardSample, out_cap: u32, out_dropped: *mut u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1736
+Declaration: crates/trueos-v/src/bp_abi.rs:1813
 
 
 ## trueos_cabi_hid_mouse_read
 
 extern "C" fn trueos_cabi_hid_mouse_read(controller_id: u32, slot_id: u32, ep_target: u32, out: *mut TrueosHidMouseSample, out_cap: u32, out_dropped: *mut u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1744
+Declaration: crates/trueos-v/src/bp_abi.rs:1821
 
 
 ## trueos_cabi_hid_tablet_read
 
 extern "C" fn trueos_cabi_hid_tablet_read(controller_id: u32, slot_id: u32, ep_target: u32, out: *mut TrueosHidTabletSample, out_cap: u32, out_dropped: *mut u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1752
+Declaration: crates/trueos-v/src/bp_abi.rs:1829
+
+
+## trueos_cabi_http_audio_clip_submit_v1
+
+extern "C" fn trueos_cabi_http_audio_clip_submit_v1(pcm_ptr: *const u8, pcm_bytes: usize) -> i32;
+
+Declaration: crates/trueos-v/src/bp_abi.rs:1476
+
+Complete stereo s16le/48 kHz clip (maximum 120 seconds). Zero means
+copied for HTTP playback or discarded because another clip owns the sink.
+
+
+## trueos_cabi_http_audio_stream_v1
+
+extern "C" fn trueos_cabi_http_audio_stream_v1(action: u32, stream: u64, pcm_ptr: *const u8, pcm_bytes: usize) -> i64;
+
+Declaration: crates/trueos-v/src/bp_abi.rs:1486
+
+Progressive stereo s16le/48 kHz playback. Action 0 begins and returns
+a token. Action 5 begins with a shorter analog prebuffer and the
+standard HTTP prebuffer. Actions 1 (append), 2 (finish), 3 (abort),
+and 4 (query playing) take that token.
+Only append takes PCM. Action 6 is reserved for PTTS Spirit events and
+takes a kind byte followed by an eight-byte little-endian turn ID.
+Action 10 begins private analog playback for a running Codex Blueprint.
+Negative results are errors.
 
 
 ## trueos_cabi_image_source_info
 
 extern "C" fn trueos_cabi_image_source_info(name_ptr: *const u8, name_len: usize, out: *mut TrueosImageSourceInfo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:715
+Declaration: crates/trueos-v/src/bp_abi.rs:740
 
 
 ## trueos_cabi_image_source_read
 
 extern "C" fn trueos_cabi_image_source_read(name_ptr: *const u8, name_len: usize, offset: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:720
+Declaration: crates/trueos-v/src/bp_abi.rs:745
 
 
 ## trueos_cabi_img_open_v1
 
 extern "C" fn trueos_cabi_img_open_v1(paths_ptr: *const u8, paths_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1864
+Declaration: crates/trueos-v/src/bp_abi.rs:1941
 
 
 ## trueos_cabi_input_combo_bind_gamepad
 
 extern "C" fn trueos_cabi_input_combo_bind_gamepad(combo_id: u32, controller_id: u32, slot_id: u32, ep_target: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1728
+Declaration: crates/trueos-v/src/bp_abi.rs:1805
 
 
 ## trueos_cabi_input_combo_bind_keyboard
 
 extern "C" fn trueos_cabi_input_combo_bind_keyboard(combo_id: u32, controller_id: u32, slot_id: u32, ep_target: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1716
+Declaration: crates/trueos-v/src/bp_abi.rs:1793
 
 
 ## trueos_cabi_input_combo_bind_mouse
 
 extern "C" fn trueos_cabi_input_combo_bind_mouse(combo_id: u32, controller_id: u32, slot_id: u32, ep_target: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1710
+Declaration: crates/trueos-v/src/bp_abi.rs:1787
 
 
 ## trueos_cabi_input_combo_bind_tablet
 
 extern "C" fn trueos_cabi_input_combo_bind_tablet(combo_id: u32, controller_id: u32, slot_id: u32, ep_target: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1722
+Declaration: crates/trueos-v/src/bp_abi.rs:1799
 
 
 ## trueos_cabi_input_combo_read
 
 extern "C" fn trueos_cabi_input_combo_read(out: *mut TrueosInputCombo, out_cap: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1735
+Declaration: crates/trueos-v/src/bp_abi.rs:1812
 
 
 ## trueos_cabi_input_combo_remove
 
 extern "C" fn trueos_cabi_input_combo_remove(combo_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1734
+Declaration: crates/trueos-v/src/bp_abi.rs:1811
 
 
 ## trueos_cabi_input_combo_request
 
 extern "C" fn trueos_cabi_input_combo_request(source_kind: u8, requested_color: i32, label_ptr: *const u8, label_len: usize, out_combo: *mut TrueosInputCombo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1702
+Declaration: crates/trueos-v/src/bp_abi.rs:1779
 
 
 ## trueos_cabi_input_combo_set_color
 
 extern "C" fn trueos_cabi_input_combo_set_color(combo_id: u32, color_id: u8) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1709
+Declaration: crates/trueos-v/src/bp_abi.rs:1786
 
 
 ## trueos_cabi_input_cursor_buttons
 
 extern "C" fn trueos_cabi_input_cursor_buttons(cursor_id: u32, out_buttons_down: *mut u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1630
+Declaration: crates/trueos-v/src/bp_abi.rs:1707
 
 
 ## trueos_cabi_input_cursor_pos
 
 extern "C" fn trueos_cabi_input_cursor_pos(cursor_id: u32, out_x: *mut i32, out_y: *mut i32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1629
+Declaration: crates/trueos-v/src/bp_abi.rs:1706
 
 
 ## trueos_cabi_input_midi_read_v1
 
 extern "C" fn trueos_cabi_input_midi_read_v1(read_seq: u64, out: *mut TrueosMidiInputEventV1, out_cap: u32, out_next_seq: *mut u64, out_dropped: *mut u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1775
+Declaration: crates/trueos-v/src/bp_abi.rs:1852
 
 
 ## trueos_cabi_input_pop_keyboard_output
 
 extern "C" fn trueos_cabi_input_pop_keyboard_output(out: *mut TrueosKeyboardOutputEvent) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1767
+Declaration: crates/trueos-v/src/bp_abi.rs:1844
 
 
 ## trueos_cabi_input_read_cursor_events_since
 
 extern "C" fn trueos_cabi_input_read_cursor_events_since(read_seq: u64, out: *mut TrueosHidCursorEvent, out_cap: u32, out_next_seq: *mut u64, out_dropped: *mut u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1631
+Declaration: crates/trueos-v/src/bp_abi.rs:1708
 
 
 ## trueos_cabi_input_read_keyboard_output_since
 
 extern "C" fn trueos_cabi_input_read_keyboard_output_since(read_seq: u64, out: *mut TrueosKeyboardOutputEvent, out_cap: u32, out_next_seq: *mut u64, out_dropped: *mut u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1768
+Declaration: crates/trueos-v/src/bp_abi.rs:1845
 
 
 ## trueos_cabi_input_write_cursor
 
 extern "C" fn trueos_cabi_input_write_cursor(slot_id: u32, x: i32, y: i32, buttons_down: u32, wheel: i32, flags: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1638
+Declaration: crates/trueos-v/src/bp_abi.rs:1715
 
 
 ## trueos_cabi_keyboard_control_idle
 
 extern "C" fn trueos_cabi_keyboard_control_idle(handle: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1681
+Declaration: crates/trueos-v/src/bp_abi.rs:1758
 
 
 ## trueos_cabi_keyboard_control_release
 
 extern "C" fn trueos_cabi_keyboard_control_release(handle: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1664
+Declaration: crates/trueos-v/src/bp_abi.rs:1741
 
 
 ## trueos_cabi_keyboard_control_request
 
 extern "C" fn trueos_cabi_keyboard_control_request(label_ptr: *const u8, label_len: usize, out_keyboard: *mut KeyboardControlDeviceInfo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1659
+Declaration: crates/trueos-v/src/bp_abi.rs:1736
 
 
 ## trueos_cabi_keyboard_control_submit
 
 extern "C" fn trueos_cabi_keyboard_control_submit(handle: u64, command: *const KeyboardControlCommand) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1665
+Declaration: crates/trueos-v/src/bp_abi.rs:1742
 
 
 ## trueos_cabi_keyboard_control_submit_json
 
 extern "C" fn trueos_cabi_keyboard_control_submit_json(handle: u64, json_ptr: *const u8, json_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1676
+Declaration: crates/trueos-v/src/bp_abi.rs:1753
 
 
 ## trueos_cabi_keyboard_control_submit_text
 
 extern "C" fn trueos_cabi_keyboard_control_submit_text(handle: u64, text_ptr: *const u8, text_len: usize, interval_ms: u32, flags: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1669
+Declaration: crates/trueos-v/src/bp_abi.rs:1746
 
 
 ## trueos_cabi_lifecycle_checkpoint_restore
 
 extern "C" fn trueos_cabi_lifecycle_checkpoint_restore(out_ptr: *mut u8, out_cap: usize, out_version: *mut u64) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1821
+Declaration: crates/trueos-v/src/bp_abi.rs:1898
 
 
 ## trueos_cabi_lifecycle_identity
 
 extern "C" fn trueos_cabi_lifecycle_identity(out: *mut TrueosLifecycleIdentity) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1826
+Declaration: crates/trueos-v/src/bp_abi.rs:1903
 
 
 ## trueos_cabi_lifecycle_poll
 
 extern "C" fn trueos_cabi_lifecycle_poll(out: *mut TrueosLifecyclePreparePause) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1813
+Declaration: crates/trueos-v/src/bp_abi.rs:1890
 
 
 ## trueos_cabi_lifecycle_ready
 
 extern "C" fn trueos_cabi_lifecycle_ready(operation: u64, checkpoint_version: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1814
+Declaration: crates/trueos-v/src/bp_abi.rs:1891
 
 
 ## trueos_cabi_lifecycle_ready_with_checkpoint
 
 extern "C" fn trueos_cabi_lifecycle_ready_with_checkpoint(operation: u64, checkpoint_version: u64, checkpoint_ptr: *const u8, checkpoint_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1815
+Declaration: crates/trueos-v/src/bp_abi.rs:1892
+
+
+## trueos_cabi_lilyvfx_background_v1
+
+extern "C" fn trueos_cabi_lilyvfx_background_v1(controls: *const u8, controls_len: usize, output: *mut u8, output_len: usize) -> i32;
+
+Declaration: crates/trueos-v/src/bp_abi.rs:1147
+
+Render one background with the production Spirit kernel into a private
+256×256 target. Controls are 33 little-endian u32 words, and the output
+is 262144 bytes of top-down premultiplied BGRA8. Use the output only
+on zero return. A negative errno reports failure.
 
 
 ## trueos_cabi_lumen_checkpoint_read
 
 extern "C" fn trueos_cabi_lumen_checkpoint_read(offset: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:586
+Declaration: crates/trueos-v/src/bp_abi.rs:610
 
 
 ## trueos_cabi_lumen_checkpoint_request
 
 extern "C" fn trueos_cabi_lumen_checkpoint_request() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:585
+Declaration: crates/trueos-v/src/bp_abi.rs:609
 
 
 ## trueos_cabi_lumen_close
 
 extern "C" fn trueos_cabi_lumen_close() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:598
+Declaration: crates/trueos-v/src/bp_abi.rs:622
 
 
 ## trueos_cabi_lumen_prompt_submit
 
 extern "C" fn trueos_cabi_lumen_prompt_submit(turn: u64, tail_ptr: *const u32, tail_len: usize, prompt_ptr: *const u8, prompt_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:560
+Declaration: crates/trueos-v/src/bp_abi.rs:584
 
 
 ## trueos_cabi_lumen_prompt_submit_with_no_argument_tool_v1
 
 extern "C" fn trueos_cabi_lumen_prompt_submit_with_no_argument_tool_v1(turn: u64, tail_ptr: *const u32, tail_len: usize, prompt_ptr: *const u8, prompt_len: usize, tool_name_ptr: *const u8, tool_name_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:567
+Declaration: crates/trueos-v/src/bp_abi.rs:591
 
 
 ## trueos_cabi_lumen_reply_read
 
 extern "C" fn trueos_cabi_lumen_reply_read(out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:584
+Declaration: crates/trueos-v/src/bp_abi.rs:608
 
 
 ## trueos_cabi_lumen_restore_begin
 
 extern "C" fn trueos_cabi_lumen_restore_begin(total_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:591
+Declaration: crates/trueos-v/src/bp_abi.rs:615
 
 
 ## trueos_cabi_lumen_restore_commit
 
 extern "C" fn trueos_cabi_lumen_restore_commit() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:597
+Declaration: crates/trueos-v/src/bp_abi.rs:621
 
 
 ## trueos_cabi_lumen_restore_write
 
 extern "C" fn trueos_cabi_lumen_restore_write(offset: usize, data_ptr: *const u8, data_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:592
+Declaration: crates/trueos-v/src/bp_abi.rs:616
 
 
 ## trueos_cabi_lumen_status
 
 extern "C" fn trueos_cabi_lumen_status(out: *mut TrueosLumenStatus) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:583
+Declaration: crates/trueos-v/src/bp_abi.rs:607
 
 
 ## trueos_cabi_lumen_template_open
 
 extern "C" fn trueos_cabi_lumen_template_open(system_ptr: *const u8, system_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:559
+Declaration: crates/trueos-v/src/bp_abi.rs:583
 
 
 ## trueos_cabi_lumen_tool_result_submit
 
 extern "C" fn trueos_cabi_lumen_tool_result_submit(turn: u64, tail_ptr: *const u32, tail_len: usize, result_ptr: *const u8, result_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:576
+Declaration: crates/trueos-v/src/bp_abi.rs:600
 
 
 ## trueos_cabi_matrix_compute_capacity_v1
 
 extern "C" fn trueos_cabi_matrix_compute_capacity_v1() -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1101
+Declaration: crates/trueos-v/src/bp_abi.rs:1133
 
 Number of registered general application carriers eligible for matrix CPU workers (0..=64).
 
@@ -759,7 +678,7 @@ Number of registered general application carriers eligible for matrix CPU worker
 
 extern "C" fn trueos_cabi_matrix_compute_v1(code: *const u8, code_len: usize, input: *const u32, n: u32, saturate: u32, rounds: u32, output: *mut u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1107
+Declaration: crates/trueos-v/src/bp_abi.rs:1139
 
 Headless unsigned dword A*A, N=1..=128, 1..=4 dependent squares.
 saturate: 0 wraps each MAC modulo 2^32, 1 clamps each MAC to u32::MAX.
@@ -772,56 +691,56 @@ Returns zero on completion or a negative errno; no CPU fallback.
 
 extern "C" fn trueos_cabi_mouse_motion_cursor_idle(handle: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1658
+Declaration: crates/trueos-v/src/bp_abi.rs:1735
 
 
 ## trueos_cabi_mouse_motion_cursor_release
 
 extern "C" fn trueos_cabi_mouse_motion_cursor_release(handle: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1651
+Declaration: crates/trueos-v/src/bp_abi.rs:1728
 
 
 ## trueos_cabi_mouse_motion_cursor_request
 
 extern "C" fn trueos_cabi_mouse_motion_cursor_request(label_ptr: *const u8, label_len: usize, out_cursor: *mut MouseMotionCursorInfo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1646
+Declaration: crates/trueos-v/src/bp_abi.rs:1723
 
 
 ## trueos_cabi_mouse_motion_submit
 
 extern "C" fn trueos_cabi_mouse_motion_submit(handle: u64, command: *const MouseMotionCommand) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1652
+Declaration: crates/trueos-v/src/bp_abi.rs:1729
 
 
 ## trueos_cabi_mouse_motion_submit_json
 
 extern "C" fn trueos_cabi_mouse_motion_submit_json(handle: u64, json_ptr: *const u8, json_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1653
+Declaration: crates/trueos-v/src/bp_abi.rs:1730
 
 
 ## trueos_cabi_mouse_poll
 
 extern "C" fn trueos_cabi_mouse_poll(out: *mut TrueosMouseState) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1782
+Declaration: crates/trueos-v/src/bp_abi.rs:1859
 
 
 ## trueos_cabi_net_fetch_bytes_discard
 
 extern "C" fn trueos_cabi_net_fetch_bytes_discard(op_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1352
+Declaration: crates/trueos-v/src/bp_abi.rs:1391
 
 
 ## trueos_cabi_net_fetch_bytes_final_url
 
 extern "C" fn trueos_cabi_net_fetch_bytes_final_url(op_id: u32, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1350
+Declaration: crates/trueos-v/src/bp_abi.rs:1389
 
 Non-consuming final GET URL; query with out_cap=0 before reading body.
 
@@ -830,161 +749,161 @@ Non-consuming final GET URL; query with out_cap=0 before reading body.
 
 extern "C" fn trueos_cabi_net_fetch_bytes_read(op_id: u32, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1348
+Declaration: crates/trueos-v/src/bp_abi.rs:1387
 
 
 ## trueos_cabi_net_fetch_bytes_result_len
 
 extern "C" fn trueos_cabi_net_fetch_bytes_result_len(op_id: u32) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1347
+Declaration: crates/trueos-v/src/bp_abi.rs:1386
 
 
 ## trueos_cabi_net_fetch_bytes_start
 
 extern "C" fn trueos_cabi_net_fetch_bytes_start(url_ptr: *const u8, url_len: usize) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1291
+Declaration: crates/trueos-v/src/bp_abi.rs:1330
 
 
 ## trueos_cabi_net_fetch_bytes_start_happy_eyeballs
 
 extern "C" fn trueos_cabi_net_fetch_bytes_start_happy_eyeballs(url_ptr: *const u8, url_len: usize) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1304
+Declaration: crates/trueos-v/src/bp_abi.rs:1343
 
 
 ## trueos_cabi_net_fetch_bytes_start_with_options_v1
 
 extern "C" fn trueos_cabi_net_fetch_bytes_start_with_options_v1(url_ptr: *const u8, url_len: usize, timeout_ms: u32, max_bytes: u64) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1292
+Declaration: crates/trueos-v/src/bp_abi.rs:1331
 
 
 ## trueos_cabi_net_fetch_bytes_start_with_referrer
 
 extern "C" fn trueos_cabi_net_fetch_bytes_start_with_referrer(url_ptr: *const u8, url_len: usize, referrer_ptr: *const u8, referrer_len: usize) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1298
+Declaration: crates/trueos-v/src/bp_abi.rs:1337
 
 
 ## trueos_cabi_net_fetch_bytes_wait
 
 extern "C" fn trueos_cabi_net_fetch_bytes_wait(op_id: u32, timeout_ms: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1354
+Declaration: crates/trueos-v/src/bp_abi.rs:1393
 
 
 ## trueos_cabi_net_fetch_discard
 
 extern "C" fn trueos_cabi_net_fetch_discard(op_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1351
+Declaration: crates/trueos-v/src/bp_abi.rs:1390
 
 
 ## trueos_cabi_net_fetch_post_json_bytes_start
 
 extern "C" fn trueos_cabi_net_fetch_post_json_bytes_start(url_ptr: *const u8, url_len: usize, body_ptr: *const u8, body_len: usize, bearer_ptr: *const u8, bearer_len: usize) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1329
+Declaration: crates/trueos-v/src/bp_abi.rs:1368
 
 
 ## trueos_cabi_net_fetch_post_json_bytes_start_with_timeout
 
 extern "C" fn trueos_cabi_net_fetch_post_json_bytes_start_with_timeout(url_ptr: *const u8, url_len: usize, body_ptr: *const u8, body_len: usize, bearer_ptr: *const u8, bearer_len: usize, timeout_ms: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1337
+Declaration: crates/trueos-v/src/bp_abi.rs:1376
 
 
 ## trueos_cabi_net_fetch_post_json_start
 
 extern "C" fn trueos_cabi_net_fetch_post_json_start(url_ptr: *const u8, url_len: usize, path_ptr: *const u8, path_len: usize, body_ptr: *const u8, body_len: usize, bearer_ptr: *const u8, bearer_len: usize) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1308
+Declaration: crates/trueos-v/src/bp_abi.rs:1347
 
 
 ## trueos_cabi_net_fetch_post_json_start_with_timeout
 
 extern "C" fn trueos_cabi_net_fetch_post_json_start_with_timeout(url_ptr: *const u8, url_len: usize, path_ptr: *const u8, path_len: usize, body_ptr: *const u8, body_len: usize, bearer_ptr: *const u8, bearer_len: usize, timeout_ms: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1318
+Declaration: crates/trueos-v/src/bp_abi.rs:1357
 
 
 ## trueos_cabi_net_fetch_result
 
 extern "C" fn trueos_cabi_net_fetch_result(op_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1346
+Declaration: crates/trueos-v/src/bp_abi.rs:1385
 
 
 ## trueos_cabi_net_fetch_start
 
 extern "C" fn trueos_cabi_net_fetch_start(url_ptr: *const u8, url_len: usize, path_ptr: *const u8, path_len: usize) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1284
+Declaration: crates/trueos-v/src/bp_abi.rs:1323
 
 
 ## trueos_cabi_net_fetch_wait
 
 extern "C" fn trueos_cabi_net_fetch_wait(op_id: u32, timeout_ms: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1353
+Declaration: crates/trueos-v/src/bp_abi.rs:1392
 
 
 ## trueos_cabi_net_http_request_discard_v1
 
 extern "C" fn trueos_cabi_net_http_request_discard_v1(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1282
+Declaration: crates/trueos-v/src/bp_abi.rs:1321
 
 
 ## trueos_cabi_net_http_request_head_v1
 
 extern "C" fn trueos_cabi_net_http_request_head_v1(id: u32, out: *mut u8, cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1280
+Declaration: crates/trueos-v/src/bp_abi.rs:1319
 
 
 ## trueos_cabi_net_http_request_read_v1
 
 extern "C" fn trueos_cabi_net_http_request_read_v1(id: u32, out: *mut u8, cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1281
+Declaration: crates/trueos-v/src/bp_abi.rs:1320
 
 
 ## trueos_cabi_net_http_request_start_v1
 
 extern "C" fn trueos_cabi_net_http_request_start_v1(payload: *const u8, len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1279
+Declaration: crates/trueos-v/src/bp_abi.rs:1318
 
 
 ## trueos_cabi_net_prewarm_url_start
 
 extern "C" fn trueos_cabi_net_prewarm_url_start(url_ptr: *const u8, url_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1290
+Declaration: crates/trueos-v/src/bp_abi.rs:1329
 
 
 ## trueos_cabi_ntp_current_unix_seconds
 
 extern "C" fn trueos_cabi_ntp_current_unix_seconds() -> u64;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1912
+Declaration: crates/trueos-v/src/bp_abi.rs:1989
 
 
 ## trueos_cabi_ntp_kernel_date_day_month_year
 
 extern "C" fn trueos_cabi_ntp_kernel_date_day_month_year(out_ptr: *mut u8, out_cap: usize) -> usize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1913
+Declaration: crates/trueos-v/src/bp_abi.rs:1990
 
 
 ## trueos_cabi_process_identity_v1
 
 extern "C" fn trueos_cabi_process_identity_v1(which: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1800
+Declaration: crates/trueos-v/src/bp_abi.rs:1877
 
 Native VM owner ID (which=0) or generation-checked parent (which=1).
 IDs are VM slot + 1; zero means no such execution owner.
@@ -994,7 +913,7 @@ IDs are VM slot + 1; zero means no such execution owner.
 
 extern "C" fn trueos_cabi_random_bytes_v1(out: *mut u8, len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1088
+Declaration: crates/trueos-v/src/bp_abi.rs:1120
 
 Fill writable storage with kernel CSPRNG bytes; zero means success.
 Returns -22 for invalid storage or -5 for unavailable entropy, clearing
@@ -1005,291 +924,291 @@ valid output on provider failure. Available on guest and native threads.
 
 extern "C" fn trueos_cabi_shell3_window_v1(x: i32, y: i32, width: u32, height: u32) -> i64;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1859
+Declaration: crates/trueos-v/src/bp_abi.rs:1936
 
 
 ## trueos_cabi_smtp_configure_account
 
 extern "C" fn trueos_cabi_smtp_configure_account(user_ptr: *const u8, user_len: usize, pass_ptr: *const u8, pass_len: usize, from_ptr: *const u8, from_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1425
+Declaration: crates/trueos-v/src/bp_abi.rs:1464
 
 
 ## trueos_cabi_smtp_discard
 
 extern "C" fn trueos_cabi_smtp_discard(op_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1424
+Declaration: crates/trueos-v/src/bp_abi.rs:1463
 
 
 ## trueos_cabi_smtp_password_configured
 
 extern "C" fn trueos_cabi_smtp_password_configured() -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1433
+Declaration: crates/trueos-v/src/bp_abi.rs:1472
 
 
 ## trueos_cabi_smtp_result
 
 extern "C" fn trueos_cabi_smtp_result(op_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1422
+Declaration: crates/trueos-v/src/bp_abi.rs:1461
 
 
 ## trueos_cabi_smtp_send_text_start
 
 extern "C" fn trueos_cabi_smtp_send_text_start(to_ptr: *const u8, to_len: usize, subject_ptr: *const u8, subject_len: usize, body_ptr: *const u8, body_len: usize, timeout_ms: u32) -> u32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1413
+Declaration: crates/trueos-v/src/bp_abi.rs:1452
 
 
 ## trueos_cabi_smtp_wait
 
 extern "C" fn trueos_cabi_smtp_wait(op_id: u32, timeout_ms: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1423
+Declaration: crates/trueos-v/src/bp_abi.rs:1462
 
 
 ## trueos_cabi_socket_tcp_close
 
 extern "C" fn trueos_cabi_socket_tcp_close(socket_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1362
+Declaration: crates/trueos-v/src/bp_abi.rs:1401
 
 
 ## trueos_cabi_socket_tcp_connect_v4
 
 extern "C" fn trueos_cabi_socket_tcp_connect_v4(socket_id: u32, addr_be: u32, port_be: u16, nonblocking: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1364
+Declaration: crates/trueos-v/src/bp_abi.rs:1403
 
 
 ## trueos_cabi_socket_tcp_connect_v6
 
 extern "C" fn trueos_cabi_socket_tcp_connect_v6(socket_id: u32, addr_ptr: *const u8, port_be: u16, nonblocking: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1370
+Declaration: crates/trueos-v/src/bp_abi.rs:1409
 
 
 ## trueos_cabi_socket_tcp_open
 
 extern "C" fn trueos_cabi_socket_tcp_open(domain: i32, socket_type: i32, protocol: i32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1361
+Declaration: crates/trueos-v/src/bp_abi.rs:1400
 
 
 ## trueos_cabi_socket_tcp_peer_v4
 
 extern "C" fn trueos_cabi_socket_tcp_peer_v4(socket_id: u32, out_addr_be: *mut u32, out_port_be: *mut u16) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1402
+Declaration: crates/trueos-v/src/bp_abi.rs:1441
 
 
 ## trueos_cabi_socket_tcp_peer_v6
 
 extern "C" fn trueos_cabi_socket_tcp_peer_v6(socket_id: u32, out_addr_ptr: *mut u8, out_port_be: *mut u16) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1407
+Declaration: crates/trueos-v/src/bp_abi.rs:1446
 
 
 ## trueos_cabi_socket_tcp_poll_connect
 
 extern "C" fn trueos_cabi_socket_tcp_poll_connect(socket_id: u32, timeout_ms: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1376
+Declaration: crates/trueos-v/src/bp_abi.rs:1415
 
 
 ## trueos_cabi_socket_tcp_recv
 
 extern "C" fn trueos_cabi_socket_tcp_recv(socket_id: u32, out_ptr: *mut u8, out_cap: usize, flags: i32, nonblocking: u32, timeout_ms: u64) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1382
+Declaration: crates/trueos-v/src/bp_abi.rs:1421
 
 
 ## trueos_cabi_socket_tcp_send
 
 extern "C" fn trueos_cabi_socket_tcp_send(socket_id: u32, data_ptr: *const u8, data_len: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1377
+Declaration: crates/trueos-v/src/bp_abi.rs:1416
 
 
 ## trueos_cabi_socket_tcp_set_nonblocking
 
 extern "C" fn trueos_cabi_socket_tcp_set_nonblocking(socket_id: u32, nonblocking: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1363
+Declaration: crates/trueos-v/src/bp_abi.rs:1402
 
 
 ## trueos_cabi_socket_tcp_shutdown
 
 extern "C" fn trueos_cabi_socket_tcp_shutdown(socket_id: u32, how: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1390
+Declaration: crates/trueos-v/src/bp_abi.rs:1429
 
 
 ## trueos_cabi_socket_tcp_take_error
 
 extern "C" fn trueos_cabi_socket_tcp_take_error(socket_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1391
+Declaration: crates/trueos-v/src/bp_abi.rs:1430
 
 
 ## trueos_cabi_spirit_agents_publish_v1
 
 extern "C" fn trueos_cabi_spirit_agents_publish_v1(bytes: *const u8, len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:611
+Declaration: crates/trueos-v/src/bp_abi.rs:636
 
 
 ## trueos_cabi_spirit_contextual_play_v1
 
 extern "C" fn trueos_cabi_spirit_contextual_play_v1(word_ptr: *const u8, word_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:651
+Declaration: crates/trueos-v/src/bp_abi.rs:624
 
 
 ## trueos_cabi_spirit_emotion_play
 
 extern "C" fn trueos_cabi_spirit_emotion_play(idea_ptr: *const u8, idea_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:599
+Declaration: crates/trueos-v/src/bp_abi.rs:623
 
 
 ## trueos_cabi_spirit_move
 
 extern "C" fn trueos_cabi_spirit_move(x_normalized: f32, y_normalized: f32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:610
+Declaration: crates/trueos-v/src/bp_abi.rs:635
 
 
 ## trueos_cabi_spirit_response_present
 
 extern "C" fn trueos_cabi_spirit_response_present(turn: u64, text_ptr: *const u8, text_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:600
+Declaration: crates/trueos-v/src/bp_abi.rs:625
 
 
 ## trueos_cabi_spirit_text_present_silent
 
 extern "C" fn trueos_cabi_spirit_text_present_silent(turn: u64, text_ptr: *const u8, text_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:605
+Declaration: crates/trueos-v/src/bp_abi.rs:630
 
 
 ## trueos_cabi_tun_close
 
 extern "C" fn trueos_cabi_tun_close(tun_id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1399
+Declaration: crates/trueos-v/src/bp_abi.rs:1438
 
 
 ## trueos_cabi_tun_open
 
 extern "C" fn trueos_cabi_tun_open(ipv4_be: u32, ipv4_prefix_len: u32, ipv6_ptr: *const u8, ipv6_prefix_len: u32, mtu: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1392
+Declaration: crates/trueos-v/src/bp_abi.rs:1431
 
 
 ## trueos_cabi_tun_recv
 
 extern "C" fn trueos_cabi_tun_recv(tun_id: u32, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1401
+Declaration: crates/trueos-v/src/bp_abi.rs:1440
 
 
 ## trueos_cabi_tun_send
 
 extern "C" fn trueos_cabi_tun_send(tun_id: u32, data_ptr: *const u8, data_len: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1400
+Declaration: crates/trueos-v/src/bp_abi.rs:1439
 
 
 ## trueos_cabi_vid_open_v1
 
 extern "C" fn trueos_cabi_vid_open_v1(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1865
+Declaration: crates/trueos-v/src/bp_abi.rs:1942
 
 
 ## trueos_cabi_vid_open_v2
 
 extern "C" fn trueos_cabi_vid_open_v2(path_ptr: *const u8, path_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1866
+Declaration: crates/trueos-v/src/bp_abi.rs:1943
 
 
 ## trueos_cabi_vmedia_image_decode_begin
 
 extern "C" fn trueos_cabi_vmedia_image_decode_begin(format: u32, total_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:727
+Declaration: crates/trueos-v/src/bp_abi.rs:752
 
 
 ## trueos_cabi_vmedia_image_decode_commit
 
 extern "C" fn trueos_cabi_vmedia_image_decode_commit(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:734
+Declaration: crates/trueos-v/src/bp_abi.rs:759
 
 
 ## trueos_cabi_vmedia_image_decode_discard
 
 extern "C" fn trueos_cabi_vmedia_image_decode_discard(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:743
+Declaration: crates/trueos-v/src/bp_abi.rs:768
 
 
 ## trueos_cabi_vmedia_image_decode_info
 
 extern "C" fn trueos_cabi_vmedia_image_decode_info(id: u32, out: *mut TrueosVmediaImageInfo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:736
+Declaration: crates/trueos-v/src/bp_abi.rs:761
 
 
 ## trueos_cabi_vmedia_image_decode_read
 
 extern "C" fn trueos_cabi_vmedia_image_decode_read(id: u32, offset: usize, out_ptr: *mut u8, out_cap: usize) -> isize;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:737
+Declaration: crates/trueos-v/src/bp_abi.rs:762
 
 
 ## trueos_cabi_vmedia_image_decode_status
 
 extern "C" fn trueos_cabi_vmedia_image_decode_status(id: u32) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:735
+Declaration: crates/trueos-v/src/bp_abi.rs:760
 
 
 ## trueos_cabi_vmedia_image_decode_write
 
 extern "C" fn trueos_cabi_vmedia_image_decode_write(id: u32, offset: usize, bytes_ptr: *const u8, bytes_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:728
+Declaration: crates/trueos-v/src/bp_abi.rs:753
 
 
 ## trueos_cabi_vmedia_texture_decode_begin
 
 extern "C" fn trueos_cabi_vmedia_texture_decode_begin(device: u64, format: u32, total_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:744
+Declaration: crates/trueos-v/src/bp_abi.rs:769
 
 
 ## trueos_cabi_vmedia_texture_decode_info
 
 extern "C" fn trueos_cabi_vmedia_texture_decode_info(id: u32, out: *mut TrueosVmediaRetainedTextureInfo) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:749
+Declaration: crates/trueos-v/src/bp_abi.rs:774
 
 
 ## trueos_cabi_vmedia_texture_release
 
 extern "C" fn trueos_cabi_vmedia_texture_release(device: u64, texture_id: u64) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:759
+Declaration: crates/trueos-v/src/bp_abi.rs:784
 
 
 ## trueos_cabi_vmedia_video_command_v1
 
 extern "C" fn trueos_cabi_vmedia_video_command_v1(command: u32, a: u64, b: u64, input: *const u8, input_len: usize, output: *mut u8, output_len: usize) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:760
+Declaration: crates/trueos-v/src/bp_abi.rs:785

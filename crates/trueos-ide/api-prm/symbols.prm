@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/c3e25743aa00201b
-Reference source fingerprint: dbfe71676690f7423a20aa2d8292816fb3cf5347dbbc0ad3804a2a8b60b39c0f
+API PRM trueos-blueprint-api/1/91dfe886cbe8168c
+Reference source fingerprint: 03fd1926735f74476ce54346b878df8f5c93baa229e160ce2b17fb6b8d28188e
 
 # C ABI symbol lookup
 sys_alloc_aligned -> memory.prm
@@ -39,23 +39,6 @@ trueos_cabi_async_fs_typed_write_begin -> filesystem.prm
 trueos_cabi_async_fs_write_begin -> filesystem.prm
 trueos_cabi_async_fs_write_chunk -> filesystem.prm
 trueos_cabi_async_fs_write_commit -> filesystem.prm
-trueos_cabi_audio_buffer_frames -> services.prm
-trueos_cabi_audio_close -> services.prm
-trueos_cabi_audio_drain -> services.prm
-trueos_cabi_audio_drop -> services.prm
-trueos_cabi_audio_endpoint_caps_v1 -> services.prm
-trueos_cabi_audio_monitor_read_i16_since -> services.prm
-trueos_cabi_audio_monitor_start_cursor -> services.prm
-trueos_cabi_audio_open_playback -> services.prm
-trueos_cabi_audio_paused -> services.prm
-trueos_cabi_audio_queued_frames -> services.prm
-trueos_cabi_audio_set_paused -> services.prm
-trueos_cabi_audio_set_volume_percent -> services.prm
-trueos_cabi_audio_start -> services.prm
-trueos_cabi_audio_state -> services.prm
-trueos_cabi_audio_volume_percent -> services.prm
-trueos_cabi_audio_write_i16_interleaved -> services.prm
-trueos_cabi_audio_write_i16_stereo_48k -> services.prm
 trueos_cabi_blueprint_child_read_v1 -> lifecycle.prm
 trueos_cabi_blueprint_child_receive_v1 -> lifecycle.prm
 trueos_cabi_blueprint_child_send_v1 -> lifecycle.prm
@@ -117,6 +100,8 @@ trueos_cabi_hid_hut_read_tablets -> services.prm
 trueos_cabi_hid_keyboard_read -> services.prm
 trueos_cabi_hid_mouse_read -> services.prm
 trueos_cabi_hid_tablet_read -> services.prm
+trueos_cabi_http_audio_clip_submit_v1 -> services.prm
+trueos_cabi_http_audio_stream_v1 -> services.prm
 trueos_cabi_image_source_info -> services.prm
 trueos_cabi_image_source_read -> services.prm
 trueos_cabi_img_open_v1 -> services.prm
@@ -148,6 +133,7 @@ trueos_cabi_lifecycle_identity -> services.prm
 trueos_cabi_lifecycle_poll -> services.prm
 trueos_cabi_lifecycle_ready -> services.prm
 trueos_cabi_lifecycle_ready_with_checkpoint -> services.prm
+trueos_cabi_lilyvfx_background_v1 -> services.prm
 trueos_cabi_log -> logging.prm
 trueos_cabi_lumen_checkpoint_read -> services.prm
 trueos_cabi_lumen_checkpoint_request -> services.prm
@@ -266,6 +252,7 @@ trueos_cabi_ui4_hull_text_runs_v1 -> graphics.prm
 trueos_cabi_ui4_scene_button_regions_v1 -> graphics.prm
 trueos_cabi_ui4_scene_collapse_v1 -> graphics.prm
 trueos_cabi_ui4_scene_compute_frame_publish -> graphics.prm
+trueos_cabi_ui4_scene_cursor_keyboard_event_take_v1 -> graphics.prm
 trueos_cabi_ui4_scene_display_fade_v1 -> graphics.prm
 trueos_cabi_ui4_scene_enable_collapse_v1 -> graphics.prm
 trueos_cabi_ui4_scene_first_presentation_take -> graphics.prm
@@ -289,6 +276,7 @@ trueos_cabi_ui4_scene_frame_set_opacity -> graphics.prm
 trueos_cabi_ui4_scene_frame_set_position -> graphics.prm
 trueos_cabi_ui4_scene_frame_was_presented_v1 -> graphics.prm
 trueos_cabi_ui4_scene_frame_write_opaque_rgba8 -> graphics.prm
+trueos_cabi_ui4_scene_get_display_bottom_color -> graphics.prm
 trueos_cabi_ui4_scene_hover_regions_v1 -> graphics.prm
 trueos_cabi_ui4_scene_input_routes -> graphics.prm
 trueos_cabi_ui4_scene_keyboard_event_take -> graphics.prm
@@ -343,7 +331,16 @@ trueos_cabi_vgpu_buffer_write -> graphics.prm
 trueos_cabi_vgpu_close -> graphics.prm
 trueos_cabi_vgpu_device_diagnostics -> graphics.prm
 trueos_cabi_vgpu_device_info -> graphics.prm
+trueos_cabi_vgpu_emomodel_live_skin_create_v1 -> graphics.prm
+trueos_cabi_vgpu_emomodel_live_skin_submit_v1 -> graphics.prm
+trueos_cabi_vgpu_emomodel_skin_create_v1 -> graphics.prm
+trueos_cabi_vgpu_emomodel_skin_destroy_v1 -> graphics.prm
+trueos_cabi_vgpu_emomodel_skin_submit_v1 -> graphics.prm
+trueos_cabi_vgpu_flux_conv3x3_f16_v1 -> graphics.prm
+trueos_cabi_vgpu_flux_flash_attn_f32_v1 -> graphics.prm
+trueos_cabi_vgpu_flux_q8_matmul_dp4a_v1 -> graphics.prm
 trueos_cabi_vgpu_offscreen_indexed_batch_v1 -> graphics.prm
+trueos_cabi_vgpu_offscreen_indexed_draw_v1 -> graphics.prm
 trueos_cabi_vgpu_open -> graphics.prm
 trueos_cabi_vgpu_queue_create -> graphics.prm
 trueos_cabi_vgpu_queue_destroy -> graphics.prm

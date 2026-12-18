@@ -48,6 +48,35 @@ pub fn external_range_runner() -> Option<ExternalRangeRunner> {
     }
 }
 
+use std::sync::atomic::AtomicU64;
+
+static Q8_QUANT_NS: AtomicU64 = AtomicU64::new(0);
+static Q8_MATMUL_NS: AtomicU64 = AtomicU64::new(0);
+static Q8_CALLS: AtomicU64 = AtomicU64::new(0);
+static Q8_UNITS: AtomicU64 = AtomicU64::new(0);
+
+#[inline]
+pub(crate) fn record_q8_quant_ns(ns: u64) {
+    Q8_QUANT_NS.fetch_add(ns, Ordering::Relaxed);
+}
+
+#[inline]
+pub(crate) fn record_q8_matmul(ns: u64, units: u64) {
+    Q8_MATMUL_NS.fetch_add(ns, Ordering::Relaxed);
+    Q8_CALLS.fetch_add(1, Ordering::Relaxed);
+    Q8_UNITS.fetch_add(units, Ordering::Relaxed);
+}
+
+/// Returns and resets `(quant_ns, matmul_ns, calls, total_units)`.
+pub fn take_q8_profile() -> (u64, u64, u64, u64) {
+    (
+        Q8_QUANT_NS.swap(0, Ordering::Relaxed),
+        Q8_MATMUL_NS.swap(0, Ordering::Relaxed),
+        Q8_CALLS.swap(0, Ordering::Relaxed),
+        Q8_UNITS.swap(0, Ordering::Relaxed),
+    )
+}
+
 #[cfg(target_arch = "aarch64")]
 use super::k_quants::{BlockQ4K, BlockQ4_0, QK4_0};
 #[cfg(target_arch = "aarch64")]
