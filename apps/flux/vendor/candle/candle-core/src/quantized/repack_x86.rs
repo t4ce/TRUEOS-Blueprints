@@ -153,6 +153,31 @@ impl QuantizedType for PackedQ8_0 {
         Ok(())
     }
 
+    fn matmul_t_kslice(
+        &self,
+        m: usize,
+        k_start: usize,
+        k_len: usize,
+        lhs: &[f32],
+        dst: &mut [f32],
+    ) -> crate::Result<bool> {
+        if !k_start.is_multiple_of(QK8_0) || !k_len.is_multiple_of(QK8_0) || k_len == 0 {
+            return Ok(false);
+        }
+        let kb_start = k_start / QK8_0;
+        let kb_sub = k_len / QK8_0;
+        let kb_full = self.k / QK8_0;
+        if kb_start + kb_sub > kb_full {
+            crate::bail!(
+                "PackedQ8_0 kslice out of range: start={k_start} len={k_len} k={}",
+                self.k
+            );
+        }
+        let lhs_q = quantize_lhs_q8_0(lhs, m, k_len);
+        matmul_q8_0_tiles_kslice(&self.tiles, &lhs_q, m, kb_full, kb_start, kb_sub, self.n, dst);
+        Ok(true)
+    }
+
     fn matmul_t_f16(
         &self,
         (m, k, n): (usize, usize, usize),
@@ -1513,7 +1538,9 @@ struct Q8MatmulHeapCtx {
     lhs_ptr: usize,
     lhs_len: usize,
     dst_ptr: usize,
-    kb: usize,
+    kb_full: usize,
+    kb_start: usize,
+    kb_sub: usize,
     m: usize,
     n: usize,
     m_units: usize,
@@ -1568,7 +1595,19 @@ fn run_q8_matmul_heap_range(ctx_ptr: usize, range: std::ops::Range<usize>) {
         let m0 = mu * Q8_MT_STEP;
         let mt = (ctx.m - m0).min(Q8_MT_STEP);
         unsafe {
-            dispatch_q8_0_unit(ctx.lv, tiles, lhs_q, ctx.kb, nt, m0, mt, dst_ptr, ctx.n);
+            dispatch_q8_0_unit_kslice(
+                ctx.lv,
+                tiles,
+                lhs_q,
+                ctx.kb_full,
+                ctx.kb_start,
+                ctx.kb_sub,
+                nt,
+                m0,
+                mt,
+                dst_ptr,
+                ctx.n,
+            );
         }
     }
 }
@@ -1581,14 +1620,28 @@ pub(crate) fn matmul_q8_0_tiles(
     n: usize,
     dst: &mut [f32],
 ) {
+    let kb = k / QK8_0;
+    matmul_q8_0_tiles_kslice(tiles, lhs_q, m, kb, 0, kb, n, dst);
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn matmul_q8_0_tiles_kslice(
+    tiles: &[TileQ8_0],
+    lhs_q: &[ActQ8_0],
+    m: usize,
+    kb_full: usize,
+    kb_start: usize,
+    kb_sub: usize,
+    n: usize,
+    dst: &mut [f32],
+) {
     #[cfg(target_arch = "x86_64")]
     {
         let t0 = std::time::Instant::now();
         let lv = level().expect("Q8_0 VNNI gated");
-        let kb = k / QK8_0;
         let n_tiles = n / TILE_N;
         let m_units = m.div_ceil(Q8_MT_STEP);
-        let panel_m = q8_panel_m_units(m_units, kb);
+        let panel_m = q8_panel_m_units(m_units, kb_sub);
         let total_units = n_tiles * m_units;
         let dst_ptr = dst.as_mut_ptr() as usize;
         if total_units >= 64 && crate::utils::barrier_pool().n_workers() == 0 {
@@ -1599,7 +1652,9 @@ pub(crate) fn matmul_q8_0_tiles(
                     lhs_ptr: lhs_q.as_ptr() as usize,
                     lhs_len: lhs_q.len(),
                     dst_ptr,
-                    kb,
+                    kb_full,
+                    kb_start,
+                    kb_sub,
                     m,
                     n,
                     m_units,
@@ -1621,7 +1676,9 @@ pub(crate) fn matmul_q8_0_tiles(
                 let m0 = mu * Q8_MT_STEP;
                 let mt = (m - m0).min(Q8_MT_STEP);
                 unsafe {
-                    dispatch_q8_0_unit(lv, tiles, lhs_q, kb, nt, m0, mt, dst_ptr, n);
+                    dispatch_q8_0_unit_kslice(
+                        lv, tiles, lhs_q, kb_full, kb_start, kb_sub, nt, m0, mt, dst_ptr, n,
+                    );
                 }
             }
         });
@@ -1629,8 +1686,46 @@ pub(crate) fn matmul_q8_0_tiles(
     }
     #[cfg(not(target_arch = "x86_64"))]
     {
-        let _ = (tiles, lhs_q, m, k, n, dst);
+        let _ = (tiles, lhs_q, m, kb_full, kb_start, kb_sub, n, dst);
         unreachable!("x86 Q8_0 kernels on non-x86 arch");
+    }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[inline(always)]
+#[allow(clippy::too_many_arguments)]
+unsafe fn dispatch_q8_0_unit_kslice(
+    lv: X86Level,
+    tiles: &[TileQ8_0],
+    lhs_q: &[ActQ8_0],
+    kb_full: usize,
+    kb_start: usize,
+    kb_sub: usize,
+    nt: usize,
+    m0: usize,
+    mt: usize,
+    dst_ptr: *mut f32,
+    n: usize,
+) {
+    let tiles_sub = &tiles[nt * kb_full + kb_start..nt * kb_full + kb_start + kb_sub];
+    if lv == X86Level::Avx512Vnni {
+        match mt {
+            6 => q8_vnni::unit_512::<6>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            5 => q8_vnni::unit_512::<5>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            4 => q8_vnni::unit_512::<4>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            3 => q8_vnni::unit_512::<3>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            2 => q8_vnni::unit_512::<2>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            _ => q8_vnni::unit_512::<1>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+        }
+    } else {
+        match mt {
+            6 => q8_vnni::unit_256_large::<6>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            5 => q8_vnni::unit_256_large::<5>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            4 => q8_vnni::unit_256_large::<4>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            3 => q8_vnni::unit_256_inreg::<3>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            2 => q8_vnni::unit_256_inreg::<2>(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+            _ => q8_vnni::unit_256_m1(tiles_sub, lhs_q, kb_sub, 0, m0, dst_ptr.add(nt * TILE_N), n),
+        }
     }
 }
 
@@ -2152,5 +2247,53 @@ mod tests {
             }
             assert!(seen.iter().all(|&v| v));
         }
+    }
+
+    #[test]
+    fn matmul_t_kslice_sums_to_full() {
+        let (m, n, k1, k2) = (37usize, 48usize, 96usize, 160usize);
+        let k = k1 + k2;
+        let kb = k / QK8_0;
+        let blk_bytes = std::mem::size_of::<BlockQ8_0>();
+        let mut raw = vec![0u8; n * kb * blk_bytes];
+        for r in 0..n {
+            for b in 0..kb {
+                let off = (r * kb + b) * blk_bytes;
+                let d = f16::from_f32(0.02 + ((r + b) % 7) as f32 * 0.01);
+                raw[off..off + 2].copy_from_slice(&d.to_bits().to_le_bytes());
+                for i in 0..QK8_0 {
+                    let q = (((r * 13 + b * 7 + i * 3) % 21) as i32 - 10) as i8;
+                    raw[off + 2 + i] = q as u8;
+                }
+            }
+        }
+        let packed = PackedQ8_0::from_raw_bytes(&raw, n, k);
+        let lhs: Vec<f32> = (0..m * k)
+            .map(|i| ((i * 17 + 5) % 101) as f32 * 0.02 - 1.0)
+            .collect();
+        let mut lhs_a = vec![0f32; m * k1];
+        let mut lhs_b = vec![0f32; m * k2];
+        for row in 0..m {
+            lhs_a[row * k1..(row + 1) * k1].copy_from_slice(&lhs[row * k..row * k + k1]);
+            lhs_b[row * k2..(row + 1) * k2].copy_from_slice(&lhs[row * k + k1..(row + 1) * k]);
+        }
+
+        let mut full = vec![0f32; m * n];
+        let mut part_a = vec![0f32; m * n];
+        let mut part_b = vec![0f32; m * n];
+        packed.matmul_t((m, k, n), &lhs, &mut full).unwrap();
+        assert!(packed.matmul_t_kslice(m, 0, k1, &lhs_a, &mut part_a).unwrap());
+        assert!(packed.matmul_t_kslice(m, k1, k2, &lhs_b, &mut part_b).unwrap());
+        for i in 0..m * n {
+            let sum = part_a[i] + part_b[i];
+            assert!(
+                (sum - full[i]).abs() <= 1e-3,
+                "kslice mismatch at {i}: sum={sum} full={} diff={}",
+                full[i],
+                (sum - full[i]).abs()
+            );
+        }
+        // Unaligned k_start returns Ok(false).
+        assert!(!packed.matmul_t_kslice(m, 16, 32, &lhs[..m * 32], &mut part_a).unwrap());
     }
 }

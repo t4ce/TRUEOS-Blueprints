@@ -449,6 +449,16 @@ impl GgmlDType {
 pub trait QuantizedType: Send + Sync {
     fn dtype(&self) -> GgmlDType;
     fn matmul_t(&self, mkn: (usize, usize, usize), lhs: &[f32], dst: &mut [f32]) -> Result<()>;
+    fn matmul_t_kslice(
+        &self,
+        _m: usize,
+        _k_start: usize,
+        _k_len: usize,
+        _lhs: &[f32],
+        _dst: &mut [f32],
+    ) -> Result<bool> {
+        Ok(false)
+    }
     fn matmul_t_f16(&self, mkn: (usize, usize, usize), lhs: &[f16], dst: &mut [f16]) -> Result<()>;
     fn embedding(&self, ids: &[u32], rows: usize, hidden: usize) -> Result<CpuStorage>;
     fn dequantize(&self, elem_count: usize) -> Result<CpuStorage>;
@@ -919,6 +929,40 @@ impl QMatMul {
 
     pub fn from_qtensor(qtensor: QTensor) -> Result<Self> {
         Self::from_arc(std::sync::Arc::new(qtensor))
+    }
+
+    pub fn forward_kslice(
+        &self,
+        xs: &Tensor,
+        k_start: usize,
+        k_len: usize,
+    ) -> Result<Option<Tensor>> {
+        let Self::QTensor(t) = self else {
+            return Ok(None);
+        };
+        if xs.dtype() != DType::F32 || !matches!(xs.device(), Device::Cpu) {
+            return Ok(None);
+        }
+        let (b, m, k_in) = xs.dims3()?;
+        if b != 1 || k_in != k_len || m == 0 {
+            return Ok(None);
+        }
+        let (n, _k_full) = t.shape().dims2()?;
+        let QStorage::Cpu(storage) = &t.storage else {
+            return Ok(None);
+        };
+        let (xs_s, xs_l) = xs.storage_and_layout();
+        let Some((x0, x1)) = xs_l.contiguous_offsets() else {
+            return Ok(None);
+        };
+        let Storage::Cpu(CpuStorage::F32(xv)) = &*xs_s else {
+            return Ok(None);
+        };
+        let mut out = vec![0.0f32; m * n];
+        if !storage.matmul_t_kslice(m, k_start, k_len, &xv[x0..x1], &mut out)? {
+            return Ok(None);
+        }
+        Ok(Some(Tensor::from_vec(out, (1, m, n), xs.device())?))
     }
 
     pub fn dequantize_f16(&self) -> Result<Tensor> {

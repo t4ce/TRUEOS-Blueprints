@@ -1696,16 +1696,17 @@ where
         img = (img + pred * (sigma_next - sigma))?;
         let step_s = step_started.elapsed().as_secs_f32();
         let (q_ns, mm_ns, q8_calls, _q8_units) = candle_core::quantized::repack::take_q8_profile();
-        let (ig_pack_ns, ig_gpu_ns, ig_copy_ns, ig_calls) = igpu_attn::take_profile();
+        let (ig_pack_ns, ig_gpu_ns, ig_copy_ns, ig_wait_ns, ig_calls) = igpu_attn::take_profile();
         let q_s = q_ns as f32 * 1e-9;
         let mm_s = mm_ns as f32 * 1e-9;
         let ig_p_s = ig_pack_ns as f32 * 1e-9;
         let ig_g_s = ig_gpu_ns as f32 * 1e-9;
         let ig_c_s = ig_copy_ns as f32 * 1e-9;
+        let ig_w_s = ig_wait_ns as f32 * 1e-9;
         let ig_s = ig_p_s + ig_g_s + ig_c_s;
-        let other_s = (step_s - q_s - mm_s - ig_s).max(0.0);
+        let other_s = (step_s - q_s - mm_s - ig_w_s).max(0.0);
         log_event(&format!(
-            "stage 3/4: denoise step {step_num}/{total_steps} done in {step_s:.1}s (q8_mm={mm_s:.2}s quant={q_s:.2}s calls={q8_calls} | igpu={ig_s:.2}s pack={ig_p_s:.2}s gpu={ig_g_s:.2}s copy={ig_c_s:.2}s calls={ig_calls} | other={other_s:.2}s)"
+            "stage 3/4: denoise step {step_num}/{total_steps} done in {step_s:.1}s (q8_mm={mm_s:.2}s quant={q_s:.2}s calls={q8_calls} | igpu={ig_s:.2}s wait={ig_w_s:.2}s pack={ig_p_s:.2}s gpu={ig_g_s:.2}s copy={ig_c_s:.2}s calls={ig_calls} | other={other_s:.2}s)"
         ));
     }
     Ok(img)
@@ -1713,8 +1714,10 @@ where
 
 #[cfg(all(feature = "candle-cpu", target_os = "trueos"))]
 mod igpu_attn {
-    use std::sync::Mutex;
+    use std::sync::{Mutex, mpsc};
     use std::sync::atomic::{AtomicBool, Ordering};
+    use candle_core::Tensor;
+    use candle_transformers::models::flux::model::AsyncFlashAttnJob;
     use trueos::vgpu::{
         BUFFER_USAGE_MAP_READ, BUFFER_USAGE_MAP_WRITE, BUFFER_USAGE_STORAGE, Capabilities, Device,
         VVideoMem,
@@ -1732,19 +1735,44 @@ mod igpu_attn {
         mem: VVideoMem,
     }
 
-    static ARENA: Mutex<Option<IgpuArena>> = Mutex::new(None);
+    enum GpuJob {
+        Sync {
+            heads: usize,
+            seq_len: usize,
+            scale: f32,
+            q_ptr: usize,
+            k_ptr: usize,
+            v_ptr: usize,
+            out_ptr: usize,
+            len: usize,
+            reply: mpsc::Sender<bool>,
+        },
+        Async {
+            heads: usize,
+            seq_len: usize,
+            scale: f32,
+            q: Tensor,
+            k: Tensor,
+            v: Tensor,
+            reply: mpsc::Sender<Option<Vec<f32>>>,
+        },
+    }
+
+    static WORKER: Mutex<Option<mpsc::Sender<GpuJob>>> = Mutex::new(None);
     static LOGGED_FIRST_OK: AtomicBool = AtomicBool::new(false);
     static DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
     static PROF_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_COPY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static PROF_WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
-    pub(super) fn take_profile() -> (u64, u64, u64, u64) {
+    pub(super) fn take_profile() -> (u64, u64, u64, u64, u64) {
         (
             PROF_PACK_NS.swap(0, Ordering::Relaxed),
             PROF_GPU_NS.swap(0, Ordering::Relaxed),
             PROF_COPY_NS.swap(0, Ordering::Relaxed),
+            PROF_WAIT_NS.swap(0, Ordering::Relaxed),
             PROF_CALLS.swap(0, Ordering::Relaxed),
         )
     }
@@ -1754,6 +1782,7 @@ mod igpu_attn {
     impl Drop for Guard {
         fn drop(&mut self) {
             candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
+            candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
         }
     }
 
@@ -1761,10 +1790,11 @@ mod igpu_attn {
         LOGGED_FIRST_OK.store(false, Ordering::Relaxed);
         if !enabled {
             candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
+            candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
             return Guard;
         }
         DISABLED_ON_ERROR.store(false, Ordering::Relaxed);
-        let mut guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
             match Device::open(Capabilities::DEFAULT).and_then(|dev| {
                 let usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE;
@@ -1779,7 +1809,23 @@ mod igpu_attn {
                 Ok(mut arena) => {
                     super::log_event("igpu-attn: allocated 32 MiB VVideoMem arena");
                     run_new_shader_smoke(&mut arena);
-                    *guard = Some(arena);
+                    let (tx, rx) = mpsc::channel::<GpuJob>();
+                    let spawned = std::thread::Builder::new()
+                        .name("igpu-attn".into())
+                        .stack_size(512 * 1024)
+                        .spawn(move || gpu_worker_loop(arena, rx));
+                    match spawned {
+                        Ok(_) => {
+                            *guard = Some(tx);
+                            super::log_event("igpu-attn: persistent async GPU worker ready");
+                        }
+                        Err(err) => {
+                            super::log_event(&format!(
+                                "igpu-attn: worker spawn failed ({err}); staying on CPU"
+                            ));
+                            return Guard;
+                        }
+                    }
                 }
                 Err(rc) => {
                     super::log_event(&format!(
@@ -1791,7 +1837,108 @@ mod igpu_attn {
         }
         drop(guard);
         candle_transformers::models::flux::model::set_external_flash_attn_runner(Some(run_attn));
+        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(Some(
+            submit_attn_async,
+        ));
         Guard
+    }
+
+    fn gpu_worker_loop(mut arena: IgpuArena, rx: mpsc::Receiver<GpuJob>) {
+        while let Ok(job) = rx.recv() {
+            match job {
+                GpuJob::Sync {
+                    heads,
+                    seq_len,
+                    scale,
+                    q_ptr,
+                    k_ptr,
+                    v_ptr,
+                    out_ptr,
+                    len,
+                    reply,
+                } => {
+                    let (ok, fatal) = if DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                        (false, false)
+                    } else {
+                        let q = unsafe { std::slice::from_raw_parts(q_ptr as *const f32, len) };
+                        let k = unsafe { std::slice::from_raw_parts(k_ptr as *const f32, len) };
+                        let v = unsafe { std::slice::from_raw_parts(v_ptr as *const f32, len) };
+                        let out =
+                            unsafe { std::slice::from_raw_parts_mut(out_ptr as *mut f32, len) };
+                        exec_attn_on_arena(&mut arena, heads, seq_len, scale, q, k, v, out)
+                    };
+                    let _ = reply.send(ok);
+                    if fatal {
+                        if let Ok(mut w) = WORKER.lock() {
+                            *w = None;
+                        }
+                        return;
+                    }
+                }
+                GpuJob::Async {
+                    heads,
+                    seq_len,
+                    scale,
+                    q,
+                    k,
+                    v,
+                    reply,
+                } => {
+                    let (res, fatal) = if DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                        (None, false)
+                    } else {
+                        let expected = heads * seq_len * HEAD_DIM;
+                        let (qs, ql) = q.storage_and_layout();
+                        let (ks, kl) = k.storage_and_layout();
+                        let (vs, vl) = v.storage_and_layout();
+                        match (
+                            (&*qs, ql.contiguous_offsets()),
+                            (&*ks, kl.contiguous_offsets()),
+                            (&*vs, vl.contiguous_offsets()),
+                        ) {
+                            (
+                                (
+                                    candle_core::Storage::Cpu(candle_core::CpuStorage::F32(qb)),
+                                    Some((q0, q1)),
+                                ),
+                                (
+                                    candle_core::Storage::Cpu(candle_core::CpuStorage::F32(kb)),
+                                    Some((k0, k1)),
+                                ),
+                                (
+                                    candle_core::Storage::Cpu(candle_core::CpuStorage::F32(vb)),
+                                    Some((v0, v1)),
+                                ),
+                            ) if q1 - q0 == expected
+                                && k1 - k0 == expected
+                                && v1 - v0 == expected =>
+                            {
+                                let mut out = vec![0f32; expected];
+                                let (ok, fatal) = exec_attn_on_arena(
+                                    &mut arena,
+                                    heads,
+                                    seq_len,
+                                    scale,
+                                    &qb[q0..q1],
+                                    &kb[k0..k1],
+                                    &vb[v0..v1],
+                                    &mut out,
+                                );
+                                (ok.then_some(out), fatal)
+                            }
+                            _ => (None, false),
+                        }
+                    };
+                    let _ = reply.send(res);
+                    if fatal {
+                        if let Ok(mut w) = WORKER.lock() {
+                            *w = None;
+                        }
+                        return;
+                    }
+                }
+            }
+        }
     }
 
     fn run_new_shader_smoke(arena: &mut IgpuArena) {
@@ -1976,31 +2123,7 @@ mod igpu_attn {
         }
     }
 
-    fn run_attn(
-        heads: usize,
-        seq_len: usize,
-        head_dim: usize,
-        scale: f32,
-        q: &[f32],
-        k: &[f32],
-        v: &[f32],
-        out: &mut [f32],
-    ) -> bool {
-        if DISABLED_ON_ERROR.load(Ordering::Relaxed)
-            || head_dim != HEAD_DIM
-            || heads == 0
-            || heads > MAX_HEADS
-            || seq_len == 0
-            || seq_len > MAX_SEQ_LEN
-        {
-            return false;
-        }
-        let expected = heads * seq_len * HEAD_DIM;
-        if q.len() != expected || k.len() != expected || v.len() != expected || out.len() != expected
-        {
-            return false;
-        }
-
+    fn compute_max_chunk(heads: usize, seq_len: usize) -> usize {
         let groups_q = seq_len.div_ceil(QUERIES_PER_GROUP).max(1);
         let mut max_chunk = (ARENA_BYTES / (seq_len * HEAD_DIM * 10))
             .min(MAX_GROUPS / groups_q)
@@ -2016,14 +2139,23 @@ mod igpu_attn {
             }
             max_chunk -= 1;
         }
-        if max_chunk == 0 {
-            return false;
-        }
+        max_chunk
+    }
 
-        let mut arena_guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
-        let Some(arena) = arena_guard.as_mut() else {
-            return false;
-        };
+    fn exec_attn_on_arena(
+        arena: &mut IgpuArena,
+        heads: usize,
+        seq_len: usize,
+        scale: f32,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        out: &mut [f32],
+    ) -> (bool, bool) {
+        let max_chunk = compute_max_chunk(heads, seq_len);
+        if max_chunk == 0 {
+            return (false, false);
+        }
 
         let mut head_start = 0usize;
         let mut chunks = 0usize;
@@ -2052,7 +2184,7 @@ mod igpu_attn {
             if let Err(rc) = arena.mem.flush(0, v_off + in_bytes) {
                 super::log_event(&format!("igpu-attn: flush failed rc={rc}; falling back to CPU"));
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
-                return false;
+                return (false, false);
             }
             if let Err(rc) = arena.dev.flux_flash_attn_f32_v1(
                 &arena.mem,
@@ -2068,17 +2200,15 @@ mod igpu_attn {
                     "igpu-attn: dispatch failed rc={rc} (heads={chunk_heads} seq={seq_len}); falling back to CPU"
                 ));
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
-                if rc == trueos::vgpu::ERR_DEVICE_LOST || rc == trueos::vgpu::ERR_IO {
-                    *arena_guard = None;
-                }
-                return false;
+                let fatal = rc == trueos::vgpu::ERR_DEVICE_LOST || rc == trueos::vgpu::ERR_IO;
+                return (false, fatal);
             }
             if let Err(rc) = arena.mem.invalidate(out_off, out_bytes) {
                 super::log_event(&format!(
                     "igpu-attn: invalidate failed rc={rc}; falling back to CPU"
                 ));
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
-                return false;
+                return (false, false);
             }
             PROF_GPU_NS.fetch_add(t_gpu.elapsed().as_nanos() as u64, Ordering::Relaxed);
 
@@ -2103,7 +2233,93 @@ mod igpu_attn {
                 "igpu-attn: active heads={heads} seq_len={seq_len} chunks={chunks} max_chunk={max_chunk}"
             ));
         }
-        true
+        (true, false)
+    }
+
+    fn attn_dims_supported(heads: usize, seq_len: usize, head_dim: usize) -> bool {
+        !DISABLED_ON_ERROR.load(Ordering::Relaxed)
+            && head_dim == HEAD_DIM
+            && heads > 0
+            && heads <= MAX_HEADS
+            && seq_len > 0
+            && seq_len <= MAX_SEQ_LEN
+            && compute_max_chunk(heads, seq_len) > 0
+    }
+
+    fn submit_attn_async(
+        heads: usize,
+        seq_len: usize,
+        head_dim: usize,
+        scale: f32,
+        q: Tensor,
+        k: Tensor,
+        v: Tensor,
+    ) -> Option<AsyncFlashAttnJob> {
+        if !attn_dims_supported(heads, seq_len, head_dim) {
+            return None;
+        }
+        let tx = WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(GpuJob::Async {
+            heads,
+            seq_len,
+            scale,
+            q,
+            k,
+            v,
+            reply: reply_tx,
+        })
+        .ok()?;
+        Some(AsyncFlashAttnJob(Box::new(move || {
+            let t_wait = std::time::Instant::now();
+            let res = reply_rx.recv().ok().flatten();
+            PROF_WAIT_NS.fetch_add(t_wait.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            res
+        })))
+    }
+
+    fn run_attn(
+        heads: usize,
+        seq_len: usize,
+        head_dim: usize,
+        scale: f32,
+        q: &[f32],
+        k: &[f32],
+        v: &[f32],
+        out: &mut [f32],
+    ) -> bool {
+        if !attn_dims_supported(heads, seq_len, head_dim) {
+            return false;
+        }
+        let expected = heads * seq_len * HEAD_DIM;
+        if q.len() != expected || k.len() != expected || v.len() != expected || out.len() != expected
+        {
+            return false;
+        }
+        let Some(tx) = WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone() else {
+            return false;
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(GpuJob::Sync {
+                heads,
+                seq_len,
+                scale,
+                q_ptr: q.as_ptr() as usize,
+                k_ptr: k.as_ptr() as usize,
+                v_ptr: v.as_ptr() as usize,
+                out_ptr: out.as_mut_ptr() as usize,
+                len: expected,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            return false;
+        }
+        let t_wait = std::time::Instant::now();
+        let ok = reply_rx.recv().unwrap_or(false);
+        PROF_WAIT_NS.fetch_add(t_wait.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        ok
     }
 
     fn pack_f32_to_f16(src: &[f32], dst_bytes: &mut [u8]) {
@@ -2170,8 +2386,8 @@ mod igpu_attn {
     pub(super) fn install(_enabled: bool) -> Guard {
         Guard
     }
-    pub(super) fn take_profile() -> (u64, u64, u64, u64) {
-        (0, 0, 0, 0)
+    pub(super) fn take_profile() -> (u64, u64, u64, u64, u64) {
+        (0, 0, 0, 0, 0)
     }
 }
 

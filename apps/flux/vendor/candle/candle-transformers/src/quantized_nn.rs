@@ -50,6 +50,18 @@ impl Linear {
     pub fn from_weights(weight: QMatMul, bias: Option<Tensor>) -> Self {
         Self { weight, bias }
     }
+
+    pub fn forward_kslice(
+        &self,
+        x: &Tensor,
+        k_start: usize,
+        k_len: usize,
+    ) -> candle::Result<Option<Tensor>> {
+        if self.bias.is_some() {
+            return Ok(None);
+        }
+        self.weight.forward_kslice(x, k_start, k_len)
+    }
 }
 
 impl Module for Linear {
