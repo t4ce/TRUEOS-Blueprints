@@ -187,7 +187,6 @@ impl WhisperTranscriber {
         let opts = TranscribeOptions::default();
         self.model
             .transcribe_with_buffer(&f32_samples, &opts, &mut self.buffer)
-            .map(|res| res.text)
             .map_err(|e| format!("transcribe: {e}"))
     }
 }

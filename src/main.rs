@@ -2793,7 +2793,9 @@ fn source_overlay_patches(
 
     add_getrandom_source_overlays(app_dir, &mut out)?;
 
-    if manifest_or_lock_mentions_crate(app_dir, manifest_path, "socket2")? {
+    if build_settings.source.uses_tokio_net
+        || manifest_or_lock_mentions_crate(app_dir, manifest_path, "socket2")?
+    {
         if matches!(build_settings.flavor, BuildFlavor::TokioStd) {
             let codex = package_name(manifest_path)? == "codex-cli";
             let packages = if codex { lock_packages(&app_lockfile(app_dir))? } else { Vec::new() };
@@ -2828,6 +2830,15 @@ fn source_overlay_patches(
         } else {
             let socket2_0_5 = stage_socket2_trueos_overlay(work_dir, "0.5.10")?;
             out.push(CratePatch::alias("socket2_0_5", "socket2", socket2_0_5));
+            let source = blueprint_vendor_path(
+                &current_blueprint_root().ok_or("missing Blueprint SDK root")?,
+                "socket2-0.6.3",
+            );
+            if source.is_dir() {
+                let staged = codex_native_socket_overlay::stage_socket2(work_dir, &source)?;
+                out.retain(|patch| patch.key != "socket2");
+                out.push(CratePatch::new("socket2", staged));
+            }
         }
     }
 

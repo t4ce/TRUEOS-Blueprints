@@ -19,7 +19,6 @@ members = [
     "apps/japan",
     "apps/lumen",
     "apps/ipp-printer",
-    "apps/esp32_stt",
     "apps/flight_controller_sim",
     "apps/monaco",
     "apps/sqlite",
