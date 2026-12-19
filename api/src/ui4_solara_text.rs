@@ -1874,25 +1874,25 @@ impl Frame {
         if viewport != (self.width, self.height) {
             return Err(Error::Invalid);
         }
-        let raw: Vec<_> = rows
+        let runs: Vec<_> = rows
             .iter()
-            .map(|row| v::bp_abi::TrueosUi4SolaraSceneTextRow {
-                text_ptr: row.text.as_ptr(),
+            .map(|row| v::bp_abi::TrueosUi4HullTextRunV1 {
+                text: row.text.as_ptr(),
                 text_len: row.text.len(),
                 x: row.x,
-                y: row.y,
-                font_pixels: row.font_pixels,
+                baseline_y: row.y,
+                size_px: row.font_pixels,
+                advance_px: 0.0,
+                rgba: color_rgba,
+                column_offset: 0,
             })
             .collect();
+        let _ = font;
         status(unsafe {
-            v::bp_abi::trueos_cabi_ui4_solara_text_scene(
+            v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
                 self.window_id,
-                font as u32,
-                viewport.0,
-                viewport.1,
-                color_rgba,
-                raw.as_ptr(),
-                raw.len(),
+                runs.as_ptr(),
+                runs.len(),
             )
         })
     }
@@ -2021,25 +2021,25 @@ impl Frame {
         color_rgba: u32,
         rows: &[SceneTextRow<'_>],
     ) -> Result<(), Error> {
-        let raw: Vec<_> = rows
+        let runs: Vec<_> = rows
             .iter()
-            .map(|row| v::bp_abi::TrueosUi4SolaraSceneTextRow {
-                text_ptr: row.text.as_ptr(),
+            .map(|row| v::bp_abi::TrueosUi4HullTextRunV1 {
+                text: row.text.as_ptr(),
                 text_len: row.text.len(),
                 x: row.x,
-                y: row.y,
-                font_pixels: row.font_pixels,
+                baseline_y: row.y,
+                size_px: row.font_pixels,
+                advance_px: 0.0,
+                rgba: color_rgba,
+                column_offset: 0,
             })
             .collect();
+        let _ = (font, canvas);
         status(unsafe {
-            v::bp_abi::trueos_cabi_ui4_solara_text_scene(
+            v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
                 self.window_id,
-                font as u32 | FONT_ID_TEXT_BACKBUFFER,
-                canvas.0,
-                canvas.1,
-                color_rgba,
-                raw.as_ptr(),
-                raw.len(),
+                runs.as_ptr(),
+                runs.len(),
             )
         })
     }
@@ -2125,25 +2125,25 @@ impl Frame {
         if viewport != (self.width, self.height) {
             return Err(Error::Invalid);
         }
-        let raw: Vec<_> = rows
+        let runs: Vec<_> = rows
             .iter()
-            .map(|row| v::bp_abi::TrueosUi4SolaraSceneTextRow {
-                text_ptr: row.text.as_ptr(),
+            .map(|row| v::bp_abi::TrueosUi4HullTextRunV1 {
+                text: row.text.as_ptr(),
                 text_len: row.text.len(),
                 x: row.x,
-                y: row.y,
-                font_pixels: row.font_pixels,
+                baseline_y: row.y,
+                size_px: row.font_pixels,
+                advance_px: 0.0,
+                rgba: color_rgba,
+                column_offset: 0,
             })
             .collect();
+        let _ = font;
         status(unsafe {
-            v::bp_abi::trueos_cabi_ui4_solara_text_scene(
+            v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
                 self.window_id,
-                font as u32 | FONT_ID_STAMP_ONCE,
-                viewport.0,
-                viewport.1,
-                color_rgba,
-                raw.as_ptr(),
-                raw.len(),
+                runs.as_ptr(),
+                runs.len(),
             )
         })
     }

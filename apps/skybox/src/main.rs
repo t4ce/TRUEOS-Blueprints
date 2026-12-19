@@ -3,12 +3,10 @@
 extern crate alloc;
 
 use alloc::format;
-use alloc::string::String;
-use alloc::vec;
 use alloc::vec::Vec;
 
-use trueos::ui4_scene::{Damage, Error as Ui4Error, Frame, SkyboxRenderParams};
-use trueos::{hid, logl, vshell, vsys};
+use trueos::ui4_scene::{Damage, Error as Ui4Error, Frame, SkyboxRenderParams, UI4_VISUAL_SOFT_CAP_HZ};
+use trueos::{logl, vshell, vsys};
 
 include!(concat!(env!("OUT_DIR"), "/skybox_meta.rs"));
 
@@ -27,6 +25,8 @@ const TEST_RIG_WIDTH: u32 = 2560;
 const TEST_RIG_HEIGHT: u32 = 1440;
 const MAX_FRAME_WIDTH: u32 = 2560;
 const MAX_FRAME_HEIGHT: u32 = 1440;
+const FRAME_ACTIVE_SLEEP_MS: u64 = 16;
+const FRAME_IDLE_SLEEP_MS: u64 = 24;
 const FOV_Y_DEGREES: f32 = 72.0;
 const PI: f32 = 3.141_592_7;
 const TAU: f32 = 6.283_185_5;
@@ -68,7 +68,6 @@ struct View {
     pitch: f32,
     target_yaw: f32,
     target_pitch: f32,
-    cursor_seq: u64,
 }
 
 struct ShellInput {
@@ -160,14 +159,19 @@ impl View {
             pitch: 0.08,
             target_yaw: 0.0,
             target_pitch: 0.08,
-            cursor_seq: 0,
         }
     }
 
-    fn update_from_cursor(&mut self) {
-        if let Some((x, y)) = latest_cursor_position(&mut self.cursor_seq) {
-            self.target_yaw = wrap_angle((clamp(x, 0.0, 1.0) - 0.5) * TAU);
-            self.target_pitch = clamp((0.5 - clamp(y, 0.0, 1.0)) * PI * 0.86, -1.35, 1.35);
+    fn update_from_pointer(&mut self, frame: &mut Frame, width: u32, height: u32) {
+        let mut latest = None;
+        while let Ok(Some(event)) = frame.take_pointer_event() {
+            latest = Some((event.local_x, event.local_y));
+        }
+        if let Some((local_x, local_y)) = latest {
+            let x = clamp(local_x as f32 / width.max(1) as f32, 0.0, 1.0);
+            let y = clamp(local_y as f32 / height.max(1) as f32, 0.0, 1.0);
+            self.target_yaw = wrap_angle((x - 0.5) * TAU);
+            self.target_pitch = clamp((0.5 - y) * PI * 0.86, -1.35, 1.35);
         }
         self.yaw = wrap_angle(self.yaw + shortest_angle_delta(self.yaw, self.target_yaw) * 0.28);
         self.pitch += (self.target_pitch - self.pitch) * 0.28;
@@ -191,35 +195,53 @@ fn main() {
         ),
     );
 
-    let mut rgba = rgba_buffer(layout.width, layout.height);
+    let mut rgba = Vec::new();
     let mut view = View::new();
 
-    let Ok(mut frame) = Frame::open_streaming(layout.x, layout.y, layout.width, layout.height)
-    else {
+    let Ok(mut frame) = Frame::open_visual(
+        layout.x,
+        layout.y,
+        layout.width,
+        layout.height,
+        UI4_VISUAL_SOFT_CAP_HZ,
+    ) else {
         status_line("skybox: frame create failed");
         logl::log(
             logl::level::ERROR,
-            "skybox: failed to create ui4 scene frame",
+            "skybox: failed to create ui4 visual scene frame",
         );
         return;
     };
     status_line("skybox: ui4 scene frame created");
 
-    if let Err(error) = frame.register_skybox_kernel(SKYBOX_GPU_PACKAGE) {
-        status_line("skybox: GPU package registration failed");
-        logl::log(
-            logl::level::ERROR,
-            format_args!("skybox: package error={error:?}"),
-        );
-    }
+    let mut gpu_ready = match frame.register_skybox_kernel(SKYBOX_GPU_PACKAGE) {
+        Ok(()) => {
+            status_line("skybox: GPU package registered");
+            true
+        }
+        Err(error) => {
+            status_line(format!("skybox: GPU package registration failed error={error:?}").as_str());
+            logl::log(
+                logl::level::ERROR,
+                format_args!("skybox: package error={error:?}"),
+            );
+            false
+        }
+    };
 
-    let mut gpu_ready = frame
-        .upload_skybox_rgb565(SKYBOX_WIDTH as u32, SKYBOX_HEIGHT as u32, SKYBOX_RGB565)
-        .is_ok();
     if gpu_ready {
-        status_line("skybox: rgb565 skybox uploaded");
-    } else {
-        status_line("skybox: rgb565 upload failed, using cpu fallback");
+        match frame.upload_skybox_rgb565(SKYBOX_WIDTH as u32, SKYBOX_HEIGHT as u32, SKYBOX_RGB565) {
+            Ok(()) => {
+                status_line("skybox: rgb565 skybox uploaded");
+            }
+            Err(error) => {
+                gpu_ready = false;
+                status_line(
+                    format!("skybox: rgb565 upload failed error={error:?}, using cpu fallback")
+                        .as_str(),
+                );
+            }
+        }
     }
 
     loop {
@@ -251,7 +273,7 @@ fn main() {
     let mut pending_resize = None;
 
     loop {
-        match handle_resize_events(&mut frame, &mut layout, &mut rgba, &mut pending_resize) {
+        match handle_resize_events(&mut frame, &mut layout, &mut pending_resize) {
             Ok(resized) => render_pending |= resized,
             Err(error) => {
                 status_line(format!("skybox: resize failed error={error:?}").as_str());
@@ -260,14 +282,14 @@ fn main() {
         }
 
         if let Some(command) = shell.poll() {
-            match handle_command(command, &mut frame, &mut layout, &mut rgba) {
+            match handle_command(command, &mut frame, &mut layout) {
                 CommandResult::Render => render_pending = true,
                 CommandResult::NoRender => {}
                 CommandResult::Quit => return,
             }
         }
 
-        view.update_from_cursor();
+        view.update_from_pointer(&mut frame, layout.width, layout.height);
         let moved = shortest_angle_delta(rendered_yaw, view.yaw).abs() > 0.001
             || (rendered_pitch - view.pitch).abs() > 0.001;
         if moved || render_pending {
@@ -292,7 +314,11 @@ fn main() {
             }
         }
         vsys::poll_once();
-        vsys::sleep_ms(24);
+        vsys::sleep_ms(if moved || render_pending {
+            FRAME_ACTIVE_SLEEP_MS
+        } else {
+            FRAME_IDLE_SLEEP_MS
+        });
     }
 }
 
@@ -305,7 +331,6 @@ enum CommandResult {
 fn handle_resize_events(
     frame: &mut Frame,
     layout: &mut Layout,
-    rgba: &mut Vec<u8>,
     pending_resize: &mut Option<(u32, u32)>,
 ) -> Result<bool, Ui4Error> {
     while let Some(event) = frame.take_resize_event()? {
@@ -322,7 +347,6 @@ fn handle_resize_events(
             *pending_resize = None;
             layout.width = width;
             layout.height = height;
-            rgba.resize(width as usize * height as usize * 4, 0);
             // Publishing the replacement commits UI4's pending geometry, even
             // when the cursor is stationary or the requested extent repeats.
             Ok(true)
@@ -332,12 +356,7 @@ fn handle_resize_events(
     }
 }
 
-fn handle_command(
-    command: &str,
-    frame: &mut Frame,
-    layout: &mut Layout,
-    rgba: &mut Vec<u8>,
-) -> CommandResult {
+fn handle_command(command: &str, frame: &mut Frame, layout: &mut Layout) -> CommandResult {
     let mut parts = command.split_whitespace();
     let Some(op) = parts.next() else {
         return CommandResult::NoRender;
@@ -371,13 +390,10 @@ fn handle_command(
             status_line("skybox: exit");
             CommandResult::Quit
         }
-        "full" | "fullscreen" | "1440p" => {
-            apply_layout(frame, layout, rgba, Layout::full_test_rig())
-        }
+        "full" | "fullscreen" | "1440p" => apply_layout(frame, layout, Layout::full_test_rig()),
         "1080p" => apply_layout(
             frame,
             layout,
-            rgba,
             Layout {
                 x: 0,
                 y: 0,
@@ -388,7 +404,6 @@ fn handle_command(
         "720p" => apply_layout(
             frame,
             layout,
-            rgba,
             Layout {
                 x: 0,
                 y: 0,
@@ -396,7 +411,7 @@ fn handle_command(
                 height: 720,
             },
         ),
-        "window" | "small" => apply_layout(frame, layout, rgba, Layout::window()),
+        "window" | "small" => apply_layout(frame, layout, Layout::window()),
         "size" | "resize" => {
             let Some((width, height)) = parse_size(parts.next(), parts.next()) else {
                 status_line("skybox: usage size <w> <h> or size <w>x<h>");
@@ -405,7 +420,6 @@ fn handle_command(
             apply_layout(
                 frame,
                 layout,
-                rgba,
                 Layout {
                     x: layout.x,
                     y: layout.y,
@@ -445,12 +459,7 @@ fn handle_command(
     }
 }
 
-fn apply_layout(
-    frame: &mut Frame,
-    layout: &mut Layout,
-    rgba: &mut Vec<u8>,
-    mut requested: Layout,
-) -> CommandResult {
+fn apply_layout(frame: &mut Frame, layout: &mut Layout, mut requested: Layout) -> CommandResult {
     requested.clamp_size();
     let size_changed = layout.width != requested.width || layout.height != requested.height;
     let size_ok = !size_changed || frame.resize(requested.width, requested.height).is_ok();
@@ -477,7 +486,6 @@ fn apply_layout(
         width: requested.width,
         height: requested.height,
     };
-    rgba.resize(layout.width as usize * layout.height as usize * 4, 0);
     status_line(
         format!(
             "skybox: pos={}x{} size={}x{}",
@@ -503,10 +511,6 @@ fn parse_u32(value: &str) -> Option<u32> {
 
 fn parse_i32(value: &str) -> Option<i32> {
     value.parse::<i32>().ok()
-}
-
-fn rgba_buffer(width: u32, height: u32) -> Vec<u8> {
-    vec![0u8; width as usize * height as usize * 4]
 }
 
 fn status_line(text: &str) {
@@ -540,9 +544,14 @@ fn present_skybox(
     height: u32,
     view: View,
     gpu_ready: &mut bool,
-    rgba: &mut [u8],
+    rgba: &mut Vec<u8>,
 ) -> Result<PresentOutcome, PresentFailure> {
-    match frame.begin(trueos::ui4_scene::rgba(0, 0, 0, 255)) {
+    let begin_result = if *gpu_ready {
+        frame.begin_gpu_frame()
+    } else {
+        frame.begin(trueos::ui4_scene::rgba(0, 0, 0, 255))
+    };
+    match begin_result {
         Ok(()) => {}
         Err(Ui4Error::Busy) => return Ok(PresentOutcome::Retry),
         Err(error) => {
@@ -584,6 +593,10 @@ fn present_skybox(
         *gpu_ready = false;
     }
 
+    let needed = width as usize * height as usize * 4;
+    if rgba.len() != needed {
+        rgba.resize(needed, 0);
+    }
     render_skybox(rgba, width as usize, height as usize, view);
     frame
         .write_opaque_rgba8(rgba)
@@ -709,19 +722,6 @@ fn color_mix(c1: [u8; 3], c2: [u8; 3], w: f32) -> [u8; 3] {
         clamp_u8(w * c1[1] as f32 + inverse * c2[1] as f32 + 0.5),
         clamp_u8(w * c1[2] as f32 + inverse * c2[2] as f32 + 0.5),
     ]
-}
-
-fn latest_cursor_position(cursor_seq: &mut u64) -> Option<(f32, f32)> {
-    if let Ok((events, next_seq, _)) = hid::read_cursor_events_since(*cursor_seq, 32) {
-        *cursor_seq = next_seq;
-        if let Some(event) = events.last() {
-            return Some((event.x as f32, event.y as f32));
-        }
-    }
-    hid::hid_hut_mice()
-        .into_iter()
-        .next()
-        .map(|mouse| (mouse.x as f32, mouse.y as f32))
 }
 
 fn shortest_angle_delta(from: f32, to: f32) -> f32 {

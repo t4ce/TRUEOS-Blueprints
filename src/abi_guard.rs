@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 const KERNEL_REPO_ENV: &str = "TRUEOS_REPO_ROOT";
 const ABI_GUARD_ENV: &str = "TRUEOS_BLUEPRINT_ABI_GUARD";
 const ABI_DECLARATIONS_RELATIVE: &str = "crates/trueos-v/src/bp_abi.rs";
+const XPAPP_WC3_ABI_DECLARATIONS_RELATIVE: &str = "crates/trueos-v/src/xpapp_wc3_abi.rs";
 const ABI_LOCK_RELATIVE: &str = "abi/portal-cabi-v2.sha256";
 const KERNEL_PREBIND_RELATIVE: &str = "src/hv/blueprint/prebind.rs";
 const KERNEL_UNIX_COMPAT_RELATIVE: &str = "src/unix_compat.rs";
@@ -64,9 +65,15 @@ pub(crate) fn verify_before_pack(
     }
 
     let blueprint_contracts = parse_contract_file(&blueprint_abi)?;
-    let kernel_contracts = parse_contract_file(&kernel_abi)?;
+    let mut kernel_contracts = parse_contract_file(&kernel_abi)?;
     let kernel_contract_digest = aggregate_all_digest(&kernel_contracts);
     verify_kernel_contract_lock(&kernel_root, &kernel_contract_digest)?;
+    let kernel_xpapp_wc3_abi = kernel_root.join(XPAPP_WC3_ABI_DECLARATIONS_RELATIVE);
+    if kernel_xpapp_wc3_abi.is_file() {
+        for (symbol, contract) in parse_contract_file(&kernel_xpapp_wc3_abi)? {
+            kernel_contracts.entry(symbol).or_insert(contract);
+        }
+    }
     let mut failures = Vec::new();
 
     for symbol in &imports {
