@@ -1783,6 +1783,7 @@ where
         built
     };
 
+    let mut igpu_guard: Option<igpu_attn::Guard> = None;
     let latents = {
         if let Err(e) = device.set_seed(cfg.seed) {
             log_event(&format!("set_seed warning: {e}"));
@@ -1810,7 +1811,7 @@ where
         // the same AP as a sleeping `flux-math` worker and deadlock `handle.join()`.
         // Stage 3 will lazily respawn the pool excluding the acquired `igpu-attn` slot.
         multi_ap::reset_pool();
-        let _igpu_guard = igpu_attn::install(cfg.igpu_attn);
+        igpu_guard = Some(igpu_attn::install(cfg.igpu_attn));
         run_klein_denoise_with_progress(
             &dit,
             &latents,
@@ -1886,6 +1887,16 @@ where
         vae_started.elapsed().as_secs_f32(),
         output_path.display()
     ));
+    let (cv_calls, cv_disp, cv_pack_ns, cv_gpu_ns, cv_copy_ns) = igpu_attn::take_conv_profile();
+    if cv_calls > 0 {
+        log_event(&format!(
+            "stage 4/4: vae-igpu conv3x3 calls={cv_calls} dispatches={cv_disp} pack={:.2}s gpu={:.2}s copy={:.2}s",
+            cv_pack_ns as f32 * 1e-9,
+            cv_gpu_ns as f32 * 1e-9,
+            cv_copy_ns as f32 * 1e-9,
+        ));
+    }
+    drop(igpu_guard);
 
     on_progress(StageProgress {
         stage: 4,
@@ -1998,6 +2009,7 @@ where
         let step_s = step_started.elapsed().as_secs_f32();
         let (q_ns, mm_ns, q8_calls, _q8_units) = candle_core::quantized::repack::take_q8_profile();
         let (ig_pack_ns, ig_gpu_ns, ig_copy_ns, ig_wait_ns, ig_calls) = igpu_attn::take_profile();
+        let (q8g_calls, q8g_tiles, q8g_gpu_ns, q8g_pack_ns) = igpu_attn::take_q8_profile();
         let q_s = q_ns as f32 * 1e-9;
         let mm_s = mm_ns as f32 * 1e-9;
         let ig_p_s = ig_pack_ns as f32 * 1e-9;
@@ -2006,8 +2018,17 @@ where
         let ig_w_s = ig_wait_ns as f32 * 1e-9;
         let ig_s = ig_p_s + ig_g_s + ig_c_s;
         let other_s = (step_s - q_s - mm_s - ig_w_s).max(0.0);
+        let q8g_suffix = if q8g_calls > 0 {
+            format!(
+                " | q8_igpu={q8g_calls} tiles={q8g_tiles} pack={:.2}s gpu={:.2}s",
+                q8g_pack_ns as f32 * 1e-9,
+                q8g_gpu_ns as f32 * 1e-9,
+            )
+        } else {
+            String::new()
+        };
         log_event(&format!(
-            "stage 3/4: denoise step {step_num}/{total_steps} done in {step_s:.1}s (q8_mm={mm_s:.2}s quant={q_s:.2}s calls={q8_calls} | igpu={ig_s:.2}s wait={ig_w_s:.2}s pack={ig_p_s:.2}s gpu={ig_g_s:.2}s copy={ig_c_s:.2}s calls={ig_calls} | other={other_s:.2}s)"
+            "stage 3/4: denoise step {step_num}/{total_steps} done in {step_s:.1}s (q8_mm={mm_s:.2}s quant={q_s:.2}s calls={q8_calls} | igpu={ig_s:.2}s wait={ig_w_s:.2}s pack={ig_p_s:.2}s gpu={ig_g_s:.2}s copy={ig_c_s:.2}s calls={ig_calls}{q8g_suffix} | other={other_s:.2}s)"
         ));
     }
     Ok(img)
@@ -2057,6 +2078,25 @@ mod igpu_attn {
             v: Tensor,
             reply: mpsc::Sender<Option<Vec<f32>>>,
         },
+        Conv3x3 {
+            inp_ptr: usize,
+            wt_ptr: usize,
+            bias_ptr: usize,
+            has_bias: bool,
+            c_in: usize,
+            c_out: usize,
+            h: usize,
+            w: usize,
+            reply: mpsc::Sender<Option<Vec<f32>>>,
+        },
+        Q8Matmul {
+            tiles_ptr: usize,
+            lhs_ptr: usize,
+            m: usize,
+            kb: usize,
+            n_tiles_gpu: usize,
+            reply: mpsc::Sender<Option<Vec<f32>>>,
+        },
     }
 
     static ARENA: Mutex<Option<IgpuArena>> = Mutex::new(None);
@@ -2064,18 +2104,36 @@ mod igpu_attn {
     static WORKER_SLOT: std::sync::atomic::AtomicU32 =
         std::sync::atomic::AtomicU32::new(u32::MAX);
     static LOGGED_FIRST_OK: AtomicBool = AtomicBool::new(false);
+    static LOGGED_FIRST_CONV_OK: AtomicBool = AtomicBool::new(false);
+    static LOGGED_FIRST_Q8_OK: AtomicBool = AtomicBool::new(false);
 
     pub(super) fn worker_slot() -> Option<u32> {
         let slot = WORKER_SLOT.load(Ordering::Acquire);
         (slot != u32::MAX).then_some(slot)
     }
     static DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+    static CONV_DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+    static Q8_DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
     static USE_BATCH_API: AtomicBool = AtomicBool::new(true);
+    static ATTN_INFLIGHT: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    static Q8_INFLIGHT: AtomicBool = AtomicBool::new(false);
+
     static PROF_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_COPY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_WAIT_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    static CONV_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static CONV_DISPATCHES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static CONV_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static CONV_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static CONV_COPY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+    static Q8_GPU_CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static Q8_GPU_TILES: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static Q8_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    static Q8_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 
     pub(super) fn take_profile() -> (u64, u64, u64, u64, u64) {
         (
@@ -2085,6 +2143,32 @@ mod igpu_attn {
             PROF_WAIT_NS.swap(0, Ordering::Relaxed),
             PROF_CALLS.swap(0, Ordering::Relaxed),
         )
+    }
+
+    pub(super) fn take_conv_profile() -> (u64, u64, u64, u64, u64) {
+        (
+            CONV_CALLS.swap(0, Ordering::Relaxed),
+            CONV_DISPATCHES.swap(0, Ordering::Relaxed),
+            CONV_PACK_NS.swap(0, Ordering::Relaxed),
+            CONV_GPU_NS.swap(0, Ordering::Relaxed),
+            CONV_COPY_NS.swap(0, Ordering::Relaxed),
+        )
+    }
+
+    pub(super) fn take_q8_profile() -> (u64, u64, u64, u64) {
+        (
+            Q8_GPU_CALLS.swap(0, Ordering::Relaxed),
+            Q8_GPU_TILES.swap(0, Ordering::Relaxed),
+            Q8_GPU_NS.swap(0, Ordering::Relaxed),
+            Q8_PACK_NS.swap(0, Ordering::Relaxed),
+        )
+    }
+
+    fn clear_hooks() {
+        candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
+        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
+        candle_nn::conv::set_external_conv3x3_runner(None);
+        candle_core::quantized::repack::set_external_q8_split_runner(None);
     }
 
     enum WorkerHandle {
@@ -2107,8 +2191,7 @@ mod igpu_attn {
 
     impl Drop for Guard {
         fn drop(&mut self) {
-            candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
-            candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
+            clear_hooks();
             *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Some(handle) = self.worker.take() {
                 if let Some(arena) = handle.join() {
@@ -2119,8 +2202,7 @@ mod igpu_attn {
     }
 
     pub(super) fn shutdown() {
-        candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
-        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
+        clear_hooks();
         *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
         if let Some(arena) = ARENA.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let IgpuArena { dev, mem } = arena;
@@ -2134,13 +2216,24 @@ mod igpu_attn {
 
     pub(super) fn install(enabled: bool) -> Guard {
         LOGGED_FIRST_OK.store(false, Ordering::Relaxed);
+        LOGGED_FIRST_CONV_OK.store(false, Ordering::Relaxed);
+        LOGGED_FIRST_Q8_OK.store(false, Ordering::Relaxed);
+        ATTN_INFLIGHT.store(0, Ordering::Relaxed);
+        Q8_INFLIGHT.store(false, Ordering::Relaxed);
         if !enabled {
             super::note_gpu_fallback(2);
-            candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
-            candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
+            clear_hooks();
             return Guard { worker: None };
         }
         DISABLED_ON_ERROR.store(false, Ordering::Relaxed);
+        let env_no_vae = std::env::var("TRUEOS_FLUX_IGPU_VAE")
+            .ok()
+            .is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("false"));
+        let env_no_q8 = std::env::var("TRUEOS_FLUX_IGPU_Q8")
+            .ok()
+            .is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("false"));
+        CONV_DISABLED_ON_ERROR.store(env_no_vae, Ordering::Relaxed);
+        Q8_DISABLED_ON_ERROR.store(env_no_q8, Ordering::Relaxed);
         let arena = {
             let mut guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
             if guard.is_none() {
@@ -2174,6 +2267,8 @@ mod igpu_attn {
         let Some(arena) = arena else {
             return Guard { worker: None };
         };
+        let caller_slot = trueos::worker::placement().map(|p| p.cpu_slot);
+        const MAX_IGPU_SPAWN_ATTEMPTS: usize = 8;
         let env_disable_batch = std::env::var("TRUEOS_FLUX_BATCH")
             .ok()
             .is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("false"));
@@ -2183,54 +2278,76 @@ mod igpu_attn {
         if batch_supported {
             // Non-spinning `FluxBatchV1` submit + poll yields cooperatively via
             // `sleep(1 ms)` between polls, so it does not need a pinned `LaneLease`
-            // and never traps a P-core in ring 0.
-            let (tx, rx) = mpsc::channel::<GpuJob>();
-            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), IgpuArena>>();
-            match std::thread::Builder::new()
-                .name("flux-igpu-batch".to_owned())
-                .spawn(move || gpu_worker_loop(arena, rx, ready_tx, None, true))
-            {
-                Ok(handle) => match ready_rx.recv() {
-                    Ok(Ok(())) => {
-                        *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-                        candle_transformers::models::flux::model::set_external_flash_attn_runner(
-                            Some(run_attn),
-                        );
-                        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
-                            Some(submit_attn_async),
-                        );
-                        return Guard {
-                            worker: Some(WorkerHandle::Coop(handle)),
-                        };
-                    }
-                    Ok(Err(returned_arena)) => {
-                        let _ = handle.join();
-                        *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
-                        super::note_gpu_fallback(2);
-                        return Guard { worker: None };
-                    }
-                    Err(_) => {
-                        if let Ok(Some(returned_arena)) = handle.join() {
-                            *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+            // and never traps a P-core in ring 0. Still avoid the caller's own AP so
+            // `quant` and poll wakes do not contend on the same core.
+            let mut pending_arena = Some(arena);
+            let mut attempts = 0usize;
+            while let Some(arena) = pending_arena.take() {
+                attempts += 1;
+                let (tx, rx) = mpsc::channel::<GpuJob>();
+                let (ready_tx, ready_rx) = mpsc::channel::<Result<(), IgpuArena>>();
+                match std::thread::Builder::new()
+                    .name("flux-igpu-batch".to_owned())
+                    .spawn(move || gpu_worker_loop(arena, rx, ready_tx, caller_slot, true))
+                {
+                    Ok(handle) => match ready_rx.recv() {
+                        Ok(Ok(())) => {
+                            *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+                            candle_transformers::models::flux::model::set_external_flash_attn_runner(
+                                Some(run_attn),
+                            );
+                            candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
+                                Some(submit_attn_async),
+                            );
+                            if !CONV_DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                                candle_nn::conv::set_external_conv3x3_runner(Some(run_conv3x3));
+                            }
+                            if !Q8_DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                                candle_core::quantized::repack::set_external_q8_split_runner(
+                                    Some((submit_q8_split, finish_q8_split)),
+                                );
+                            }
+                            return Guard {
+                                worker: Some(WorkerHandle::Coop(handle)),
+                            };
                         }
-                        super::note_gpu_fallback(2);
+                        Ok(Err(returned_arena)) => {
+                            let _ = handle.join();
+                            if attempts < MAX_IGPU_SPAWN_ATTEMPTS {
+                                pending_arena = Some(returned_arena);
+                                continue;
+                            }
+                            // Last resort on saturated machines: accept caller slot rather
+                            // than dropping to CPU, or leave on CPU? Keep behavior safe:
+                            *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+                            super::note_gpu_fallback(2);
+                            super::log_event(&format!(
+                                "igpu-attn: coop batch worker could not avoid caller slot {caller_slot:?} after {attempts} attempts; staying on CPU"
+                            ));
+                            return Guard { worker: None };
+                        }
+                        Err(_) => {
+                            if let Ok(Some(returned_arena)) = handle.join() {
+                                *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+                            }
+                            super::note_gpu_fallback(2);
+                            return Guard { worker: None };
+                        }
+                    },
+                    Err(err) => {
+                        super::log_event(&format!(
+                            "igpu-attn: coop batch thread spawn failed ({err}); falling back to leased lane"
+                        ));
+                        USE_BATCH_API.store(false, Ordering::Relaxed);
                         return Guard { worker: None };
                     }
-                },
-                Err(err) => {
-                    super::log_event(&format!(
-                        "igpu-attn: coop batch thread spawn failed ({err}); falling back to leased lane"
-                    ));
-                    USE_BATCH_API.store(false, Ordering::Relaxed);
-                    return Guard { worker: None };
                 }
             }
+            return Guard { worker: None };
         }
 
-        let caller_slot = trueos::worker::placement().map(|p| p.cpu_slot);
         let mut pending_arena = Some(arena);
         let mut attempts = 0usize;
-        const MAX_IGPU_SPAWN_ATTEMPTS: usize = 8;
 
         // Legacy sync fallback: lease a dedicated `trueos::worker` lane exclusively so
         // `multi_ap::range_runner` cannot share the AP where `flux_flash_attn` spins in
@@ -2252,6 +2369,9 @@ mod igpu_attn {
                         candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
                             Some(submit_attn_async),
                         );
+                        if !CONV_DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                            candle_nn::conv::set_external_conv3x3_runner(Some(run_conv3x3));
+                        }
                         return Guard {
                             worker: Some(WorkerHandle::Leased(handle)),
                         };
@@ -2407,6 +2527,73 @@ mod igpu_attn {
                             }
                             _ => (None, false),
                         }
+                    };
+                    let _ = reply.send(res);
+                    if fatal {
+                        if let Ok(mut w) = WORKER.lock() {
+                            *w = None;
+                        }
+                        return None;
+                    }
+                }
+                GpuJob::Conv3x3 {
+                    inp_ptr,
+                    wt_ptr,
+                    bias_ptr,
+                    has_bias,
+                    c_in,
+                    c_out,
+                    h,
+                    w,
+                    reply,
+                } => {
+                    let (res, fatal) = if CONV_DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                        (None, false)
+                    } else {
+                        let inp = unsafe {
+                            std::slice::from_raw_parts(inp_ptr as *const f32, c_in * h * w)
+                        };
+                        let wt = unsafe {
+                            std::slice::from_raw_parts(wt_ptr as *const f32, c_out * c_in * 9)
+                        };
+                        let bias = if has_bias {
+                            Some(unsafe {
+                                std::slice::from_raw_parts(bias_ptr as *const f32, c_out)
+                            })
+                        } else {
+                            None
+                        };
+                        exec_conv3x3_on_arena(&mut arena, inp, wt, bias, c_in, c_out, h, w)
+                    };
+                    let _ = reply.send(res);
+                    if fatal {
+                        if let Ok(mut w) = WORKER.lock() {
+                            *w = None;
+                        }
+                        return None;
+                    }
+                }
+                GpuJob::Q8Matmul {
+                    tiles_ptr,
+                    lhs_ptr,
+                    m,
+                    kb,
+                    n_tiles_gpu,
+                    reply,
+                } => {
+                    let (res, fatal) = if Q8_DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+                        (None, false)
+                    } else {
+                        let tiles = unsafe {
+                            std::slice::from_raw_parts(
+                                tiles_ptr as *const u8,
+                                n_tiles_gpu * kb * 544,
+                            )
+                        };
+                        let lhs = unsafe {
+                            std::slice::from_raw_parts(lhs_ptr as *const u8, m * kb * 40)
+                        };
+                        exec_q8_on_arena(&mut arena, tiles, lhs, m, kb, n_tiles_gpu)
                     };
                     let _ = reply.send(res);
                     if fatal {
@@ -2775,6 +2962,406 @@ mod igpu_attn {
             && compute_max_chunk(heads, seq_len) > 0
     }
 
+    fn poll_flux_batch(arena: &IgpuArena, seq: u64) -> Result<(), i32> {
+        loop {
+            match arena
+                .dev
+                .flux_batch_poll_v1(seq, trueos::vgpu::FLUX_BATCH_MAX_TIMEOUT_MS)
+            {
+                Ok(trueos::vgpu::FLUX_BATCH_STATUS_DONE) => return Ok(()),
+                Ok(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
+                Err(rc) => return Err(rc),
+            }
+        }
+    }
+
+    fn exec_conv3x3_on_arena(
+        arena: &mut IgpuArena,
+        inp: &[f32],
+        wt: &[f32],
+        bias: Option<&[f32]>,
+        c_in: usize,
+        c_out: usize,
+        h: usize,
+        w: usize,
+    ) -> (Option<Vec<f32>>, bool) {
+        let spatial = h * w;
+        // Pick `oc_chunk` (multiple of 4) and halo-padded `strip_h` fitting 32 MiB.
+        let mut oc_chunk = c_out.next_multiple_of(4).min(c_out);
+        if oc_chunk == 0 {
+            return (None, false);
+        }
+        let mut strip_h = 0usize;
+        while oc_chunk > 0 {
+            let wt_b = (oc_chunk * c_in * 9 * 2).next_multiple_of(64);
+            let b_b = (oc_chunk * 4).max(4).next_multiple_of(64);
+            let fixed = wt_b + b_b + 64;
+            if fixed < ARENA_BYTES {
+                let per_row_in = c_in * w * 2;
+                let per_row_out = oc_chunk * w * 4;
+                let max_in_rows = (ARENA_BYTES - fixed) / (per_row_in + per_row_out).max(1);
+                if max_in_rows >= h {
+                    strip_h = h;
+                    break;
+                } else if max_in_rows >= 4 {
+                    strip_h = (max_in_rows - 2).min(h);
+                    break;
+                }
+            }
+            if oc_chunk <= 4 {
+                break;
+            }
+            oc_chunk = (oc_chunk / 2).next_multiple_of(4).max(4).min(oc_chunk - 1);
+        }
+        if strip_h == 0 || oc_chunk == 0 {
+            return (None, false);
+        }
+
+        let mut out = vec![0.0f32; c_out * spatial];
+        let mut dispatches = 0u64;
+        let has_bias = u32::from(bias.is_some());
+        let use_batch = USE_BATCH_API.load(Ordering::Relaxed);
+
+        let mut oc_start = 0usize;
+        while oc_start < c_out {
+            let oc_len = (c_out - oc_start).min(oc_chunk);
+            let wt_off = 0usize;
+            let wt_elems = oc_len * c_in * 9;
+            let wt_bytes = wt_elems * 2;
+            let b_off = wt_bytes.next_multiple_of(64);
+            let b_bytes = (oc_len * 4).max(4);
+            let inp_off = (b_off + b_bytes).next_multiple_of(64);
+
+            let t_pack = std::time::Instant::now();
+            {
+                let buf = arena.mem.as_bytes_mut();
+                let wt_src = &wt[oc_start * c_in * 9..(oc_start + oc_len) * c_in * 9];
+                pack_f32_to_f16(wt_src, &mut buf[wt_off..wt_off + wt_bytes]);
+                if let Some(bs) = bias {
+                    let b_src = &bs[oc_start..oc_start + oc_len];
+                    for (i, v) in b_src.iter().enumerate() {
+                        buf[b_off + i * 4..b_off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                    }
+                } else {
+                    buf[b_off..b_off + 4].fill(0);
+                }
+            }
+            CONV_PACK_NS.fetch_add(t_pack.elapsed().as_nanos() as u64, Ordering::Relaxed);
+
+            let mut y0 = 0usize;
+            while y0 < h {
+                let y1 = (y0 + strip_h).min(h);
+                let y_in0 = y0.saturating_sub(1);
+                let y_in1 = (y1 + 1).min(h);
+                let in_h = y_in1 - y_in0;
+                let drop_top = y0 - y_in0;
+                let keep_h = y1 - y0;
+
+                let inp_elems = c_in * in_h * w;
+                let inp_bytes = inp_elems * 2;
+                let out_off = (inp_off + inp_bytes).next_multiple_of(64);
+                let out_bytes = oc_len * in_h * w * 4;
+                if out_off + out_bytes > ARENA_BYTES {
+                    CONV_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                    return (None, false);
+                }
+
+                let t_p2 = std::time::Instant::now();
+                {
+                    let buf = arena.mem.as_bytes_mut();
+                    let row_dst_bytes = w * 2;
+                    let mut dst_pos = inp_off;
+                    for ic in 0..c_in {
+                        let base = ic * spatial + y_in0 * w;
+                        let len = in_h * w;
+                        pack_f32_to_f16(&inp[base..base + len], &mut buf[dst_pos..dst_pos + len * 2]);
+                        dst_pos += in_h * row_dst_bytes;
+                    }
+                }
+                CONV_PACK_NS.fetch_add(t_p2.elapsed().as_nanos() as u64, Ordering::Relaxed);
+
+                let t_gpu = std::time::Instant::now();
+                if let Err(rc) = arena.mem.flush(0, out_off) {
+                    super::log_event(&format!(
+                        "vae-igpu: conv3x3 flush failed rc={rc}; falling back to CPU"
+                    ));
+                    CONV_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                    return (None, false);
+                }
+                let res = if use_batch {
+                    let desc = trueos::vgpu::FluxComputeDescV1 {
+                        op: trueos::vgpu::FLUX_COMPUTE_OP_CONV3X3_F16,
+                        off0: inp_off as u64,
+                        off1: wt_off as u64,
+                        off2: b_off as u64,
+                        off3: out_off as u64,
+                        p0: c_in as u32,
+                        p1: oc_len as u32,
+                        p2: in_h as u32,
+                        p3: w as u32,
+                        p4: has_bias,
+                        ..Default::default()
+                    };
+                    match arena.dev.flux_batch_submit_v1(&arena.mem, &[desc], 0) {
+                        Ok(seq) => poll_flux_batch(arena, seq),
+                        Err(rc) => Err(rc),
+                    }
+                } else {
+                    arena.dev.flux_conv3x3_f16_v1(
+                        &arena.mem,
+                        inp_off,
+                        wt_off,
+                        b_off,
+                        out_off,
+                        c_in as u32,
+                        oc_len as u32,
+                        in_h as u32,
+                        w as u32,
+                        has_bias != 0,
+                    )
+                };
+                if let Err(rc) = res {
+                    super::log_event(&format!(
+                        "vae-igpu: conv3x3 failed rc={rc} (c_in={c_in} oc={oc_len} h={in_h} w={w}); falling back to CPU"
+                    ));
+                    CONV_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                    let fatal = rc == trueos::vgpu::ERR_DEVICE_LOST || rc == trueos::vgpu::ERR_IO;
+                    return (None, fatal);
+                }
+                if let Err(rc) = arena.mem.invalidate(out_off, out_bytes) {
+                    super::log_event(&format!(
+                        "vae-igpu: conv3x3 invalidate failed rc={rc}; falling back to CPU"
+                    ));
+                    CONV_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+                    return (None, false);
+                }
+                CONV_GPU_NS.fetch_add(t_gpu.elapsed().as_nanos() as u64, Ordering::Relaxed);
+
+                let t_cp = std::time::Instant::now();
+                let src_bytes = &arena.mem.as_bytes()[out_off..out_off + out_bytes];
+                let strip_plane_bytes = in_h * w * 4;
+                let keep_off_bytes = drop_top * w * 4;
+                let keep_bytes = keep_h * w * 4;
+                for oc in 0..oc_len {
+                    let s0 = oc * strip_plane_bytes + keep_off_bytes;
+                    let d0 = (oc_start + oc) * spatial + y0 * w;
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            src_bytes.as_ptr().add(s0),
+                            out.as_mut_ptr().add(d0).cast::<u8>(),
+                            keep_bytes,
+                        );
+                    }
+                }
+                CONV_COPY_NS.fetch_add(t_cp.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                dispatches += 1;
+                y0 = y1;
+            }
+            oc_start += oc_len;
+        }
+        CONV_CALLS.fetch_add(1, Ordering::Relaxed);
+        CONV_DISPATCHES.fetch_add(dispatches, Ordering::Relaxed);
+        if !LOGGED_FIRST_CONV_OK.swap(true, Ordering::Relaxed) {
+            super::log_event(&format!(
+                "vae-igpu: conv3x3 active c_in={c_in} c_out={c_out} {h}x{w} oc_chunk={oc_chunk} strip_h={strip_h} dispatches={dispatches}"
+            ));
+        }
+        (Some(out), false)
+    }
+
+    fn exec_q8_on_arena(
+        arena: &mut IgpuArena,
+        tiles: &[u8],
+        lhs: &[u8],
+        m: usize,
+        kb: usize,
+        n_tiles_gpu: usize,
+    ) -> (Option<Vec<f32>>, bool) {
+        let n_gpu = n_tiles_gpu * 16;
+        let lhs_off = 0usize;
+        let lhs_bytes = lhs.len();
+        let tiles_off = lhs_bytes.next_multiple_of(64);
+        let tiles_bytes = tiles.len();
+        let out_off = (tiles_off + tiles_bytes).next_multiple_of(64);
+        let out_bytes = m * n_gpu * 4;
+        if out_off + out_bytes > ARENA_BYTES {
+            return (None, false);
+        }
+
+        let t_pack = std::time::Instant::now();
+        {
+            let buf = arena.mem.as_bytes_mut();
+            buf[lhs_off..lhs_off + lhs_bytes].copy_from_slice(lhs);
+            buf[tiles_off..tiles_off + tiles_bytes].copy_from_slice(tiles);
+        }
+        Q8_PACK_NS.fetch_add(t_pack.elapsed().as_nanos() as u64, Ordering::Relaxed);
+
+        let t_gpu = std::time::Instant::now();
+        if let Err(rc) = arena.mem.flush(0, out_off) {
+            super::log_event(&format!("q8-igpu: flush failed rc={rc}; disabling q8 offload"));
+            Q8_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+            return (None, false);
+        }
+        let desc = trueos::vgpu::FluxComputeDescV1 {
+            op: trueos::vgpu::FLUX_COMPUTE_OP_Q8_MATMUL_DP4A,
+            off0: tiles_off as u64,
+            off1: lhs_off as u64,
+            off2: out_off as u64,
+            p0: m as u32,
+            p1: kb as u32,
+            p2: n_gpu as u32,
+            ..Default::default()
+        };
+        let res = match arena.dev.flux_batch_submit_v1(&arena.mem, &[desc], 0) {
+            Ok(seq) => poll_flux_batch(arena, seq),
+            Err(rc) => Err(rc),
+        };
+        if let Err(rc) = res {
+            super::log_event(&format!(
+                "q8-igpu: dp4a failed rc={rc} (m={m} kb={kb} n={n_gpu}); disabling q8 offload"
+            ));
+            Q8_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+            let fatal = rc == trueos::vgpu::ERR_DEVICE_LOST || rc == trueos::vgpu::ERR_IO;
+            return (None, fatal);
+        }
+        if let Err(rc) = arena.mem.invalidate(out_off, out_bytes) {
+            super::log_event(&format!("q8-igpu: invalidate failed rc={rc}; disabling q8 offload"));
+            Q8_DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
+            return (None, false);
+        }
+        let mut out = vec![0.0f32; m * n_gpu];
+        let src_bytes = &arena.mem.as_bytes()[out_off..out_off + out_bytes];
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                src_bytes.as_ptr(),
+                out.as_mut_ptr().cast::<u8>(),
+                out_bytes,
+            );
+        }
+        Q8_GPU_NS.fetch_add(t_gpu.elapsed().as_nanos() as u64, Ordering::Relaxed);
+        Q8_GPU_CALLS.fetch_add(1, Ordering::Relaxed);
+        Q8_GPU_TILES.fetch_add(n_tiles_gpu as u64, Ordering::Relaxed);
+        if !LOGGED_FIRST_Q8_OK.swap(true, Ordering::Relaxed) {
+            super::log_event(&format!(
+                "q8-igpu: dp4a active m={m} kb={kb} n_gpu={n_gpu} (arena={} MiB)",
+                (out_off + out_bytes).div_ceil(1024 * 1024)
+            ));
+        }
+        (Some(out), false)
+    }
+
+    fn run_conv3x3(
+        inp: &[f32],
+        weight: &[f32],
+        bias: Option<&[f32]>,
+        c_in: usize,
+        c_out: usize,
+        h: usize,
+        w: usize,
+    ) -> Option<Vec<f32>> {
+        if CONV_DISABLED_ON_ERROR.load(Ordering::Relaxed) {
+            return None;
+        }
+        let tx = WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let (reply_tx, reply_rx) = mpsc::channel();
+        tx.send(GpuJob::Conv3x3 {
+            inp_ptr: inp.as_ptr() as usize,
+            wt_ptr: weight.as_ptr() as usize,
+            bias_ptr: bias.map(|b| b.as_ptr() as usize).unwrap_or(0),
+            has_bias: bias.is_some(),
+            c_in,
+            c_out,
+            h,
+            w,
+            reply: reply_tx,
+        })
+        .ok()?;
+        reply_rx.recv().ok().flatten()
+    }
+
+    fn submit_q8_split(
+        tiles_ptr: usize,
+        lhs_ptr: usize,
+        m: usize,
+        kb: usize,
+        n_tiles_total: usize,
+    ) -> Option<(usize, usize)> {
+        if Q8_DISABLED_ON_ERROR.load(Ordering::Relaxed)
+            || !USE_BATCH_API.load(Ordering::Relaxed)
+            || ATTN_INFLIGHT.load(Ordering::Acquire) != 0
+        {
+            return None;
+        }
+        let lhs_aligned = (m * kb * 40).next_multiple_of(64);
+        let avail = ARENA_BYTES.checked_sub(lhs_aligned + 128)?;
+        let per_tile = kb * 544 + m * 16 * 4;
+        let max_tiles = avail / per_tile.max(1);
+        let n_tiles_gpu = (n_tiles_total / 4).min(max_tiles);
+        if n_tiles_gpu < 4 || n_tiles_gpu >= n_tiles_total {
+            return None;
+        }
+        if Q8_INFLIGHT
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_err()
+        {
+            return None;
+        }
+        let tx = match WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone() {
+            Some(tx) => tx,
+            None => {
+                Q8_INFLIGHT.store(false, Ordering::Release);
+                return None;
+            }
+        };
+        let (reply_tx, reply_rx) = mpsc::channel();
+        if tx
+            .send(GpuJob::Q8Matmul {
+                tiles_ptr,
+                lhs_ptr,
+                m,
+                kb,
+                n_tiles_gpu,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            Q8_INFLIGHT.store(false, Ordering::Release);
+            return None;
+        }
+        let handle = Box::into_raw(Box::new(reply_rx)) as usize;
+        Some((n_tiles_gpu, handle))
+    }
+
+    fn finish_q8_split(
+        handle: usize,
+        dst_ptr: usize,
+        m: usize,
+        n_tiles_gpu: usize,
+        n_full: usize,
+    ) -> bool {
+        let reply_rx = unsafe { Box::from_raw(handle as *mut mpsc::Receiver<Option<Vec<f32>>>) };
+        let res = reply_rx.recv().ok().flatten();
+        Q8_INFLIGHT.store(false, Ordering::Release);
+        let Some(gpu_out) = res else {
+            return false;
+        };
+        let n_gpu = n_tiles_gpu * 16;
+        if gpu_out.len() != m * n_gpu {
+            return false;
+        }
+        let dst = dst_ptr as *mut f32;
+        for row in 0..m {
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    gpu_out.as_ptr().add(row * n_gpu),
+                    dst.add(row * n_full),
+                    n_gpu,
+                );
+            }
+        }
+        true
+    }
+
     fn submit_attn_async(
         heads: usize,
         seq_len: usize,
@@ -2789,19 +3376,26 @@ mod igpu_attn {
         }
         let tx = WORKER.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
         let (reply_tx, reply_rx) = mpsc::channel();
-        tx.send(GpuJob::Async {
-            heads,
-            seq_len,
-            scale,
-            q,
-            k,
-            v,
-            reply: reply_tx,
-        })
-        .ok()?;
+        ATTN_INFLIGHT.fetch_add(1, Ordering::AcqRel);
+        if tx
+            .send(GpuJob::Async {
+                heads,
+                seq_len,
+                scale,
+                q,
+                k,
+                v,
+                reply: reply_tx,
+            })
+            .is_err()
+        {
+            ATTN_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
+            return None;
+        }
         Some(AsyncFlashAttnJob(Box::new(move || {
             let t_wait = std::time::Instant::now();
             let res = reply_rx.recv().ok().flatten();
+            ATTN_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
             PROF_WAIT_NS.fetch_add(t_wait.elapsed().as_nanos() as u64, Ordering::Relaxed);
             res
         })))
@@ -2829,6 +3423,7 @@ mod igpu_attn {
             return false;
         };
         let (reply_tx, reply_rx) = mpsc::channel();
+        ATTN_INFLIGHT.fetch_add(1, Ordering::AcqRel);
         if tx
             .send(GpuJob::Sync {
                 heads,
@@ -2843,10 +3438,12 @@ mod igpu_attn {
             })
             .is_err()
         {
+            ATTN_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
             return false;
         }
         let t_wait = std::time::Instant::now();
         let ok = reply_rx.recv().unwrap_or(false);
+        ATTN_INFLIGHT.fetch_sub(1, Ordering::AcqRel);
         PROF_WAIT_NS.fetch_add(t_wait.elapsed().as_nanos() as u64, Ordering::Relaxed);
         ok
     }

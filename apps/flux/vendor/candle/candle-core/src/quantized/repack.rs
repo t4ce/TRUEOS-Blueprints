@@ -48,6 +48,63 @@ pub fn external_range_runner() -> Option<ExternalRangeRunner> {
     }
 }
 
+/// Optional async offload hook for splitting a contiguous `[0..n_tiles_gpu)`
+/// column-tile prefix of a `Q8_0` matmul (`TileQ8_0`, 544 B/tile; `ActQ8_0`,
+/// 40 B/block) onto an external accelerator while CPU workers run the suffix.
+/// Returns `(n_tiles_gpu, handle)` if submitted asynchronously, or `None` to
+/// run the full matmul on CPU.
+pub type ExternalQ8SubmitFn = fn(
+    tiles_ptr: usize,
+    lhs_ptr: usize,
+    m: usize,
+    kb: usize,
+    n_tiles_total: usize,
+) -> Option<(usize, usize)>;
+
+/// Waits for a previously submitted `Q8_0` slice and copies columns
+/// `[0..n_tiles_gpu * 16)` into row-major `dst_ptr` (stride `n_full`).
+/// Returns `true` on success, `false` if the caller must recompute that prefix.
+pub type ExternalQ8FinishFn = fn(
+    handle: usize,
+    dst_ptr: usize,
+    m: usize,
+    n_tiles_gpu: usize,
+    n_full: usize,
+) -> bool;
+
+static EXTERNAL_Q8_SUBMIT: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+static EXTERNAL_Q8_FINISH: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+
+pub fn set_external_q8_split_runner(
+    hooks: Option<(ExternalQ8SubmitFn, ExternalQ8FinishFn)>,
+) {
+    match hooks {
+        Some((sub, fin)) => {
+            EXTERNAL_Q8_SUBMIT.store(sub as *mut (), Ordering::Release);
+            EXTERNAL_Q8_FINISH.store(fin as *mut (), Ordering::Release);
+        }
+        None => {
+            EXTERNAL_Q8_SUBMIT.store(std::ptr::null_mut(), Ordering::Release);
+            EXTERNAL_Q8_FINISH.store(std::ptr::null_mut(), Ordering::Release);
+        }
+    }
+}
+
+pub fn external_q8_split_runner() -> Option<(ExternalQ8SubmitFn, ExternalQ8FinishFn)> {
+    let sub = EXTERNAL_Q8_SUBMIT.load(Ordering::Acquire);
+    let fin = EXTERNAL_Q8_FINISH.load(Ordering::Acquire);
+    if sub.is_null() || fin.is_null() {
+        None
+    } else {
+        Some(unsafe {
+            (
+                std::mem::transmute::<*mut (), ExternalQ8SubmitFn>(sub),
+                std::mem::transmute::<*mut (), ExternalQ8FinishFn>(fin),
+            )
+        })
+    }
+}
+
 use std::sync::atomic::AtomicU64;
 
 static Q8_QUANT_NS: AtomicU64 = AtomicU64::new(0);

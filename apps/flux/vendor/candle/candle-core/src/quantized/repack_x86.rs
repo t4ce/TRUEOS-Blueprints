@@ -1545,6 +1545,7 @@ struct Q8MatmulHeapCtx {
     n: usize,
     m_units: usize,
     n_tiles: usize,
+    nt_offset: usize,
     panel_m: usize,
     lv: X86Level,
 }
@@ -1591,7 +1592,8 @@ fn run_q8_matmul_heap_range(ctx_ptr: usize, range: std::ops::Range<usize>) {
         unsafe { std::slice::from_raw_parts(ctx.lhs_ptr as *const ActQ8_0, ctx.lhs_len) };
     let dst_ptr = ctx.dst_ptr as *mut f32;
     for unit in range {
-        let (nt, mu) = decode_q8_unit(unit, ctx.m_units, ctx.n_tiles, ctx.panel_m);
+        let (nt_rel, mu) = decode_q8_unit(unit, ctx.m_units, ctx.n_tiles, ctx.panel_m);
+        let nt = ctx.nt_offset + nt_rel;
         let m0 = mu * Q8_MT_STEP;
         let mt = (ctx.m - m0).min(Q8_MT_STEP);
         unsafe {
@@ -1646,6 +1648,28 @@ pub(crate) fn matmul_q8_0_tiles_kslice(
         let dst_ptr = dst.as_mut_ptr() as usize;
         if total_units >= 64 && crate::utils::barrier_pool().n_workers() == 0 {
             if let Some(runner) = super::repack::external_range_runner() {
+                let mut gpu_job: Option<(usize, usize, super::repack::ExternalQ8FinishFn)> = None;
+                if kb_start == 0 && kb_sub == kb_full && m >= 256 && n_tiles >= 32 {
+                    if let Some((submit_q8, finish_q8)) = super::repack::external_q8_split_runner() {
+                        if let Some((n_gpu, handle)) = submit_q8(
+                            tiles.as_ptr() as usize,
+                            lhs_q.as_ptr() as usize,
+                            m,
+                            kb_full,
+                            n_tiles,
+                        ) {
+                            if n_gpu > 0 && n_gpu < n_tiles {
+                                gpu_job = Some((n_gpu, handle, finish_q8));
+                            } else {
+                                let _ = finish_q8(handle, dst_ptr, m, 0, n);
+                            }
+                        }
+                    }
+                }
+                let nt_offset = gpu_job.map(|(n_gpu, _, _)| n_gpu).unwrap_or(0);
+                let cpu_n_tiles = n_tiles - nt_offset;
+                let cpu_panel_m = q8_panel_m_units(m_units, kb_sub);
+                let cpu_units = cpu_n_tiles * m_units;
                 let ctx = Box::new(Q8MatmulHeapCtx {
                     tiles_ptr: tiles.as_ptr() as usize,
                     tiles_len: tiles.len(),
@@ -1658,13 +1682,39 @@ pub(crate) fn matmul_q8_0_tiles_kslice(
                     m,
                     n,
                     m_units,
-                    n_tiles,
-                    panel_m,
+                    n_tiles: cpu_n_tiles,
+                    nt_offset,
+                    panel_m: cpu_panel_m,
                     lv,
                 });
                 let ctx_ptr = (&*ctx as *const Q8MatmulHeapCtx) as usize;
-                runner(total_units, ctx_ptr, run_q8_matmul_heap_range);
+                runner(cpu_units, ctx_ptr, run_q8_matmul_heap_range);
                 drop(ctx);
+                if let Some((n_gpu, handle, finish_q8)) = gpu_job {
+                    if !finish_q8(handle, dst_ptr, m, n_gpu, n) {
+                        let fb_units = n_gpu * m_units;
+                        let fb_ctx = Box::new(Q8MatmulHeapCtx {
+                            tiles_ptr: tiles.as_ptr() as usize,
+                            tiles_len: tiles.len(),
+                            lhs_ptr: lhs_q.as_ptr() as usize,
+                            lhs_len: lhs_q.len(),
+                            dst_ptr,
+                            kb_full,
+                            kb_start,
+                            kb_sub,
+                            m,
+                            n,
+                            m_units,
+                            n_tiles: n_gpu,
+                            nt_offset: 0,
+                            panel_m,
+                            lv,
+                        });
+                        let fb_ptr = (&*fb_ctx as *const Q8MatmulHeapCtx) as usize;
+                        runner(fb_units, fb_ptr, run_q8_matmul_heap_range);
+                        drop(fb_ctx);
+                    }
+                }
                 super::repack::record_q8_matmul(t0.elapsed().as_nanos() as u64, total_units as u64);
                 return;
             }

@@ -1,6 +1,39 @@
 //! Convolution Layers.
 use crate::BatchNorm;
-use candle::{conv::CudnnFwdAlgo, Result, Tensor};
+use candle::{conv::CudnnFwdAlgo, DType, Result, Tensor};
+use std::sync::atomic::{AtomicPtr, Ordering};
+
+/// Optional external accelerator hook for `3x3`, `stride=1`, `pad=1`,
+/// `dilation=1`, `groups=1`, `batch=1`, `F32` convolutions (e.g. UHD 770 iGPU).
+pub type ExternalConv3x3Runner = fn(
+    inp: &[f32],
+    weight: &[f32],
+    bias: Option<&[f32]>,
+    c_in: usize,
+    c_out: usize,
+    h: usize,
+    w: usize,
+) -> Option<Vec<f32>>;
+
+static EXTERNAL_CONV3X3_RUNNER: AtomicPtr<()> = AtomicPtr::new(std::ptr::null_mut());
+
+pub fn set_external_conv3x3_runner(runner: Option<ExternalConv3x3Runner>) {
+    let ptr = match runner {
+        Some(f) => f as *mut (),
+        None => std::ptr::null_mut(),
+    };
+    EXTERNAL_CONV3X3_RUNNER.store(ptr, Ordering::Release);
+}
+
+#[inline]
+fn external_conv3x3_runner() -> Option<ExternalConv3x3Runner> {
+    let ptr = EXTERNAL_CONV3X3_RUNNER.load(Ordering::Acquire);
+    if ptr.is_null() {
+        None
+    } else {
+        Some(unsafe { std::mem::transmute::<*mut (), ExternalConv3x3Runner>(ptr) })
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Conv1dConfig {
@@ -216,6 +249,74 @@ impl Conv2d {
 
 impl crate::Module for Conv2d {
     fn forward(&self, x: &Tensor) -> Result<Tensor> {
+        if self.config.padding == 1
+            && self.config.stride == 1
+            && self.config.dilation == 1
+            && self.config.groups == 1
+            && x.dtype() == DType::F32
+            && self.weight.dtype() == DType::F32
+            && x.device().is_cpu()
+        {
+            if let Some(runner) = external_conv3x3_runner() {
+                if let (Ok((b, c_in, h, w)), Ok((c_out, w_cin, kh, kw))) =
+                    (x.dims4(), self.weight.dims4())
+                {
+                    if b == 1 && kh == 3 && kw == 3 && w_cin == c_in && c_in >= 16 && h * w >= 1024
+                    {
+                        let x_c = x.contiguous()?;
+                        let w_c = self.weight.contiguous()?;
+                        let b_c = match &self.bias {
+                            Some(b) if b.dtype() == DType::F32 => Some(b.contiguous()?),
+                            Some(_) => None,
+                            None => None,
+                        };
+                        let bias_ok = self.bias.is_none() || b_c.is_some();
+                        if bias_ok {
+                            let (xs, xl) = x_c.storage_and_layout();
+                            let (ws, wl) = w_c.storage_and_layout();
+                            let b_lock = b_c.as_ref().map(|t| t.storage_and_layout());
+                            let out_opt = match (
+                                (&*xs, xl.contiguous_offsets()),
+                                (&*ws, wl.contiguous_offsets()),
+                            ) {
+                                (
+                                    (candle::Storage::Cpu(candle::CpuStorage::F32(xb)), Some((x0, x1))),
+                                    (candle::Storage::Cpu(candle::CpuStorage::F32(wb)), Some((w0, w1))),
+                                ) => {
+                                    let bias_slice = match &b_lock {
+                                        Some((bs, bl)) => match (&**bs, bl.contiguous_offsets()) {
+                                            (
+                                                candle::Storage::Cpu(candle::CpuStorage::F32(bb)),
+                                                Some((b0, b1)),
+                                            ) => Some(&bb[b0..b1]),
+                                            _ => None,
+                                        },
+                                        None => None,
+                                    };
+                                    if b_lock.is_none() || bias_slice.is_some() {
+                                        runner(
+                                            &xb[x0..x1],
+                                            &wb[w0..w1],
+                                            bias_slice,
+                                            c_in,
+                                            c_out,
+                                            h,
+                                            w,
+                                        )
+                                    } else {
+                                        None
+                                    }
+                                }
+                                _ => None,
+                            };
+                            if let Some(out_vec) = out_opt {
+                                return Tensor::from_vec(out_vec, (1, c_out, h, w), x.device());
+                            }
+                        }
+                    }
+                }
+            }
+        }
         let x = x.conv2d_with_algo(
             &self.weight,
             self.config.padding,
