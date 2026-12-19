@@ -10,8 +10,10 @@ name = "mic_stt"
 path = "main.rs"
 
 [dependencies]
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
 memmap2 = "=0.9.11"
 oxiwhisper = { path = "../../vendor/oxiwhisper-0.1.2", default-features = false }
+ratatui = { path = "../../vendor/ratatui/ratatui", version = "0.30.2", default-features = false, features = ["crossterm_0_29", "all-widgets", "layout-cache", "underline-color"] }
 trueos = { path = "../../api" }
 
 [target.'cfg(any(target_os = "trueos", target_os = "zkvm"))'.dependencies]
@@ -21,6 +23,7 @@ tokio = { version = "=1.54.1", default-features = false, features = ["native-net
 [patch.crates-io]
 crossbeam-deque = { path = "../../vendor/crossbeam-deque-0.8.6" }
 crossbeam-utils = { path = "../../../TRUEOS/vendor/crossbeam-utils-0.8.21" }
+crossterm = { path = "../../../TRUEOS-Buildins/vendor/crossterm-0.29.0-trueos" }
 getrandom_04 = { package = "getrandom", path = "../../../TRUEOS/vendor/getrandom-0.4.3" }
 mio = { path = "../../../TRUEOS/vendor/mio-1.2.0" }
 rayon = { path = "../../vendor/rayon" }

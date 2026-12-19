@@ -1,12 +1,26 @@
 use std::{
     env, fs,
-    io::{self, Read, Write},
+    io::{self, Write},
     net::UdpSocket,
     path::Path,
     time::Duration,
 };
 
+use crossterm::{
+    cursor::{Hide, Show},
+    event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
+    execute,
+    terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
+};
 use oxiwhisper::{InferenceBuffer, TranscribeOptions, WhisperModel};
+use ratatui::{
+    Frame, Terminal,
+    backend::CrosstermBackend,
+    layout::{Constraint, Direction, Layout},
+    style::{Color, Modifier, Style},
+    text::{Line, Span},
+    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
+};
 use trueos::logl::{self, level};
 
 const RTP_PORT: u16 = 5004;
@@ -213,183 +227,377 @@ fn model_path_candidates() -> Vec<String> {
     paths
 }
 
-fn render_tui(
-    sources: &[Box<dyn MicSource>],
-    selected: usize,
-    running: bool,
-    model_status: &str,
-    buffered_samples: usize,
-    lines: &[String],
-    status_note: &str,
-) {
-    let mut out = io::stdout();
-    // Clear screen & home cursor
-    let _ = write!(out, "\x1b[2J\x1b[H");
-    let _ = writeln!(out, "=== MicStt (TRUEOS) ===");
-    let _ = writeln!(
-        out,
-        "State: {} | Model: {} | Buffer: {}ms/{}ms",
-        if running { "RECORDING" } else { "STOPPED" },
-        model_status,
-        (buffered_samples as u64 * 1000) / WHISPER_SAMPLE_RATE as u64,
-        FLUSH_SECONDS as u64 * 1000,
-    );
-    let _ = writeln!(out, "Sources (Tab to switch, Space/s to start/stop, q to quit):");
-    for (idx, src) in sources.iter().enumerate() {
-        let marker = if idx == selected { ">" } else { " " };
-        let _ = writeln!(out, "  {marker} {}", src.name());
+struct ScreenGuard;
+impl ScreenGuard {
+    fn enter() -> io::Result<Self> {
+        terminal::enable_raw_mode()?;
+        execute!(io::stdout(), EnterAlternateScreen, Hide)?;
+        Ok(Self)
     }
-    let _ = writeln!(out, "------------------------------------------------------------");
-    if lines.is_empty() {
-        let _ = writeln!(out, "(transcript output will appear here)");
-    } else {
-        for line in lines {
-            let _ = writeln!(out, "{line}");
-        }
+}
+impl Drop for ScreenGuard {
+    fn drop(&mut self) {
+        let mut out = io::stdout();
+        let _ = execute!(out, Show, LeaveAlternateScreen);
+        let _ = out.flush();
+        let _ = terminal::disable_raw_mode();
     }
-    let _ = writeln!(out, "------------------------------------------------------------");
-    if !status_note.is_empty() {
-        let _ = writeln!(out, "{status_note}");
-    }
-    let _ = out.flush();
 }
 
-fn main() {
-    logl::log(level::INFO, "mic_stt: start");
+fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        let mut out = io::stdout();
+        let _ = execute!(out, Show, LeaveAlternateScreen);
+        let _ = out.flush();
+        let _ = terminal::disable_raw_mode();
+        default_hook(info);
+    }));
+}
 
-    let mut sources: Vec<Box<dyn MicSource>> = vec![
-        Box::new(VmicSource::new("vmic: default (pending vlayer)")),
-        Box::new(VmicSource::new("vmic: hda line-in (pending vlayer)")),
-        Box::new(RtpUdpSource::new()),
-    ];
-    let mut selected: usize = 0;
-    let mut running = false;
-    let mut pcm_buf: Vec<i16> = Vec::with_capacity(FLUSH_SAMPLES_16K);
-    let mut transcript_lines: Vec<String> = Vec::new();
-    let mut status_note = String::new();
+struct App {
+    sources: Vec<Box<dyn MicSource>>,
+    selected: usize,
+    running: bool,
+    pcm_buf: Vec<i16>,
+    transcript_lines: Vec<String>,
+    status_note: String,
+    transcriber: Option<WhisperTranscriber>,
+}
 
-    let mut transcriber = match WhisperTranscriber::try_load() {
-        Ok(t) => {
-            status_note = "Whisper model loaded.".into();
-            Some(t)
+impl App {
+    fn new() -> Self {
+        let sources: Vec<Box<dyn MicSource>> = vec![
+            Box::new(VmicSource::new("vmic: default (pending vlayer)")),
+            Box::new(VmicSource::new("vmic: hda line-in (pending vlayer)")),
+            Box::new(RtpUdpSource::new()),
+        ];
+        let (transcriber, status_note) = match WhisperTranscriber::try_load() {
+            Ok(t) => (Some(t), "Whisper model loaded.".into()),
+            Err(e) => (None, format!("Whisper unavailable: {e}")),
+        };
+        Self {
+            sources,
+            selected: 0,
+            running: false,
+            pcm_buf: Vec::with_capacity(FLUSH_SAMPLES_16K),
+            transcript_lines: Vec::new(),
+            status_note,
+            transcriber,
         }
-        Err(e) => {
-            status_note = format!("Whisper unavailable: {e}");
-            None
+    }
+
+    fn model_label(&self) -> &'static str {
+        if self.transcriber.is_some() {
+            "ready"
+        } else {
+            "missing"
         }
-    };
+    }
 
-    let model_label = if transcriber.is_some() {
-        "ready"
-    } else {
-        "missing"
-    };
+    fn stop_active(&mut self) {
+        if self.running {
+            self.sources[self.selected].stop();
+            self.running = false;
+        }
+    }
 
-    render_tui(
-        &sources,
-        selected,
-        running,
-        model_label,
-        pcm_buf.len(),
-        &transcript_lines,
-        &status_note,
-    );
-
-    let mut stdin = io::stdin();
-    let mut key = [0u8; 1];
-
-    loop {
-        let mut dirty = false;
-
-        if running {
-            match sources[selected].poll_pcm_16k(&mut pcm_buf) {
-                Ok(n) if n > 0 => dirty = true,
-                Ok(_) => {}
+    fn toggle_capture(&mut self) {
+        if self.running {
+            self.sources[self.selected].stop();
+            self.running = false;
+            self.status_note = "Stopped.".into();
+        } else {
+            match self.sources[self.selected].start() {
+                Ok(()) => {
+                    self.running = true;
+                    self.pcm_buf.clear();
+                    self.status_note = format!("Listening on {}", self.sources[self.selected].name());
+                }
                 Err(e) => {
-                    status_note = format!("capture error: {e}");
-                    sources[selected].stop();
-                    running = false;
-                    dirty = true;
+                    self.status_note = format!("Start failed: {e}");
                 }
             }
+        }
+    }
 
-            if pcm_buf.len() >= FLUSH_SAMPLES_16K {
-                if let Some(t) = transcriber.as_mut() {
-                    match t.transcribe_16k(&pcm_buf) {
-                        Ok(text) => {
-                            let trimmed = text.trim();
-                            if !trimmed.is_empty() {
-                                transcript_lines.push(trimmed.to_string());
-                                if transcript_lines.len() > MAX_TRANSCRIPT_LINES {
-                                    transcript_lines.remove(0);
-                                }
-                            }
-                            status_note = "transcribed window".into();
-                        }
-                        Err(e) => status_note = format!("stt error: {e}"),
-                    }
-                } else {
-                    status_note = "window full (no whisper model)".into();
-                }
-                pcm_buf.clear();
+    fn select_source(&mut self, index: usize) {
+        let next = index % self.sources.len();
+        if next != self.selected {
+            self.stop_active();
+            self.selected = next;
+            self.status_note = format!("Selected {}", self.sources[self.selected].name());
+        }
+    }
+
+    fn poll_audio(&mut self) -> bool {
+        if !self.running {
+            return false;
+        }
+        let mut dirty = false;
+        match self.sources[self.selected].poll_pcm_16k(&mut self.pcm_buf) {
+            Ok(n) if n > 0 => dirty = true,
+            Ok(_) => {}
+            Err(e) => {
+                self.status_note = format!("Capture error: {e}");
+                self.sources[self.selected].stop();
+                self.running = false;
                 dirty = true;
             }
         }
 
-        // Simple blocking-free poll would require raw termios; read 1 byte when available.
-        // Kept minimal for initial pack/bring-up.
-        if let Ok(1) = stdin.read(&mut key) {
-            match key[0] {
-                b'q' | b'Q' => {
-                    sources[selected].stop();
-                    break;
-                }
-                b'\t' => {
-                    if running {
-                        sources[selected].stop();
-                        running = false;
-                    }
-                    selected = (selected + 1) % sources.len();
-                    status_note = format!("selected {}", sources[selected].name());
-                    dirty = true;
-                }
-                b' ' | b's' | b'S' => {
-                    if running {
-                        sources[selected].stop();
-                        running = false;
-                        status_note = "stopped".into();
-                    } else {
-                        match sources[selected].start() {
-                            Ok(()) => {
-                                running = true;
-                                pcm_buf.clear();
-                                status_note = format!("listening on {}", sources[selected].name());
-                            }
-                            Err(e) => {
-                                status_note = format!("start failed: {e}");
+        if self.pcm_buf.len() >= FLUSH_SAMPLES_16K {
+            if let Some(t) = self.transcriber.as_mut() {
+                match t.transcribe_16k(&self.pcm_buf) {
+                    Ok(text) => {
+                        let trimmed = text.trim();
+                        if !trimmed.is_empty() {
+                            self.transcript_lines.push(trimmed.to_string());
+                            if self.transcript_lines.len() > MAX_TRANSCRIPT_LINES {
+                                self.transcript_lines.remove(0);
                             }
                         }
+                        self.status_note = "Transcribed window.".into();
                     }
+                    Err(e) => self.status_note = format!("STT error: {e}"),
+                }
+            } else {
+                self.status_note = "Window full (no Whisper model).".into();
+            }
+            self.pcm_buf.clear();
+            dirty = true;
+        }
+        dirty
+    }
+}
+
+fn render(frame: &mut Frame, app: &App) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .margin(1)
+        .constraints([
+            Constraint::Length(3),
+            Constraint::Length(app.sources.len() as u16 + 2),
+            Constraint::Length(3),
+            Constraint::Min(6),
+            Constraint::Length(3),
+        ])
+        .split(frame.area());
+
+    let (state_label, state_color) = if app.running {
+        ("RECORDING", Color::Green)
+    } else {
+        ("STOPPED", Color::Yellow)
+    };
+    let model_color = if app.transcriber.is_some() {
+        Color::Green
+    } else {
+        Color::Red
+    };
+    let header_line = Line::from(vec![
+        Span::raw("  State: "),
+        Span::styled(
+            state_label,
+            Style::default().fg(state_color).add_modifier(Modifier::BOLD),
+        ),
+        Span::raw("  |  Model: "),
+        Span::styled(app.model_label(), Style::default().fg(model_color)),
+        Span::raw("  |  Space/s/Enter start/stop · Tab/↑↓ source · c clear · F10 park · q quit"),
+    ]);
+    frame.render_widget(
+        Paragraph::new(header_line).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" TRUEOS MicStt "),
+        ),
+        chunks[0],
+    );
+
+    let items: Vec<ListItem> = app
+        .sources
+        .iter()
+        .map(|s| ListItem::new(Line::from(s.name())))
+        .collect();
+    let mut list_state = ListState::default().with_selected(Some(app.selected));
+    let source_list = List::new(items)
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(" Audio Sources "),
+        )
+        .highlight_style(
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD),
+        )
+        .highlight_symbol("> ");
+    frame.render_stateful_widget(source_list, chunks[1], &mut list_state);
+
+    let buf_ms = (app.pcm_buf.len() as u64 * 1000) / WHISPER_SAMPLE_RATE as u64;
+    let total_ms = FLUSH_SECONDS as u64 * 1000;
+    let pct = ((app.pcm_buf.len() as u64 * 100) / FLUSH_SAMPLES_16K as u64).min(100) as u16;
+    let gauge_color = if app.running {
+        Color::Green
+    } else {
+        Color::DarkGray
+    };
+    frame.render_widget(
+        Gauge::default()
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Capture Buffer "),
+            )
+            .gauge_style(Style::default().fg(gauge_color))
+            .percent(pct)
+            .label(format!("{buf_ms}ms / {total_ms}ms")),
+        chunks[2],
+    );
+
+    let transcript_text: Vec<Line> = if app.transcript_lines.is_empty() {
+        vec![Line::from(Span::styled(
+            "(transcript output will appear here)",
+            Style::default().fg(Color::DarkGray),
+        ))]
+    } else {
+        app.transcript_lines
+            .iter()
+            .map(|l| Line::from(l.as_str()))
+            .collect()
+    };
+    frame.render_widget(
+        Paragraph::new(transcript_text)
+            .wrap(Wrap { trim: false })
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Transcript "),
+            ),
+        chunks[3],
+    );
+
+    frame.render_widget(
+        Paragraph::new(format!("  {}", app.status_note)).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Status "),
+        ),
+        chunks[4],
+    );
+}
+
+fn interact(
+    terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
+    app: &mut App,
+) -> io::Result<bool> {
+    let mut dirty = true;
+    loop {
+        if app.poll_audio() {
+            dirty = true;
+        }
+        if dirty {
+            terminal.draw(|f| render(f, app))?;
+            dirty = false;
+        }
+        if event::poll(Duration::from_millis(50))? {
+            match event::read()? {
+                Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
+                    {
+                        return Ok(false);
+                    }
+                    match key.code {
+                        KeyCode::F(10) => return Ok(true),
+                        KeyCode::Char('q') | KeyCode::Char('Q') | KeyCode::Esc => return Ok(false),
+                        KeyCode::Tab | KeyCode::Down | KeyCode::Char('j') => {
+                            app.select_source(app.selected + 1);
+                            dirty = true;
+                        }
+                        KeyCode::BackTab | KeyCode::Up | KeyCode::Char('k') => {
+                            let prev = if app.selected == 0 {
+                                app.sources.len() - 1
+                            } else {
+                                app.selected - 1
+                            };
+                            app.select_source(prev);
+                            dirty = true;
+                        }
+                        KeyCode::Char(' ')
+                        | KeyCode::Char('s')
+                        | KeyCode::Char('S')
+                        | KeyCode::Enter => {
+                            app.toggle_capture();
+                            dirty = true;
+                        }
+                        KeyCode::Char('c') | KeyCode::Char('C') => {
+                            app.transcript_lines.clear();
+                            app.status_note = "Transcript cleared.".into();
+                            dirty = true;
+                        }
+                        _ => {}
+                    }
+                }
+                Event::Resize(_, _) => {
+                    terminal.clear()?;
                     dirty = true;
                 }
                 _ => {}
             }
         }
-
-        if dirty {
-            render_tui(
-                &sources,
-                selected,
-                running,
-                model_label,
-                pcm_buf.len(),
-                &transcript_lines,
-                &status_note,
-            );
-        }
-
-        std::thread::sleep(Duration::from_millis(25));
     }
+}
 
+fn run() -> io::Result<()> {
+    #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+    let mut lease = trueos::vshell::terminal_initial_lease()
+        .map_err(|e| io::Error::other(e.to_string()))?;
+
+    let mut app = App::new();
+
+    loop {
+        let park = (|| -> io::Result<bool> {
+            let _guard = ScreenGuard::enter()?;
+            let mut terminal = Terminal::new(CrosstermBackend::new(io::stdout()))?;
+            terminal.clear()?;
+            terminal.draw(|f| render(f, &app))?;
+
+            #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+            lease
+                .acknowledge_ready()
+                .map_err(|e| io::Error::other(e.to_string()))?;
+
+            interact(&mut terminal, &mut app)
+        })();
+
+        #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+        let ticket = lease
+            .release_to_shell()
+            .map_err(|e| io::Error::other(e.to_string()))?;
+
+        let should_park = park?;
+        #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+        if should_park {
+            lease = ticket
+                .wait_for_reentry()
+                .map_err(|e| io::Error::other(e.to_string()))?;
+            continue;
+        }
+        #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
+        let _ = should_park;
+        app.stop_active();
+        return Ok(());
+    }
+}
+
+fn main() {
+    install_panic_hook();
+    logl::log(level::INFO, "mic_stt: start");
+    if let Err(err) = run() {
+        logl::log(level::WARN, format!("mic_stt: error: {err}").as_str());
+        eprintln!("mic_stt: {err}");
+        std::process::exit(1);
+    }
     logl::log(level::INFO, "mic_stt: exit");
 }
