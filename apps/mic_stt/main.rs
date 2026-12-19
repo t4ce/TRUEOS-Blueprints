@@ -1,7 +1,6 @@
 use std::{
     env, fs,
     io::{self, Write},
-    net::UdpSocket,
     path::Path,
     time::Duration,
 };
@@ -23,19 +22,15 @@ use ratatui::{
 };
 use trueos::logl::{self, level};
 
-const RTP_PORT: u16 = 5004;
-const RTP_PAYLOAD_TYPE: u8 = 96;
-const RTP_SAMPLE_RATE: u32 = 48_000;
 const WHISPER_SAMPLE_RATE: usize = 16_000;
 const FLUSH_SECONDS: u32 = 12;
 const FLUSH_SAMPLES_16K: usize = WHISPER_SAMPLE_RATE * FLUSH_SECONDS as usize;
-const UDP_BUFFER_BYTES: usize = 2048;
 const MAX_TRANSCRIPT_LINES: usize = 12;
 
-/// Generic microphone source abstraction so future `vlayer` `vmic` backends
+/// Generic microphone source abstraction so future `vmic` backends
 /// (Intel HDA line-in, USB mic, ESP32 remote mic) look identical to STT.
 trait MicSource {
-    fn name(&self) -> &'static str;
+    fn name(&self) -> &str;
     fn start(&mut self) -> Result<(), String>;
     fn stop(&mut self);
     /// Pull any available 16 kHz mono i16 PCM samples into `out`.
@@ -43,38 +38,100 @@ trait MicSource {
     fn is_running(&self) -> bool;
 }
 
-/// Placeholder for the future `vlayer` `vmic` kernel API.
+fn vmic_read_bytes(path: &[u8]) -> Result<Vec<u8>, i32> {
+    trueos::async_fs::block_on(trueos::async_fs::read_file(path))
+}
+
+fn vmic_error_text(code: i32) -> &'static str {
+    match code {
+        -2 => "mic I/O error",
+        -3 => "mic buffer out of space",
+        -4 => "invalid vmic request",
+        -8 => "mic disconnected / unavailable",
+        -9 => "mic busy (held by another app)",
+        -19 => "mic permission denied",
+        _ => "vmic request failed",
+    }
+}
+
+/// Kernel `vFile:vmic/` microphone source (48 kHz stereo s16le -> 16 kHz mono).
 struct VmicSource {
-    label: &'static str,
+    label: String,
+    open_path: Vec<u8>,
     running: bool,
+    sample_accum: usize,
 }
 
 impl VmicSource {
-    fn new(label: &'static str) -> Self {
+    fn new(label: impl Into<String>, source_id: &str) -> Self {
+        let open_path = if source_id == "default" {
+            b"vFile:vmic/open".to_vec()
+        } else {
+            format!("vFile:vmic/open/{source_id}").into_bytes()
+        };
         Self {
-            label,
+            label: label.into(),
+            open_path,
             running: false,
+            sample_accum: 0,
         }
     }
 }
 
 impl MicSource for VmicSource {
-    fn name(&self) -> &'static str {
-        self.label
+    fn name(&self) -> &str {
+        &self.label
     }
 
     fn start(&mut self) -> Result<(), String> {
+        if self.running {
+            return Ok(());
+        }
+        vmic_read_bytes(&self.open_path)
+            .map_err(|code| format!("{} (code {code})", vmic_error_text(code)))?;
         self.running = true;
+        self.sample_accum = 0;
         Ok(())
     }
 
     fn stop(&mut self) {
-        self.running = false;
+        if self.running {
+            let _ = vmic_read_bytes(b"vFile:vmic/close");
+            self.running = false;
+        }
     }
 
-    fn poll_pcm_16k(&mut self, _out: &mut Vec<i16>) -> Result<usize, String> {
-        // Wired once vlayer exposes the vmic PCM capture shim.
-        Ok(0)
+    fn poll_pcm_16k(&mut self, out: &mut Vec<i16>) -> Result<usize, String> {
+        if !self.running {
+            return Ok(0);
+        }
+        let mut pushed = 0usize;
+        // Drain up to 8 chunks (~160 ms) per tick so the TUI stays responsive.
+        for _ in 0..8 {
+            let bytes = match vmic_read_bytes(b"vFile:vmic/read") {
+                Ok(b) => b,
+                Err(code) => {
+                    self.running = false;
+                    return Err(format!("{} (code {code})", vmic_error_text(code)));
+                }
+            };
+            if bytes.is_empty() {
+                break;
+            }
+            // Wire format: 48 kHz stereo signed 16-bit little-endian -> 16 kHz mono.
+            let mut i = 0usize;
+            while i + 3 < bytes.len() {
+                let l = i16::from_le_bytes([bytes[i], bytes[i + 1]]) as i32;
+                let r = i16::from_le_bytes([bytes[i + 2], bytes[i + 3]]) as i32;
+                if self.sample_accum % 3 == 0 {
+                    out.push(((l + r) / 2) as i16);
+                    pushed += 1;
+                }
+                self.sample_accum = self.sample_accum.wrapping_add(1);
+                i += 4;
+            }
+        }
+        Ok(pushed)
     }
 
     fn is_running(&self) -> bool {
@@ -82,97 +139,33 @@ impl MicSource for VmicSource {
     }
 }
 
-/// Legacy RTP/UDP L16 stereo 48 kHz source (for ESP32 mic fallback).
-struct RtpUdpSource {
-    socket: Option<UdpSocket>,
-    buf: [u8; UDP_BUFFER_BYTES],
-    sample_accum: usize,
-}
-
-impl RtpUdpSource {
-    fn new() -> Self {
-        Self {
-            socket: None,
-            buf: [0u8; UDP_BUFFER_BYTES],
-            sample_accum: 0,
-        }
+impl Drop for VmicSource {
+    fn drop(&mut self) {
+        self.stop();
     }
 }
 
-impl MicSource for RtpUdpSource {
-    fn name(&self) -> &'static str {
-        "rtp-udp (esp32 :5004)"
-    }
-
-    fn start(&mut self) -> Result<(), String> {
-        if self.socket.is_some() {
-            return Ok(());
-        }
-        let addr = format!("0.0.0.0:{RTP_PORT}");
-        let sock = UdpSocket::bind(&addr).map_err(|e| format!("bind {addr}: {e}"))?;
-        sock.set_nonblocking(true)
-            .map_err(|e| format!("nonblocking: {e}"))?;
-        self.socket = Some(sock);
-        Ok(())
-    }
-
-    fn stop(&mut self) {
-        self.socket = None;
-    }
-
-    fn poll_pcm_16k(&mut self, out: &mut Vec<i16>) -> Result<usize, String> {
-        let Some(sock) = self.socket.as_ref() else {
-            return Ok(0);
-        };
-        let mut pushed = 0usize;
-        loop {
-            match sock.recv_from(&mut self.buf) {
-                Ok((len, _)) => {
-                    if let Some(payload) = parse_rtp_payload(&self.buf[..len]) {
-                        // L16 big-endian stereo @ 48 kHz -> mono @ 16 kHz (3:1 decimation)
-                        let mut i = 0usize;
-                        while i + 3 < payload.len() {
-                            let l = i16::from_be_bytes([payload[i], payload[i + 1]]) as i32;
-                            let r = i16::from_be_bytes([payload[i + 2], payload[i + 3]]) as i32;
-                            if self.sample_accum % 3 == 0 {
-                                out.push(((l + r) / 2) as i16);
-                                pushed += 1;
-                            }
-                            self.sample_accum = self.sample_accum.wrapping_add(1);
-                            i += 4;
-                        }
-                    }
-                }
-                Err(ref e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(e) => return Err(format!("recv_from: {e}")),
+fn discover_vmic_sources() -> Vec<Box<dyn MicSource>> {
+    let mut sources: Vec<Box<dyn MicSource>> = vec![
+        Box::new(VmicSource::new("vmic: default", "default")),
+    ];
+    if let Ok(bytes) = vmic_read_bytes(b"vFile:vmic/list") {
+        if let Ok(text) = core::str::from_utf8(&bytes) {
+            for line in text.lines() {
+                let mut parts = line.split_whitespace();
+                let Some(id) = parts.next() else { continue };
+                let state = parts.next().unwrap_or("unknown");
+                let label = format!("vmic: {id} ({state})");
+                sources.push(Box::new(VmicSource::new(label, id)));
             }
         }
-        Ok(pushed)
+    } else {
+        sources.push(Box::new(VmicSource::new(
+            "vmic: esp32-rtp (unavailable)",
+            "esp32-rtp",
+        )));
     }
-
-    fn is_running(&self) -> bool {
-        self.socket.is_some()
-    }
-}
-
-fn parse_rtp_payload(packet: &[u8]) -> Option<&[u8]> {
-    if packet.len() < 12 {
-        return None;
-    }
-    let version = packet[0] >> 6;
-    if version != 2 {
-        return None;
-    }
-    let cc = (packet[0] & 0x0f) as usize;
-    let pt = packet[1] & 0x7f;
-    if pt != RTP_PAYLOAD_TYPE {
-        return None;
-    }
-    let offset = 12 + cc * 4;
-    if packet.len() <= offset {
-        return None;
-    }
-    Some(&packet[offset..])
+    sources
 }
 
 struct WhisperTranscriber {
@@ -267,11 +260,7 @@ struct App {
 
 impl App {
     fn new() -> Self {
-        let sources: Vec<Box<dyn MicSource>> = vec![
-            Box::new(VmicSource::new("vmic: default (pending vlayer)")),
-            Box::new(VmicSource::new("vmic: hda line-in (pending vlayer)")),
-            Box::new(RtpUdpSource::new()),
-        ];
+        let sources = discover_vmic_sources();
         let (transcriber, status_note) = match WhisperTranscriber::try_load() {
             Ok(t) => (Some(t), "Whisper model loaded.".into()),
             Err(e) => (None, format!("Whisper unavailable: {e}")),
