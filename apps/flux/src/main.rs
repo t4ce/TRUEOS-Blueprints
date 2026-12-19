@@ -65,8 +65,11 @@ struct App {
     progress: Option<StageProgress>,
     status: String,
     last_output: Option<String>,
+    last_image: Option<(u32, u32, Vec<u8>)>,
+    last_suggested_path: Option<std::path::PathBuf>,
     preview: ui4_preview::Ui4Preview,
     rx: Option<Receiver<WorkerEvent>>,
+    worker_handle: Option<thread::JoinHandle<()>>,
 }
 
 impl App {
@@ -104,8 +107,34 @@ impl App {
             progress: None,
             status,
             last_output: None,
+            last_image: None,
+            last_suggested_path: None,
             preview: ui4_preview::Ui4Preview::new(),
             rx: None,
+            worker_handle: None,
+        }
+    }
+
+    fn save_last_image(&mut self) {
+        let Some((w, h, ref rgb)) = self.last_image else {
+            self.status = "No final image to save yet".to_owned();
+            return;
+        };
+        let preferred = self
+            .last_suggested_path
+            .clone()
+            .unwrap_or_else(engine::next_output_path);
+        match engine::save_rgb_png_no_overwrite(w, h, rgb, &preferred) {
+            Ok(saved) => {
+                let s = saved.display().to_string();
+                engine::log_event(&format!("manual save OK: {s}"));
+                self.last_output = Some(s.clone());
+                self.status = format!("Saved {s}");
+            }
+            Err(err) => {
+                engine::log_event(&format!("manual save error: {err}"));
+                self.status = format!("Save error: {err}");
+            }
         }
     }
 
@@ -168,11 +197,16 @@ impl App {
                 );
                 let _ = tx.send(WorkerEvent::Finished(result));
             });
-        if let Err(err) = spawn_res {
-            self.running = false;
-            self.run_started = None;
-            self.rx = None;
-            self.status = format!("Error spawning worker: {err}");
+        match spawn_res {
+            Ok(handle) => {
+                self.worker_handle = Some(handle);
+            }
+            Err(err) => {
+                self.running = false;
+                self.run_started = None;
+                self.rx = None;
+                self.status = format!("Error spawning worker: {err}");
+            }
         }
     }
 
@@ -195,11 +229,15 @@ impl App {
                     {
                         engine::log_event(&format!("ui4 preview error: {err}"));
                     }
+                    if frame.is_final {
+                        self.last_image = Some((frame.width, frame.height, frame.rgb));
+                        self.last_suggested_path = Some(engine::next_output_path());
+                    }
                 }
                 WorkerEvent::Finished(Ok(outcome)) => {
                     self.running = false;
                     self.run_started = None;
-                    self.last_output = Some(outcome.output_path.display().to_string());
+                    self.last_suggested_path = Some(outcome.output_path);
                     self.status = outcome.status_note;
                 }
                 WorkerEvent::Finished(Err(err)) => {
@@ -212,8 +250,22 @@ impl App {
         }
         if !self.running {
             self.rx = None;
+            if let Some(handle) = self.worker_handle.take() {
+                let _ = handle.join();
+            }
         }
         changed
+    }
+
+    fn stop_worker_cleanly(&mut self) {
+        if self.worker_handle.is_some() {
+            engine::request_cancel();
+            if let Some(handle) = self.worker_handle.take() {
+                let _ = handle.join();
+            }
+            self.running = false;
+            self.rx = None;
+        }
     }
 }
 
@@ -350,8 +402,9 @@ fn run() -> io::Result<()> {
         }
         #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
         let _ = should_park;
+        app.stop_worker_cleanly();
         app.preview.close();
-        engine::clear_warm_cache();
+        engine::shutdown();
         return Ok(());
     }
 }
@@ -363,6 +416,10 @@ fn interact(
     let mut dirty = true;
     loop {
         if app.poll_worker() {
+            dirty = true;
+        }
+        if app.preview.poll_save_requested() {
+            app.save_last_image();
             dirty = true;
         }
         if app.running && app.last_tick.elapsed() >= Duration::from_secs(1) {
@@ -558,9 +615,21 @@ fn render(frame: &mut Frame, app: &App) {
         ),
         None => (0, app.status.clone()),
     };
+    let (cpu_fb, gpu_fb) = engine::fallback_tiers();
+    let prog_title = format!(" Progress · CPU{cpu_fb} GPU{gpu_fb} ");
+    let prog_border_style = if cpu_fb == 0 && gpu_fb == 0 {
+        Style::default().fg(Color::Green)
+    } else {
+        Style::default().fg(Color::Yellow)
+    };
     frame.render_widget(
         Gauge::default()
-            .block(Block::default().borders(Borders::ALL).title(" Progress "))
+            .block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .border_style(prog_border_style)
+                    .title(prog_title),
+            )
             .gauge_style(Style::default().fg(Color::Green))
             .percent(pct)
             .label(gauge_label),

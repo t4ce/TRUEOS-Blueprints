@@ -1,10 +1,16 @@
 #[cfg(target_os = "trueos")]
 mod imp {
     use super::{fill_opaque_rgba8, preview_target_extent};
-    use trueos::ui4_scene::{self, CloseRequest, Damage, Error, Frame};
+    use trueos::ui4_scene::{self, CloseRequest, Damage, Error, Frame, MenuEntry};
     use trueos::vsys;
 
     const MAX_BUSY_ITERS: usize = 2000;
+
+    fn on_menu_save(requested: &mut bool) {
+        *requested = true;
+    }
+
+    const SAVE_MENU: [MenuEntry<'static, bool>; 1] = [MenuEntry::new("Save", on_menu_save)];
 
     pub struct Ui4Preview {
         frame: Option<Frame>,
@@ -81,8 +87,9 @@ mod imp {
             if self.frame.is_none() {
                 let x = sw.saturating_sub(fw).saturating_sub(48) as i32;
                 let y = (sh.saturating_sub(fh) / 2) as i32;
-                let frame = Frame::open_streaming(x, y, fw, fh)
+                let mut frame = Frame::open_streaming(x, y, fw, fh)
                     .map_err(|e| format!("ui4 open_streaming({fw}x{fh}): {e:?}"))?;
+                let _ = frame.register_context_menu(&SAVE_MENU);
                 self.frame = Some(frame);
                 self.width = fw;
                 self.height = fh;
@@ -144,8 +151,24 @@ mod imp {
             Ok(format!("UI4 frame updated ({fw}x{fh})"))
         }
 
+        pub fn poll_save_requested(&mut self) -> bool {
+            let Some(frame) = self.frame.as_mut() else {
+                return false;
+            };
+            let mut requested = false;
+            match frame.pump_context_menu(&SAVE_MENU, &mut requested) {
+                Ok(_) => requested,
+                Err(Error::NotFound) => {
+                    self.frame = None;
+                    false
+                }
+                Err(_) => false,
+            }
+        }
+
         pub fn close(&mut self) {
-            if let Some(frame) = self.frame.take() {
+            if let Some(mut frame) = self.frame.take() {
+                let _ = frame.clear_context_menu();
                 let _ = frame.close(CloseRequest::default());
             }
             self.width = 0;
@@ -300,6 +323,10 @@ mod imp {
             _rgb: &[u8],
         ) -> Result<String, String> {
             Ok("UI4 preview unavailable on host target".to_owned())
+        }
+
+        pub fn poll_save_requested(&mut self) -> bool {
+            false
         }
 
         pub fn close(&mut self) {}

@@ -76,6 +76,45 @@ pub struct PreviewFrame {
     pub height: u32,
     pub title: String,
     pub rgb: Vec<u8>,
+    pub is_final: bool,
+}
+
+static CPU_FALLBACK_TIER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static GPU_FALLBACK_TIER: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+static CANCEL_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn reset_fallback_tiers() {
+    CPU_FALLBACK_TIER.store(0, std::sync::atomic::Ordering::Relaxed);
+    GPU_FALLBACK_TIER.store(0, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub(crate) fn note_cpu_fallback(tier: u32) {
+    CPU_FALLBACK_TIER.fetch_max(tier, std::sync::atomic::Ordering::Relaxed);
+}
+
+#[allow(dead_code)]
+pub(crate) fn note_gpu_fallback(tier: u32) {
+    GPU_FALLBACK_TIER.fetch_max(tier, std::sync::atomic::Ordering::Relaxed);
+}
+
+pub fn fallback_tiers() -> (u32, u32) {
+    (
+        CPU_FALLBACK_TIER.load(std::sync::atomic::Ordering::Relaxed),
+        GPU_FALLBACK_TIER.load(std::sync::atomic::Ordering::Relaxed),
+    )
+}
+
+pub fn request_cancel() {
+    CANCEL_REQUESTED.store(true, std::sync::atomic::Ordering::Release);
+}
+
+pub fn clear_cancel() {
+    CANCEL_REQUESTED.store(false, std::sync::atomic::Ordering::Release);
+}
+
+pub fn is_cancelled() -> bool {
+    CANCEL_REQUESTED.load(std::sync::atomic::Ordering::Acquire)
 }
 
 #[derive(Clone, Debug)]
@@ -857,6 +896,13 @@ pub fn clear_warm_cache() {
 #[cfg(not(feature = "candle-cpu"))]
 pub fn clear_warm_cache() {}
 
+pub fn shutdown() {
+    request_cancel();
+    clear_warm_cache();
+    #[cfg(all(feature = "candle-cpu", target_os = "trueos"))]
+    igpu_attn::shutdown();
+}
+
 pub fn run_generation<F, P>(
     cfg: &GenerationConfig,
     mut on_progress: F,
@@ -866,6 +912,8 @@ where
     F: FnMut(StageProgress),
     P: FnMut(PreviewFrame),
 {
+    clear_cancel();
+    reset_fallback_tiers();
     if !cfg.warm_ram {
         clear_warm_cache();
     }
@@ -885,10 +933,8 @@ where
         ));
     }
 
-    let out_dir = common_flux_dir();
-    fs::create_dir_all(&out_dir)
-        .map_err(|e| format!("failed to create output dir {}: {e}", out_dir.display()))?;
     let output_path = next_output_path();
+    let (w, h) = cfg.resolution.dims();
 
     let res = run_candle_pipeline(
         &inventory.root,
@@ -903,7 +949,9 @@ where
     res?;
 
     Ok(GenerationOutcome {
-        status_note: format!("Saved & displayed {}", output_path.display()),
+        status_note: format!(
+            "Ready ({w}x{h}) — right-click preview to Save"
+        ),
         output_path,
     })
 }
@@ -1106,6 +1154,9 @@ mod multi_ap {
         if should_log {
             let caller = trueos::worker::placement();
             let active_aps = 1 + placements.len();
+            if extra_ap_workers == 0 || placements.is_empty() {
+                super::note_cpu_fallback(2);
+            }
             super::log_event(&format!(
                 "stage 3/4: multi-ap active caller={caller:?} workers={placements:?} (total={active_aps} APs)"
             ));
@@ -1262,6 +1313,7 @@ where
                     log_event(&format!(
                         "stage 1/4: fast tokenizer fallback ({fast_err}); using tokenizers crate"
                     ));
+                    note_cpu_fallback(1);
                     let hf = Tokenizer::from_bytes(&tok_bytes)
                         .map_err(|e| format!("Qwen3 tokenizer parse: {e}"))?;
                     (warm_cache::Qwen3TokBackend::Hf(hf), "hf-tokenizers")
@@ -1511,6 +1563,7 @@ where
                 height: height as u32,
                 title: format!("FLUX.2-klein · {width}x{height} · step 0/{}", cfg.steps),
                 rgb,
+                is_final: false,
             });
         }
         let _igpu_guard = igpu_attn::install(cfg.igpu_attn);
@@ -1577,24 +1630,24 @@ where
         .and_then(|t| t.flatten_all())
         .and_then(|t| t.to_vec1::<u8>())
         .map_err(|e| format!("rgb readback: {e}"))?;
-    write_png(output_path, w as u32, h as u32, &rgb)?;
     on_preview(PreviewFrame {
         width: w as u32,
         height: h as u32,
-        title: format!("FLUX.2-klein · {w}x{h} · done"),
+        title: format!("FLUX.2-klein · {w}x{h} · done (right-click: Save)"),
         rgb,
+        is_final: true,
     });
     log_event(&format!(
-        "stage 4/4: VAE + PNG saved {} in {:.1}s",
-        output_path.display(),
-        vae_started.elapsed().as_secs_f32()
+        "stage 4/4: VAE decoded {w}x{h} in {:.1}s (auto-save off; suggested {})",
+        vae_started.elapsed().as_secs_f32(),
+        output_path.display()
     ));
 
     on_progress(StageProgress {
         stage: 4,
         total_stages: 4,
         percent: 100,
-        label: format!("Saved {}", output_path.display()),
+        label: format!("Done ({w}x{h}) — right-click preview -> Save"),
     });
     Ok(())
 }
@@ -1631,6 +1684,9 @@ where
         denoise_started.elapsed().as_secs_f32()
     ));
     for (step_idx, window) in sigmas.windows(2).enumerate() {
+        if is_cancelled() {
+            return Err(candle_core::Error::Msg("cancelled by user".to_owned()));
+        }
         let [sigma, sigma_next] = *window else {
             continue;
         };
@@ -1691,6 +1747,7 @@ where
                 height: height as u32,
                 title: format!("FLUX.2-klein · {width}x{height} · step {step_num}/{total_steps}"),
                 rgb,
+                is_final: false,
             });
         }
         img = (img + pred * (sigma_next - sigma))?;
@@ -1796,9 +1853,24 @@ mod igpu_attn {
         }
     }
 
+    pub(super) fn shutdown() {
+        candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
+        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
+        *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        if let Some(arena) = ARENA.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let IgpuArena { dev, mem } = arena;
+            // Destroy pinned 32 MiB VVideoMem before closing the vgpu device so
+            // the VMX slot never retains pinned pages or quarantines on restart.
+            drop(mem);
+            let _ = dev.close();
+            super::log_event("igpu-attn: arena destroyed and vgpu device closed cleanly");
+        }
+    }
+
     pub(super) fn install(enabled: bool) -> Guard {
         LOGGED_FIRST_OK.store(false, Ordering::Relaxed);
         if !enabled {
+            super::note_gpu_fallback(2);
             candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
             candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
             return Guard { worker: None };
@@ -1824,6 +1896,7 @@ mod igpu_attn {
                         *guard = Some(arena);
                     }
                     Err(rc) => {
+                        super::note_gpu_fallback(2);
                         super::log_event(&format!(
                             "igpu-attn: init failed rc={rc}; staying on CPU"
                         ));
@@ -1857,6 +1930,7 @@ mod igpu_attn {
                 }
             }
             Err(err) => {
+                super::note_gpu_fallback(2);
                 super::log_event(&format!(
                     "igpu-attn: worker lane spawn failed ({err:?}); staying on CPU"
                 ));
@@ -2400,6 +2474,7 @@ mod igpu_attn {
                 }
                 Err(rc) => {
                     USE_BATCH_API.store(false, Ordering::Relaxed);
+                    super::note_gpu_fallback(1);
                     super::log_event(&format!(
                         "igpu-smoke: flux_batch unavailable rc={rc}; using legacy sync attn"
                     ));
@@ -2468,6 +2543,7 @@ mod igpu_attn {
             let t_gpu = std::time::Instant::now();
             if let Err(rc) = arena.mem.flush(0, v_off + in_bytes) {
                 super::log_event(&format!("igpu-attn: flush failed rc={rc}; falling back to CPU"));
+                super::note_gpu_fallback(2);
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
                 return (false, false);
             }
@@ -2496,6 +2572,7 @@ mod igpu_attn {
                     },
                     Err(-95) | Err(-22) => {
                         USE_BATCH_API.store(false, Ordering::Relaxed);
+                        super::note_gpu_fallback(1);
                         arena.dev.flux_flash_attn_f32_v1(
                             &arena.mem,
                             q_off,
@@ -2510,6 +2587,7 @@ mod igpu_attn {
                     Err(rc) => Err(rc),
                 }
             } else {
+                super::note_gpu_fallback(1);
                 arena.dev.flux_flash_attn_f32_v1(
                     &arena.mem,
                     q_off,
@@ -2525,6 +2603,7 @@ mod igpu_attn {
                 super::log_event(&format!(
                     "igpu-attn: dispatch failed rc={rc} (heads={chunk_heads} seq={seq_len}); falling back to CPU"
                 ));
+                super::note_gpu_fallback(2);
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
                 let fatal = rc == trueos::vgpu::ERR_DEVICE_LOST || rc == trueos::vgpu::ERR_IO;
                 return (false, fatal);
@@ -2533,6 +2612,7 @@ mod igpu_attn {
                 super::log_event(&format!(
                     "igpu-attn: invalidate failed rc={rc}; falling back to CPU"
                 ));
+                super::note_gpu_fallback(2);
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
                 return (false, false);
             }
@@ -2741,7 +2821,18 @@ where
 }
 
 #[cfg(feature = "candle-cpu")]
-fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), String> {
+pub fn save_rgb_png_no_overwrite(
+    width: u32,
+    height: u32,
+    rgb: &[u8],
+    preferred_path: &Path,
+) -> Result<PathBuf, String> {
+    let out_dir = preferred_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty())
+        .map(Path::to_path_buf)
+        .unwrap_or_else(common_flux_dir);
+
     let mut encoded = Vec::new();
     {
         let mut encoder = png::Encoder::new(&mut encoded, width, height);
@@ -2754,5 +2845,102 @@ fn write_png(path: &Path, width: u32, height: u32, rgb: &[u8]) -> Result<(), Str
             .write_image_data(rgb)
             .map_err(|e| format!("png data: {e}"))?;
     }
-    fs::write(path, &encoded).map_err(|e| format!("write {}: {e}", path.display()))
+
+    let stem = preferred_path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("flux");
+    let ext = preferred_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or("png");
+
+    #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+    {
+        let out_dir_str = out_dir.display().to_string();
+        trueos::async_fs::block_on(trueos::async_fs::create_dir_all(out_dir_str.as_bytes()))
+            .map_err(|rc| format!("create dir {out_dir_str}: rc={rc}"))?;
+
+        let mut chosen_path = None;
+        for suffix in 0u32..1000 {
+            let candidate = if suffix == 0 {
+                preferred_path.to_path_buf()
+            } else {
+                out_dir.join(format!("{stem}-{suffix}.{ext}"))
+            };
+            let cand_str = candidate.display().to_string();
+            match trueos::async_fs::block_on(trueos::async_fs::exists(cand_str.as_bytes())) {
+                Ok(true) => continue,
+                Ok(false) => {
+                    chosen_path = Some((candidate, cand_str));
+                    break;
+                }
+                Err(rc) => return Err(format!("stat {cand_str}: rc={rc}")),
+            }
+        }
+        let Some((chosen, chosen_str)) = chosen_path else {
+            return Err(format!(
+                "save {}: too many existing files with same timestamp",
+                preferred_path.display()
+            ));
+        };
+        trueos::async_fs::block_on(trueos::async_fs::write_file(
+            chosen_str.as_bytes(),
+            &encoded,
+        ))
+        .map_err(|rc| format!("write {chosen_str}: rc={rc}"))?;
+        Ok(chosen)
+    }
+
+    #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
+    {
+        use std::io::Write;
+        fs::create_dir_all(&out_dir)
+            .map_err(|e| format!("create dir {}: {e}", out_dir.display()))?;
+        let mut chosen_path = preferred_path.to_path_buf();
+        let mut file = None;
+        for suffix in 0u32..1000 {
+            let candidate = if suffix == 0 {
+                preferred_path.to_path_buf()
+            } else {
+                out_dir.join(format!("{stem}-{suffix}.{ext}"))
+            };
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&candidate)
+            {
+                Ok(f) => {
+                    chosen_path = candidate;
+                    file = Some(f);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(format!("open {}: {e}", candidate.display())),
+            }
+        }
+        let Some(mut file) = file else {
+            return Err(format!(
+                "save {}: too many existing files with same timestamp",
+                preferred_path.display()
+            ));
+        };
+        for chunk in encoded.chunks(64 * 1024) {
+            file.write_all(chunk)
+                .map_err(|e| format!("write {}: {e}", chosen_path.display()))?;
+        }
+        file.flush()
+            .map_err(|e| format!("flush {}: {e}", chosen_path.display()))?;
+        Ok(chosen_path)
+    }
+}
+
+#[cfg(not(feature = "candle-cpu"))]
+pub fn save_rgb_png_no_overwrite(
+    _width: u32,
+    _height: u32,
+    _rgb: &[u8],
+    _preferred_path: &Path,
+) -> Result<PathBuf, String> {
+    Err("PNG save requires `candle-cpu` feature".to_owned())
 }
