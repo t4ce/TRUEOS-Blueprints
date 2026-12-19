@@ -1054,30 +1054,249 @@ fn render_latent_preview_rgb(
 
 #[cfg(all(feature = "candle-cpu", target_os = "trueos"))]
 mod multi_ap {
-    use std::sync::Arc;
+    use std::cell::Cell;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+    use std::sync::{Arc, Condvar, Mutex};
+    use std::time::{Duration, Instant};
+
+    /// Yield back to the AP's cooperative executor between chunks after this slice
+    /// so UI (`shell3`), audio, and networking sharing the AP never stall for full ops.
+    const YIELD_SLICE: Duration = Duration::from_millis(12);
 
     static EXTRA_AP_WORKERS: AtomicUsize = AtomicUsize::new(3);
     static LOGGED_DISPATCH: AtomicBool = AtomicBool::new(false);
+    static POOL: Mutex<Option<WorkerPool>> = Mutex::new(None);
+    thread_local! {
+        static IN_RANGE_RUNNER: Cell<bool> = const { Cell::new(false) };
+    }
 
-    struct WorkStealState {
-        cursor: AtomicUsize,
+    #[derive(Clone, Copy)]
+    struct JobDesc {
         total_units: usize,
         chunk: usize,
         ctx_heap_ptr: usize,
         run_range: fn(usize, std::ops::Range<usize>),
     }
 
-    impl WorkStealState {
-        fn drain(&self) {
+    struct PoolState {
+        epoch: usize,
+        shutdown: bool,
+        done_workers: usize,
+        job: Option<JobDesc>,
+    }
+
+    struct PoolShared {
+        state: Mutex<PoolState>,
+        wake: Condvar,
+        done: Condvar,
+        cursor: AtomicUsize,
+        worker_count: AtomicUsize,
+    }
+
+    impl PoolShared {
+        fn new() -> Self {
+            Self {
+                state: Mutex::new(PoolState {
+                    epoch: 0,
+                    shutdown: false,
+                    done_workers: 0,
+                    job: None,
+                }),
+                wake: Condvar::new(),
+                done: Condvar::new(),
+                cursor: AtomicUsize::new(0),
+                worker_count: AtomicUsize::new(0),
+            }
+        }
+
+        #[inline]
+        fn drain_job(&self, job: JobDesc) {
+            let mut last_yield = Instant::now();
             loop {
-                let start = self.cursor.fetch_add(self.chunk, Ordering::Relaxed);
-                if start >= self.total_units {
+                let start = self.cursor.fetch_add(job.chunk, Ordering::Relaxed);
+                if start >= job.total_units {
                     break;
                 }
-                let end = self.total_units.min(start + self.chunk);
-                (self.run_range)(self.ctx_heap_ptr, start..end);
+                let end = job.total_units.min(start + job.chunk);
+                (job.run_range)(job.ctx_heap_ptr, start..end);
+                if last_yield.elapsed() >= YIELD_SLICE {
+                    std::thread::yield_now();
+                    last_yield = Instant::now();
+                }
             }
+        }
+    }
+
+    struct WorkerPool {
+        shared: Arc<PoolShared>,
+        handles: Vec<std::thread::JoinHandle<()>>,
+        placements: Vec<Option<trueos::worker::Placement>>,
+        target_workers: usize,
+        avoid_igpu_slot: Option<u32>,
+    }
+
+    impl WorkerPool {
+        fn spawn(target_workers: usize) -> Self {
+            let shared = Arc::new(PoolShared::new());
+            let mut handles = Vec::with_capacity(target_workers);
+            let mut placements = Vec::with_capacity(target_workers);
+            let caller_slot = trueos::worker::placement().map(|p| p.cpu_slot);
+            let avoid_igpu_slot = super::igpu_attn::worker_slot();
+            let mut used_slots = 0u64;
+            if let Some(s) = caller_slot
+                && s < 64
+            {
+                used_slots |= 1u64 << s;
+            }
+            if let Some(s) = avoid_igpu_slot
+                && s < 64
+            {
+                used_slots |= 1u64 << s;
+            }
+
+            let max_attempts = target_workers.saturating_mul(3).saturating_add(8);
+            let mut attempts = 0usize;
+            while handles.len() < target_workers && attempts < max_attempts {
+                attempts += 1;
+                let worker_shared = Arc::clone(&shared);
+                let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+                let blocked_mask = used_slots;
+                let spawn_res = std::thread::Builder::new()
+                    .name("flux-math".to_owned())
+                    .spawn(move || {
+                        let placement = trueos::worker::placement();
+                        let accept = match placement {
+                            Some(p) if p.cpu_slot < 64 => (blocked_mask & (1u64 << p.cpu_slot)) == 0,
+                            Some(_) => true,
+                            None => false,
+                        };
+                        let _ = ready_tx.send((placement, accept));
+                        if !accept {
+                            return;
+                        }
+                        let mut seen_epoch = 0usize;
+                        loop {
+                            let job = {
+                                let mut st = worker_shared
+                                    .state
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner());
+                                while !st.shutdown && st.epoch == seen_epoch {
+                                    st = worker_shared
+                                        .wake
+                                        .wait(st)
+                                        .unwrap_or_else(|e| e.into_inner());
+                                }
+                                if st.shutdown {
+                                    break;
+                                }
+                                seen_epoch = st.epoch;
+                                st.job
+                            };
+                            if let Some(job) = job {
+                                worker_shared.drain_job(job);
+                                let last = {
+                                    let mut st = worker_shared
+                                        .state
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner());
+                                    st.done_workers += 1;
+                                    st.done_workers >= worker_shared.worker_count.load(Ordering::Acquire)
+                                };
+                                if last {
+                                    worker_shared.done.notify_one();
+                                }
+                            }
+                        }
+                    });
+                let Ok(handle) = spawn_res else {
+                    break;
+                };
+                match ready_rx.recv() {
+                    Ok((placement, true)) => {
+                        if let Some(p) = placement
+                            && p.cpu_slot < 64
+                        {
+                            used_slots |= 1u64 << p.cpu_slot;
+                        }
+                        placements.push(placement);
+                        handles.push(handle);
+                    }
+                    Ok((_, false)) => {
+                        let _ = handle.join();
+                    }
+                    Err(_) => {
+                        let _ = handle.join();
+                        break;
+                    }
+                }
+            }
+
+            shared.worker_count.store(handles.len(), Ordering::Release);
+            Self {
+                shared,
+                handles,
+                placements,
+                target_workers,
+                avoid_igpu_slot,
+            }
+        }
+
+        fn dispatch(
+            &mut self,
+            total_units: usize,
+            ctx_heap_ptr: usize,
+            run_range: fn(usize, std::ops::Range<usize>),
+        ) {
+            let worker_count = self.handles.len();
+            if worker_count == 0 {
+                run_range(ctx_heap_ptr, 0..total_units);
+                return;
+            }
+            let chunk = total_units.div_ceil((worker_count + 1) * 8).max(1);
+            let job = JobDesc {
+                total_units,
+                chunk,
+                ctx_heap_ptr,
+                run_range,
+            };
+            {
+                let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                self.shared.cursor.store(0, Ordering::Relaxed);
+                st.done_workers = 0;
+                st.job = Some(job);
+                st.epoch = st.epoch.wrapping_add(1).max(1);
+            }
+            self.shared.wake.notify_all();
+
+            self.shared.drain_job(job);
+
+            let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+            while st.done_workers < worker_count {
+                st = self.shared.done.wait(st).unwrap_or_else(|e| e.into_inner());
+            }
+            st.job = None;
+        }
+
+        fn shutdown(&mut self) {
+            if self.handles.is_empty() {
+                return;
+            }
+            {
+                let mut st = self.shared.state.lock().unwrap_or_else(|e| e.into_inner());
+                st.shutdown = true;
+                st.epoch = st.epoch.wrapping_add(1).max(1);
+            }
+            self.shared.wake.notify_all();
+            for handle in self.handles.drain(..) {
+                let _ = handle.join();
+            }
+        }
+    }
+
+    impl Drop for WorkerPool {
+        fn drop(&mut self) {
+            self.shutdown();
         }
     }
 
@@ -1086,14 +1305,24 @@ mod multi_ap {
     impl Drop for RunnerGuard {
         fn drop(&mut self) {
             candle_core::quantized::repack::set_external_range_runner(None);
+            let pool = POOL.lock().unwrap_or_else(|e| e.into_inner()).take();
+            drop(pool);
         }
     }
 
     pub(super) fn install_runner(extra_ap_workers: usize) -> RunnerGuard {
         EXTRA_AP_WORKERS.store(extra_ap_workers, Ordering::Relaxed);
         LOGGED_DISPATCH.store(false, Ordering::Relaxed);
+        let old = POOL.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(old);
         candle_core::quantized::repack::set_external_range_runner(Some(range_runner));
         RunnerGuard
+    }
+
+    pub(super) fn reset_pool() {
+        LOGGED_DISPATCH.store(false, Ordering::Relaxed);
+        let old = POOL.lock().unwrap_or_else(|e| e.into_inner()).take();
+        drop(old);
     }
 
     pub(super) fn service_lane_capacity() -> usize {
@@ -1113,54 +1342,62 @@ mod multi_ap {
             run_range(ctx_heap_ptr, 0..total_units);
             return;
         }
+        let reentrant = IN_RANGE_RUNNER.with(|flag| {
+            if flag.get() {
+                true
+            } else {
+                flag.set(true);
+                false
+            }
+        });
+        if reentrant {
+            run_range(ctx_heap_ptr, 0..total_units);
+            return;
+        }
+        struct ResetFlag;
+        impl Drop for ResetFlag {
+            fn drop(&mut self) {
+                IN_RANGE_RUNNER.with(|flag| flag.set(false));
+            }
+        }
+        let _reset = ResetFlag;
 
         let extra_ap_workers = EXTRA_AP_WORKERS.load(Ordering::Relaxed);
-        let chunk = total_units.div_ceil((extra_ap_workers + 1) * 8).max(1);
-        let shared = Arc::new(WorkStealState {
-            cursor: AtomicUsize::new(0),
-            total_units,
-            chunk,
-            ctx_heap_ptr,
-            run_range,
+        if extra_ap_workers == 0 {
+            if !LOGGED_DISPATCH.swap(true, Ordering::Relaxed) {
+                let caller = trueos::worker::placement();
+                super::note_cpu_fallback(2);
+                super::log_event(&format!(
+                    "stage 3/4: multi-ap disabled caller={caller:?} (total=1 AP)"
+                ));
+            }
+            run_range(ctx_heap_ptr, 0..total_units);
+            return;
+        }
+
+        let current_igpu_slot = super::igpu_attn::worker_slot();
+        let mut guard = POOL.lock().unwrap_or_else(|e| e.into_inner());
+        let needs_respawn = guard.as_ref().is_none_or(|p| {
+            p.target_workers != extra_ap_workers || p.avoid_igpu_slot != current_igpu_slot
         });
-
-        let mut handles = Vec::with_capacity(extra_ap_workers);
-        for _ in 0..extra_ap_workers {
-            let worker_state = Arc::clone(&shared);
-            match trueos::worker::spawn_with_preference(
-                trueos::worker::CorePreference::PreferPerformance,
-                move || {
-                    let placement = trueos::worker::placement();
-                    worker_state.drain();
-                    placement
-                },
-            ) {
-                Ok(handle) => handles.push(handle),
-                Err(_) => break,
-            }
+        if needs_respawn {
+            drop(guard.take());
+            *guard = Some(WorkerPool::spawn(extra_ap_workers));
         }
 
-        shared.drain();
-
-        let should_log = !LOGGED_DISPATCH.swap(true, Ordering::Relaxed);
-        let mut placements = Vec::with_capacity(handles.len());
-        for handle in handles {
-            match handle.join_blocking() {
-                Ok(p) => placements.push(p),
-                Err(_) => placements.push(None),
-            }
-        }
-
-        if should_log {
+        let pool = guard.as_mut().expect("worker pool initialized");
+        if !LOGGED_DISPATCH.swap(true, Ordering::Relaxed) {
             let caller = trueos::worker::placement();
-            let active_aps = 1 + placements.len();
-            if extra_ap_workers == 0 || placements.is_empty() {
+            let active_aps = 1 + pool.placements.len();
+            if pool.placements.is_empty() {
                 super::note_cpu_fallback(2);
             }
             super::log_event(&format!(
-                "stage 3/4: multi-ap active caller={caller:?} workers={placements:?} (total={active_aps} APs)"
+                "stage 3/4: multi-ap coop pool active caller={caller:?} avoid_igpu={current_igpu_slot:?} workers={:?} (total={active_aps} APs)",
+                pool.placements
             ));
         }
+        pool.dispatch(total_units, ctx_heap_ptr, run_range);
     }
 }
 
@@ -1177,6 +1414,8 @@ mod multi_ap {
     pub(super) fn install_runner(_extra_ap_workers: usize) -> RunnerGuard {
         RunnerGuard
     }
+
+    pub(super) fn reset_pool() {}
 
     pub(super) fn service_lane_capacity() -> usize {
         0
@@ -1566,6 +1805,11 @@ where
                 is_final: false,
             });
         }
+        // Shut down the Stage 1 cooperative math pool BEFORE leasing the dedicated
+        // `igpu-attn` lane; otherwise `igpu-attn`'s blocking `rx.recv()` can land on
+        // the same AP as a sleeping `flux-math` worker and deadlock `handle.join()`.
+        // Stage 3 will lazily respawn the pool excluding the acquired `igpu-attn` slot.
+        multi_ap::reset_pool();
         let _igpu_guard = igpu_attn::install(cfg.igpu_attn);
         run_klein_denoise_with_progress(
             &dit,
@@ -1817,7 +2061,14 @@ mod igpu_attn {
 
     static ARENA: Mutex<Option<IgpuArena>> = Mutex::new(None);
     static WORKER: Mutex<Option<mpsc::Sender<GpuJob>>> = Mutex::new(None);
+    static WORKER_SLOT: std::sync::atomic::AtomicU32 =
+        std::sync::atomic::AtomicU32::new(u32::MAX);
     static LOGGED_FIRST_OK: AtomicBool = AtomicBool::new(false);
+
+    pub(super) fn worker_slot() -> Option<u32> {
+        let slot = WORKER_SLOT.load(Ordering::Acquire);
+        (slot != u32::MAX).then_some(slot)
+    }
     static DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
     static USE_BATCH_API: AtomicBool = AtomicBool::new(true);
     static PROF_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1836,8 +2087,22 @@ mod igpu_attn {
         )
     }
 
+    enum WorkerHandle {
+        Coop(std::thread::JoinHandle<Option<IgpuArena>>),
+        Leased(trueos::worker::JoinHandle<Option<IgpuArena>>),
+    }
+
+    impl WorkerHandle {
+        fn join(self) -> Option<IgpuArena> {
+            match self {
+                Self::Coop(h) => h.join().ok().flatten(),
+                Self::Leased(h) => h.join_blocking().ok().flatten(),
+            }
+        }
+    }
+
     pub(super) struct Guard {
-        worker: Option<trueos::worker::JoinHandle<Option<IgpuArena>>>,
+        worker: Option<WorkerHandle>,
     }
 
     impl Drop for Guard {
@@ -1846,7 +2111,7 @@ mod igpu_attn {
             candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
             *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
             if let Some(handle) = self.worker.take() {
-                if let Ok(Some(arena)) = handle.join_blocking() {
+                if let Some(arena) = handle.join() {
                     *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(arena);
                 }
             }
@@ -1909,40 +2174,154 @@ mod igpu_attn {
         let Some(arena) = arena else {
             return Guard { worker: None };
         };
-        let (tx, rx) = mpsc::channel::<GpuJob>();
-        // Lease a dedicated `trueos::worker` lane exclusively so `multi_ap::range_runner`
-        // cannot schedule a CPU compute worker onto the same AP where `flux_flash_attn`
-        // spins in ring 0 (previously caused `quant` to stall for the entire GPU call).
-        match trueos::worker::spawn_with_preference(
-            trueos::worker::CorePreference::Any,
-            move || gpu_worker_loop(arena, rx),
-        ) {
-            Ok(handle) => {
-                *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
-                candle_transformers::models::flux::model::set_external_flash_attn_runner(Some(
-                    run_attn,
-                ));
-                candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
-                    Some(submit_attn_async),
-                );
-                Guard {
-                    worker: Some(handle),
+        let env_disable_batch = std::env::var("TRUEOS_FLUX_BATCH")
+            .ok()
+            .is_some_and(|v| v.trim() == "0" || v.trim().eq_ignore_ascii_case("false"));
+        let batch_supported = !env_disable_batch
+            && matches!(arena.dev.flux_batch_poll_v1(0, 1), Err(-22));
+        USE_BATCH_API.store(batch_supported, Ordering::Relaxed);
+        if batch_supported {
+            // Non-spinning `FluxBatchV1` submit + poll yields cooperatively via
+            // `sleep(1 ms)` between polls, so it does not need a pinned `LaneLease`
+            // and never traps a P-core in ring 0.
+            let (tx, rx) = mpsc::channel::<GpuJob>();
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), IgpuArena>>();
+            match std::thread::Builder::new()
+                .name("flux-igpu-batch".to_owned())
+                .spawn(move || gpu_worker_loop(arena, rx, ready_tx, None, true))
+            {
+                Ok(handle) => match ready_rx.recv() {
+                    Ok(Ok(())) => {
+                        *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+                        candle_transformers::models::flux::model::set_external_flash_attn_runner(
+                            Some(run_attn),
+                        );
+                        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
+                            Some(submit_attn_async),
+                        );
+                        return Guard {
+                            worker: Some(WorkerHandle::Coop(handle)),
+                        };
+                    }
+                    Ok(Err(returned_arena)) => {
+                        let _ = handle.join();
+                        *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+                        super::note_gpu_fallback(2);
+                        return Guard { worker: None };
+                    }
+                    Err(_) => {
+                        if let Ok(Some(returned_arena)) = handle.join() {
+                            *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+                        }
+                        super::note_gpu_fallback(2);
+                        return Guard { worker: None };
+                    }
+                },
+                Err(err) => {
+                    super::log_event(&format!(
+                        "igpu-attn: coop batch thread spawn failed ({err}); falling back to leased lane"
+                    ));
+                    USE_BATCH_API.store(false, Ordering::Relaxed);
+                    return Guard { worker: None };
                 }
             }
-            Err(err) => {
-                super::note_gpu_fallback(2);
-                super::log_event(&format!(
-                    "igpu-attn: worker lane spawn failed ({err:?}); staying on CPU"
-                ));
-                Guard { worker: None }
+        }
+
+        let caller_slot = trueos::worker::placement().map(|p| p.cpu_slot);
+        let mut pending_arena = Some(arena);
+        let mut attempts = 0usize;
+        const MAX_IGPU_SPAWN_ATTEMPTS: usize = 8;
+
+        // Legacy sync fallback: lease a dedicated `trueos::worker` lane exclusively so
+        // `multi_ap::range_runner` cannot share the AP where `flux_flash_attn` spins in
+        // ring 0. Never enter `rx.recv()` on the caller's own AP.
+        while let Some(arena) = pending_arena.take() {
+            attempts += 1;
+            let (tx, rx) = mpsc::channel::<GpuJob>();
+            let (ready_tx, ready_rx) = mpsc::channel::<Result<(), IgpuArena>>();
+            match trueos::worker::spawn_with_preference(
+                trueos::worker::CorePreference::Any,
+                move || gpu_worker_loop(arena, rx, ready_tx, caller_slot, false),
+            ) {
+                Ok(handle) => match ready_rx.recv() {
+                    Ok(Ok(())) => {
+                        *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+                        candle_transformers::models::flux::model::set_external_flash_attn_runner(
+                            Some(run_attn),
+                        );
+                        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
+                            Some(submit_attn_async),
+                        );
+                        return Guard {
+                            worker: Some(WorkerHandle::Leased(handle)),
+                        };
+                    }
+                    Ok(Err(returned_arena)) => {
+                        let _ = handle.join_blocking();
+                        if attempts < MAX_IGPU_SPAWN_ATTEMPTS {
+                            pending_arena = Some(returned_arena);
+                            continue;
+                        }
+                        *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+                        super::note_gpu_fallback(2);
+                        super::log_event(&format!(
+                            "igpu-attn: could not avoid caller slot {caller_slot:?} after {attempts} attempts; staying on CPU"
+                        ));
+                        return Guard { worker: None };
+                    }
+                    Err(_) => {
+                        if let Ok(Some(returned_arena)) = handle.join_blocking() {
+                            *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(returned_arena);
+                        }
+                        super::note_gpu_fallback(2);
+                        super::log_event("igpu-attn: worker handshake failed; staying on CPU");
+                        return Guard { worker: None };
+                    }
+                },
+                Err(err) => {
+                    super::note_gpu_fallback(2);
+                    super::log_event(&format!(
+                        "igpu-attn: worker lane spawn failed ({err:?}); staying on CPU"
+                    ));
+                    return Guard { worker: None };
+                }
             }
         }
+        Guard { worker: None }
     }
 
-    fn gpu_worker_loop(mut arena: IgpuArena, rx: mpsc::Receiver<GpuJob>) -> Option<IgpuArena> {
+    fn gpu_worker_loop(
+        mut arena: IgpuArena,
+        rx: mpsc::Receiver<GpuJob>,
+        ready_tx: mpsc::Sender<Result<(), IgpuArena>>,
+        caller_slot: Option<u32>,
+        coop_batch: bool,
+    ) -> Option<IgpuArena> {
         let placement = trueos::worker::placement();
+        if let (Some(c), Some(p)) = (caller_slot, placement)
+            && c == p.cpu_slot
+        {
+            let _ = ready_tx.send(Err(arena));
+            return None;
+        }
+        if let Some(p) = placement {
+            WORKER_SLOT.store(p.cpu_slot, Ordering::Release);
+        }
+        let _ = ready_tx.send(Ok(()));
+        struct ClearSlot;
+        impl Drop for ClearSlot {
+            fn drop(&mut self) {
+                WORKER_SLOT.store(u32::MAX, Ordering::Release);
+            }
+        }
+        let _clear_slot = ClearSlot;
         super::log_event(&format!(
-            "igpu-attn: dedicated async GPU worker lane active on {placement:?}"
+            "igpu-attn: {} active on {placement:?}",
+            if coop_batch {
+                "coop non-spinning FluxBatchV1 worker"
+            } else {
+                "dedicated sync GPU worker lane"
+            }
         ));
         while let Ok(job) = rx.recv() {
             match job {
@@ -2223,264 +2602,8 @@ mod igpu_attn {
             }
         }
 
-        // 3. Smoke test mixed 2-op descriptor batch (q8_matmul + conv3x3_f16) via
-        // non-spinning `flux_batch_submit_v1` + cooperative `flux_batch_poll_v1`.
-        {
-            use trueos::vgpu::{
-                FLUX_BATCH_STATUS_DONE, FLUX_COMPUTE_OP_CONV3X3_F16,
-                FLUX_COMPUTE_OP_Q8_MATMUL_DP4A, FluxComputeDescV1,
-            };
-            let (m, kb, n) = (8usize, 2usize, 32usize);
-            let q_tiles_off = 0usize;
-            let q_lhs_off = ((n / 16) * kb * 544).next_multiple_of(64);
-            let q_out_off = (q_lhs_off + m * kb * 40).next_multiple_of(64);
-            let q_out_bytes = m * n * 4;
-
-            let (c_in, c_out, h, w) = (4usize, 8usize, 8usize, 16usize);
-            let sp = h * w;
-            let c_base = 16384usize;
-            let c_inp_off = c_base;
-            let c_wt_off = (c_inp_off + c_in * sp * 2).next_multiple_of(64);
-            let c_b_off = (c_wt_off + c_out * c_in * 9 * 2).next_multiple_of(64);
-            let c_out_off = (c_b_off + c_out * 4).next_multiple_of(64);
-            let c_out_bytes = c_out * sp * 4;
-            let c_out_stride = c_out_bytes.next_multiple_of(64);
-
-            let mut ref_q = vec![0.0f32; m * n];
-            let mut ref_c = vec![0.0f32; c_out * sp];
-            {
-                let buf = arena.mem.as_bytes_mut();
-                buf[0..c_out_off + 16 * c_out_stride].fill(0);
-
-                // Populate Q8 inputs.
-                let mut w_f = vec![0.0f32; n * kb * 32];
-                let mut a_f = vec![0.0f32; m * kb * 32];
-                for nt in 0..(n / 16) {
-                    for b in 0..kb {
-                        let base = q_tiles_off + (nt * kb + b) * 544;
-                        for col in 0..16 {
-                            buf[base + col * 2..base + col * 2 + 2]
-                                .copy_from_slice(&f32_to_f16_bits(0.5).to_le_bytes());
-                            for g4 in 0..8 {
-                                for j in 0..4 {
-                                    let q = (((nt * 16 + col) * 7 + b * 11 + g4 * 3 + j) % 15) as i32 - 7;
-                                    buf[base + 32 + (g4 * 16 + col) * 4 + j] = (q + 128) as u8;
-                                    w_f[(nt * 16 + col) * (kb * 32) + b * 32 + g4 * 4 + j] = q as f32 * 0.5;
-                                }
-                            }
-                        }
-                    }
-                }
-                for r in 0..m {
-                    for b in 0..kb {
-                        let base = q_lhs_off + (r * kb + b) * 40;
-                        let d: f32 = 0.25;
-                        let mut sum_q = 0i32;
-                        for g4 in 0..8 {
-                            for j in 0..4 {
-                                let q = ((r * 5 + b * 13 + g4 * 7 + j) % 11) as i32 - 5;
-                                sum_q += q;
-                                buf[base + 8 + g4 * 4 + j] = q as i8 as u8;
-                                a_f[r * (kb * 32) + b * 32 + g4 * 4 + j] = q as f32 * d;
-                            }
-                        }
-                        buf[base..base + 4].copy_from_slice(&d.to_le_bytes());
-                        buf[base + 4..base + 8].copy_from_slice(&(128.0 * sum_q as f32).to_le_bytes());
-                    }
-                }
-                for r in 0..m {
-                    for c in 0..n {
-                        let mut acc = 0.0f32;
-                        for k_i in 0..kb * 32 {
-                            acc += a_f[r * kb * 32 + k_i] * w_f[c * kb * 32 + k_i];
-                        }
-                        ref_q[r * n + c] = acc;
-                    }
-                }
-
-                // Populate Conv3x3 inputs.
-                let mut inp_f = vec![0.0f32; c_in * sp];
-                let mut wt_f = vec![0.0f32; c_out * c_in * 9];
-                let mut b_f = vec![0.0f32; c_out];
-                for (i, v) in inp_f.iter_mut().enumerate() {
-                    *v = ((i * 7 + 3) % 13) as f32 * 0.125 - 0.75;
-                    buf[c_inp_off + i * 2..c_inp_off + i * 2 + 2]
-                        .copy_from_slice(&f32_to_f16_bits(*v).to_le_bytes());
-                }
-                for (i, v) in wt_f.iter_mut().enumerate() {
-                    *v = ((i * 5 + 1) % 9) as f32 * 0.125 - 0.5;
-                    buf[c_wt_off + i * 2..c_wt_off + i * 2 + 2]
-                        .copy_from_slice(&f32_to_f16_bits(*v).to_le_bytes());
-                }
-                for (i, v) in b_f.iter_mut().enumerate() {
-                    *v = i as f32 * 0.25 - 0.5;
-                    buf[c_b_off + i * 4..c_b_off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
-                }
-                for oc in 0..c_out {
-                    for y in 0..h {
-                        for x in 0..w {
-                            let mut acc = b_f[oc];
-                            for ic in 0..c_in {
-                                for ky in 0..3isize {
-                                    let iy = y as isize + ky - 1;
-                                    if iy < 0 || iy >= h as isize {
-                                        continue;
-                                    }
-                                    for kx in 0..3isize {
-                                        let ix = x as isize + kx - 1;
-                                        if ix < 0 || ix >= w as isize {
-                                            continue;
-                                        }
-                                        acc += inp_f[ic * sp + iy as usize * w + ix as usize]
-                                            * wt_f[(oc * c_in + ic) * 9 + (ky * 3 + kx) as usize];
-                                    }
-                                }
-                            }
-                            ref_c[oc * sp + y * w + x] = acc;
-                        }
-                    }
-                }
-            }
-            let _ = arena.mem.flush(0, c_out_off);
-
-            let mixed_descs = [
-                FluxComputeDescV1 {
-                    op: FLUX_COMPUTE_OP_Q8_MATMUL_DP4A,
-                    off0: q_tiles_off as u64,
-                    off1: q_lhs_off as u64,
-                    off2: q_out_off as u64,
-                    p0: m as u32,
-                    p1: kb as u32,
-                    p2: n as u32,
-                    ..Default::default()
-                },
-                FluxComputeDescV1 {
-                    op: FLUX_COMPUTE_OP_CONV3X3_F16,
-                    off0: c_inp_off as u64,
-                    off1: c_wt_off as u64,
-                    off2: c_b_off as u64,
-                    off3: c_out_off as u64,
-                    p0: c_in as u32,
-                    p1: c_out as u32,
-                    p2: h as u32,
-                    p3: w as u32,
-                    p4: 1,
-                    ..Default::default()
-                },
-            ];
-            let t0 = std::time::Instant::now();
-            match arena.dev.flux_batch_submit_v1(&arena.mem, &mixed_descs, 0) {
-                Ok(seq) => {
-                    let submit_ms = t0.elapsed().as_secs_f32() * 1000.0;
-                    let mut polls = 0u32;
-                    let mut ok = true;
-                    loop {
-                        match arena.dev.flux_batch_poll_v1(seq, 5000) {
-                            Ok(FLUX_BATCH_STATUS_DONE) => break,
-                            Ok(_) => {
-                                polls += 1;
-                                std::thread::yield_now();
-                            }
-                            Err(rc) => {
-                                super::log_event(&format!(
-                                    "igpu-smoke: flux_batch(mixed-2) poll ERR rc={rc}"
-                                ));
-                                ok = false;
-                                break;
-                            }
-                        }
-                    }
-                    if ok {
-                        let wall_ms = t0.elapsed().as_secs_f32() * 1000.0;
-                        let _ = arena.mem.invalidate(q_out_off, q_out_bytes);
-                        let _ = arena.mem.invalidate(c_out_off, c_out_bytes);
-                        let bytes = arena.mem.as_bytes();
-                        let mut err_q = 0.0f32;
-                        for (i, ch) in bytes[q_out_off..q_out_off + q_out_bytes]
-                            .chunks_exact(4)
-                            .enumerate()
-                        {
-                            err_q = err_q.max((f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) - ref_q[i]).abs());
-                        }
-                        let mut err_c = 0.0f32;
-                        for (i, ch) in bytes[c_out_off..c_out_off + c_out_bytes]
-                            .chunks_exact(4)
-                            .enumerate()
-                        {
-                            err_c = err_c.max((f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) - ref_c[i]).abs());
-                        }
-                        super::log_event(&format!(
-                            "igpu-smoke: flux_batch(mixed-2) OK err_q8={err_q:.6} err_conv={err_c:.6} submit={submit_ms:.2}ms wall={wall_ms:.2}ms polls={polls}"
-                        ));
-
-                        // 4. 16-op conv3x3 descriptor batch to measure amortized overhead/op.
-                        let mut batch16 = Vec::with_capacity(16);
-                        for i in 0..16usize {
-                            batch16.push(FluxComputeDescV1 {
-                                op: FLUX_COMPUTE_OP_CONV3X3_F16,
-                                off0: c_inp_off as u64,
-                                off1: c_wt_off as u64,
-                                off2: c_b_off as u64,
-                                off3: (c_out_off + i * c_out_stride) as u64,
-                                p0: c_in as u32,
-                                p1: c_out as u32,
-                                p2: h as u32,
-                                p3: w as u32,
-                                p4: 1,
-                                ..Default::default()
-                            });
-                        }
-                        let tb = std::time::Instant::now();
-                        if let Ok(seq16) = arena.dev.flux_batch_submit_v1(&arena.mem, &batch16, 0) {
-                            let sub16_ms = tb.elapsed().as_secs_f32() * 1000.0;
-                            let mut polls16 = 0u32;
-                            loop {
-                                match arena.dev.flux_batch_poll_v1(seq16, 5000) {
-                                    Ok(FLUX_BATCH_STATUS_DONE) => {
-                                        let wall16_ms = tb.elapsed().as_secs_f32() * 1000.0;
-                                        let per_op = wall16_ms / 16.0;
-                                        let _ = arena.mem.invalidate(c_out_off, 16 * c_out_stride);
-                                        let mut max_err16 = 0.0f32;
-                                        let bytes = arena.mem.as_bytes();
-                                        for k in 0..16usize {
-                                            let base = c_out_off + k * c_out_stride;
-                                            for (i, ch) in bytes[base..base + c_out_bytes]
-                                                .chunks_exact(4)
-                                                .enumerate()
-                                            {
-                                                let v = f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]);
-                                                max_err16 = max_err16.max((v - ref_c[i]).abs());
-                                            }
-                                        }
-                                        super::log_event(&format!(
-                                            "igpu-smoke: flux_batch(conv16) OK max_err={max_err16:.6} submit={sub16_ms:.2}ms wall={wall16_ms:.2}ms per_op={per_op:.2}ms polls={polls16}"
-                                        ));
-                                        break;
-                                    }
-                                    Ok(_) => {
-                                        polls16 += 1;
-                                        std::thread::yield_now();
-                                    }
-                                    Err(rc) => {
-                                        super::log_event(&format!(
-                                            "igpu-smoke: flux_batch(conv16) poll ERR rc={rc}"
-                                        ));
-                                        break;
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                Err(rc) => {
-                    USE_BATCH_API.store(false, Ordering::Relaxed);
-                    super::note_gpu_fallback(1);
-                    super::log_event(&format!(
-                        "igpu-smoke: flux_batch unavailable rc={rc}; using legacy sync attn"
-                    ));
-                }
-            }
-        }
+        // Note: `flux_batch` smoke test disabled at startup so an experimental batch
+        // submission can never quarantine `DirectRcsLane::Codec` before inference.
     }
 
     fn compute_max_chunk(heads: usize, seq_len: usize) -> usize {
@@ -2566,7 +2689,7 @@ mod igpu_attn {
                             .flux_batch_poll_v1(seq, trueos::vgpu::FLUX_BATCH_MAX_TIMEOUT_MS)
                         {
                             Ok(trueos::vgpu::FLUX_BATCH_STATUS_DONE) => break Ok(()),
-                            Ok(_) => std::thread::yield_now(),
+                            Ok(_) => std::thread::sleep(std::time::Duration::from_millis(1)),
                             Err(rc) => break Err(rc),
                         }
                     },

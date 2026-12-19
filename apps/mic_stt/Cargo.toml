@@ -11,5 +11,5 @@ path = "main.rs"
 
 [dependencies]
 memmap2 = "0.9.11"
-oxiwhisper = { version = "0.1.1", default-features = false }
+oxiwhisper = { path = "../../vendor/oxiwhisper-0.1.2", default-features = false }
 trueos = { path = "../../api" }
