@@ -3,10 +3,11 @@
 extern crate alloc;
 
 use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 
 use trueos::ui4_scene::{Damage, Error as Ui4Error, Frame, SkyboxRenderParams, UI4_VISUAL_SOFT_CAP_HZ};
-use trueos::{logl, vshell, vsys};
+use trueos::{clock, logl, vshell, vsys};
 
 include!(concat!(env!("OUT_DIR"), "/skybox_meta.rs"));
 
@@ -25,9 +26,11 @@ const TEST_RIG_WIDTH: u32 = 2560;
 const TEST_RIG_HEIGHT: u32 = 1440;
 const MAX_FRAME_WIDTH: u32 = 2560;
 const MAX_FRAME_HEIGHT: u32 = 1440;
-const FRAME_ACTIVE_SLEEP_MS: u64 = 16;
-const FRAME_IDLE_SLEEP_MS: u64 = 24;
-const FOV_Y_DEGREES: f32 = 72.0;
+const DEFAULT_ACTIVE_SLEEP_MS: u64 = 16;
+const DEFAULT_IDLE_SLEEP_MS: u64 = 24;
+const DEFAULT_FOV_Y_DEGREES: f32 = 72.0;
+const DEFAULT_SMOOTH: f32 = 0.28;
+const TUI_REFRESH_NS: u64 = 500_000_000;
 const PI: f32 = 3.141_592_7;
 const TAU: f32 = 6.283_185_5;
 const INV_PI: f32 = 0.318_309_87;
@@ -59,6 +62,169 @@ impl Vec3 {
             return Self::new(0.0, 1.0, 0.0);
         }
         self.mul(1.0 / libm::sqrtf(len2))
+    }
+}
+
+struct TuneConfig {
+    fov_y_deg: f32,
+    smooth: f32,
+    active_sleep_ms: u64,
+    idle_sleep_ms: u64,
+    spin_deg_per_sec: f32,
+    cpu_clear_on_gpu: bool,
+    force_cpu: bool,
+    tui_enabled: bool,
+}
+
+impl TuneConfig {
+    const fn new() -> Self {
+        Self {
+            fov_y_deg: DEFAULT_FOV_Y_DEGREES,
+            smooth: DEFAULT_SMOOTH,
+            active_sleep_ms: DEFAULT_ACTIVE_SLEEP_MS,
+            idle_sleep_ms: DEFAULT_IDLE_SLEEP_MS,
+            spin_deg_per_sec: 0.0,
+            cpu_clear_on_gpu: false,
+            force_cpu: false,
+            tui_enabled: true,
+        }
+    }
+}
+
+struct FrameStats {
+    frames: u64,
+    retries: u64,
+    begin_us_sum: u64,
+    begin_us_max: u64,
+    render_us_sum: u64,
+    render_us_max: u64,
+    total_us_sum: u64,
+    total_us_max: u64,
+    window_started_ns: u64,
+    window_frames: u64,
+    fps_x10: u32,
+    last_tui_ns: u64,
+    last_note: String,
+}
+
+impl FrameStats {
+    fn new(now_ns: u64) -> Self {
+        Self {
+            frames: 0,
+            retries: 0,
+            begin_us_sum: 0,
+            begin_us_max: 0,
+            render_us_sum: 0,
+            render_us_max: 0,
+            total_us_sum: 0,
+            total_us_max: 0,
+            window_started_ns: now_ns,
+            window_frames: 0,
+            fps_x10: 0,
+            last_tui_ns: 0,
+            last_note: String::new(),
+        }
+    }
+
+    fn reset(&mut self, now_ns: u64) {
+        self.frames = 0;
+        self.retries = 0;
+        self.begin_us_sum = 0;
+        self.begin_us_max = 0;
+        self.render_us_sum = 0;
+        self.render_us_max = 0;
+        self.total_us_sum = 0;
+        self.total_us_max = 0;
+        self.window_started_ns = now_ns;
+        self.window_frames = 0;
+        self.fps_x10 = 0;
+    }
+
+    fn record_frame(&mut self, begin_us: u64, render_us: u64, total_us: u64, now_ns: u64) {
+        self.frames = self.frames.saturating_add(1);
+        self.begin_us_sum = self.begin_us_sum.saturating_add(begin_us);
+        self.begin_us_max = self.begin_us_max.max(begin_us);
+        self.render_us_sum = self.render_us_sum.saturating_add(render_us);
+        self.render_us_max = self.render_us_max.max(render_us);
+        self.total_us_sum = self.total_us_sum.saturating_add(total_us);
+        self.total_us_max = self.total_us_max.max(total_us);
+        self.window_frames = self.window_frames.saturating_add(1);
+        let elapsed_ns = now_ns.saturating_sub(self.window_started_ns);
+        if elapsed_ns >= 1_000_000_000 {
+            let fps_x10 = (self.window_frames.saturating_mul(10_000_000_000))
+                .checked_div(elapsed_ns)
+                .unwrap_or(0);
+            self.fps_x10 = fps_x10.min(u32::MAX as u64) as u32;
+            self.window_started_ns = now_ns;
+            self.window_frames = 0;
+        }
+    }
+
+    fn note(&mut self, text: impl Into<String>) {
+        self.last_note = text.into();
+    }
+
+    fn render_tui(&mut self, layout: Layout, view: View, gpu_ok: bool, tune: &TuneConfig, now_ns: u64) {
+        if !tune.tui_enabled {
+            return;
+        }
+        self.last_tui_ns = now_ns;
+        let denom = self.frames.max(1);
+        let begin_avg = self.begin_us_sum / denom;
+        let render_avg = self.render_us_sum / denom;
+        let total_avg = self.total_us_sum / denom;
+        let mode = if gpu_ok && !tune.force_cpu {
+            "GPU rgb565-rcs0"
+        } else if gpu_ok {
+            "CPU (forced)"
+        } else {
+            "CPU (fallback)"
+        };
+        let yaw_deg = view.yaw * (180.0 / PI);
+        let pitch_deg = view.pitch * (180.0 / PI);
+        let clear_label = if tune.cpu_clear_on_gpu { "clear" } else { "gpu-no-clear" };
+        let panel = format!(
+            "\x1b[H\x1b[J\
+=== TRUEOS skybox control ===\n\
+mode: {mode} | begin: {clear_label}\n\
+view: {}x{} @ {},{} | src: {}x{} rgb565\n\
+cam : yaw={:.1}d pitch={:.1}d fov={:.0}d spin={:.0}d/s\n\
+loop: smooth={:.2} sleep={}ms/{}ms\n\
+fps : {}.{} | frames={} retries={}\n\
+time: begin avg={}us max={}us\n\
+      rend  avg={}us max={}us\n\
+      total avg={}us max={}us\n\
+cmds: full|1080p|720p|window | size <w> <h> | pos <x> <y>\n\
+      fov <deg> | smooth <0.05..1> | sleep <act> [idle]\n\
+      spin <deg/s> | clear on|off | mode gpu|cpu | reset | tui off | quit\n\
+note: {}\n\
+> ",
+            layout.width,
+            layout.height,
+            layout.x,
+            layout.y,
+            SKYBOX_WIDTH,
+            SKYBOX_HEIGHT,
+            yaw_deg,
+            pitch_deg,
+            tune.fov_y_deg,
+            tune.spin_deg_per_sec,
+            tune.smooth,
+            tune.active_sleep_ms,
+            tune.idle_sleep_ms,
+            self.fps_x10 / 10,
+            self.fps_x10 % 10,
+            self.frames,
+            self.retries,
+            begin_avg,
+            self.begin_us_max,
+            render_avg,
+            self.render_us_max,
+            total_avg,
+            self.total_us_max,
+            self.last_note,
+        );
+        vsys::write_out(panel.as_bytes());
     }
 }
 
@@ -162,7 +328,7 @@ impl View {
         }
     }
 
-    fn update_from_pointer(&mut self, frame: &mut Frame, width: u32, height: u32) {
+    fn update_from_pointer(&mut self, frame: &mut Frame, width: u32, height: u32, smooth: f32) {
         let mut latest = None;
         while let Ok(Some(event)) = frame.take_pointer_event() {
             latest = Some((event.local_x, event.local_y));
@@ -173,8 +339,18 @@ impl View {
             self.target_yaw = wrap_angle((x - 0.5) * TAU);
             self.target_pitch = clamp((0.5 - y) * PI * 0.86, -1.35, 1.35);
         }
-        self.yaw = wrap_angle(self.yaw + shortest_angle_delta(self.yaw, self.target_yaw) * 0.28);
-        self.pitch += (self.target_pitch - self.pitch) * 0.28;
+        self.yaw = wrap_angle(self.yaw + shortest_angle_delta(self.yaw, self.target_yaw) * smooth);
+        self.pitch += (self.target_pitch - self.pitch) * smooth;
+    }
+
+    fn advance_spin(&mut self, deg_per_sec: f32, dt_ns: u64) {
+        if deg_per_sec == 0.0 || dt_ns == 0 {
+            return;
+        }
+        let dt_s = (dt_ns.min(250_000_000) as f32) / 1_000_000_000.0;
+        let delta = deg_per_sec * (PI / 180.0) * dt_s;
+        self.target_yaw = wrap_angle(self.target_yaw + delta);
+        self.yaw = self.target_yaw;
     }
 }
 
@@ -197,6 +373,10 @@ fn main() {
 
     let mut rgba = Vec::new();
     let mut view = View::new();
+    let mut tune = TuneConfig::new();
+    let start_ns = clock::monotonic_nanos();
+    let mut stats = FrameStats::new(start_ns);
+    let mut prev_tick_ns = start_ns;
 
     let Ok(mut frame) = Frame::open_visual(
         layout.x,
@@ -220,7 +400,9 @@ fn main() {
             true
         }
         Err(error) => {
-            status_line(format!("skybox: GPU package registration failed error={error:?}").as_str());
+            let msg = format!("skybox: GPU package registration failed error={error:?}");
+            status_line(msg.as_str());
+            stats.note(msg);
             logl::log(
                 logl::level::ERROR,
                 format_args!("skybox: package error={error:?}"),
@@ -233,13 +415,13 @@ fn main() {
         match frame.upload_skybox_rgb565(SKYBOX_WIDTH as u32, SKYBOX_HEIGHT as u32, SKYBOX_RGB565) {
             Ok(()) => {
                 status_line("skybox: rgb565 skybox uploaded");
+                stats.note("gpu ready");
             }
             Err(error) => {
                 gpu_ready = false;
-                status_line(
-                    format!("skybox: rgb565 upload failed error={error:?}, using cpu fallback")
-                        .as_str(),
-                );
+                let msg = format!("rgb565 upload failed error={error:?}, cpu fallback");
+                status_line(format!("skybox: {msg}").as_str());
+                stats.note(msg);
             }
         }
     }
@@ -251,10 +433,13 @@ fn main() {
             layout.height,
             view,
             &mut gpu_ready,
+            &tune,
+            &mut stats,
             &mut rgba,
         ) {
             Ok(PresentOutcome::Presented) => break,
             Ok(PresentOutcome::Retry) => {
+                stats.retries = stats.retries.saturating_add(1);
                 vsys::poll_once();
                 vsys::sleep_ms(8);
             }
@@ -265,6 +450,7 @@ fn main() {
         }
     }
     status_line("skybox: first ui4 frame presented");
+    stats.render_tui(layout, view, gpu_ready, &tune, clock::monotonic_nanos());
 
     let mut rendered_yaw = view.yaw;
     let mut rendered_pitch = view.pitch;
@@ -273,6 +459,10 @@ fn main() {
     let mut pending_resize = None;
 
     loop {
+        let now_ns = clock::monotonic_nanos();
+        let dt_ns = now_ns.saturating_sub(prev_tick_ns);
+        prev_tick_ns = now_ns;
+
         match handle_resize_events(&mut frame, &mut layout, &mut pending_resize) {
             Ok(resized) => render_pending |= resized,
             Err(error) => {
@@ -281,15 +471,26 @@ fn main() {
             }
         }
 
+        let mut command_ran = false;
         if let Some(command) = shell.poll() {
-            match handle_command(command, &mut frame, &mut layout) {
+            command_ran = true;
+            match handle_command(
+                command,
+                &mut frame,
+                &mut layout,
+                &mut tune,
+                &mut stats,
+                gpu_ready,
+                now_ns,
+            ) {
                 CommandResult::Render => render_pending = true,
                 CommandResult::NoRender => {}
                 CommandResult::Quit => return,
             }
         }
 
-        view.update_from_pointer(&mut frame, layout.width, layout.height);
+        view.update_from_pointer(&mut frame, layout.width, layout.height, tune.smooth);
+        view.advance_spin(tune.spin_deg_per_sec, dt_ns);
         let moved = shortest_angle_delta(rendered_yaw, view.yaw).abs() > 0.001
             || (rendered_pitch - view.pitch).abs() > 0.001;
         if moved || render_pending {
@@ -299,6 +500,8 @@ fn main() {
                 layout.height,
                 view,
                 &mut gpu_ready,
+                &tune,
+                &mut stats,
                 &mut rgba,
             ) {
                 Ok(PresentOutcome::Presented) => {
@@ -306,18 +509,24 @@ fn main() {
                     rendered_pitch = view.pitch;
                     render_pending = false;
                 }
-                Ok(PresentOutcome::Retry) => {}
+                Ok(PresentOutcome::Retry) => {
+                    stats.retries = stats.retries.saturating_add(1);
+                }
                 Err(failure) => {
                     report_present_failure("frame failed", failure);
                     return;
                 }
             }
         }
+        let after_ns = clock::monotonic_nanos();
+        if command_ran || after_ns.saturating_sub(stats.last_tui_ns) >= TUI_REFRESH_NS {
+            stats.render_tui(layout, view, gpu_ready, &tune, after_ns);
+        }
         vsys::poll_once();
         vsys::sleep_ms(if moved || render_pending {
-            FRAME_ACTIVE_SLEEP_MS
+            tune.active_sleep_ms
         } else {
-            FRAME_IDLE_SLEEP_MS
+            tune.idle_sleep_ms
         });
     }
 }
@@ -356,7 +565,15 @@ fn handle_resize_events(
     }
 }
 
-fn handle_command(command: &str, frame: &mut Frame, layout: &mut Layout) -> CommandResult {
+fn handle_command(
+    command: &str,
+    frame: &mut Frame,
+    layout: &mut Layout,
+    tune: &mut TuneConfig,
+    stats: &mut FrameStats,
+    gpu_ok: bool,
+    now_ns: u64,
+) -> CommandResult {
     let mut parts = command.split_whitespace();
     let Some(op) = parts.next() else {
         return CommandResult::NoRender;
@@ -364,28 +581,147 @@ fn handle_command(command: &str, frame: &mut Frame, layout: &mut Layout) -> Comm
 
     match op {
         "help" | "?" => {
-            status_line("skybox commands:");
-            status_line("  full | 1440p       set 2560x1440 at 0,0");
-            status_line("  1080p              set 1920x1080 at 0,0");
-            status_line("  720p               set 1280x720 at 0,0");
-            status_line("  window             set 1920x1080 at 80,72");
-            status_line("  size <w> <h>       resize, clamped to 2560x1440");
-            status_line("  size <w>x<h>       resize shorthand");
-            status_line("  pos <x> <y>        move frame");
-            status_line("  status             print current frame");
-            status_line("  quit               close skybox");
+            stats.note("full|1080p|720p|window size <w> <h> pos <x> <y> fov smooth sleep spin clear mode reset tui quit");
+            if !tune.tui_enabled {
+                status_line("skybox commands:");
+                status_line("  full | 1440p       set 2560x1440 at 0,0");
+                status_line("  1080p              set 1920x1080 at 0,0");
+                status_line("  720p               set 1280x720 at 0,0");
+                status_line("  window             set 1920x1080 at 80,72");
+                status_line("  size <w> <h>       resize, clamped to 2560x1440");
+                status_line("  size <w>x<h>       resize shorthand");
+                status_line("  pos <x> <y>        move frame");
+                status_line("  fov <deg>          vertical FOV (30..=120)");
+                status_line("  smooth <0.05..1>   pointer smoothing factor");
+                status_line("  sleep <act> [idle] loop sleep ms (0..=100)");
+                status_line("  spin <deg/s>       auto-rotate for benchmarking");
+                status_line("  clear on|off       toggle CPU clear on GPU path");
+                status_line("  mode gpu|cpu       switch GPU vs CPU fallback");
+                status_line("  reset              reset timing counters");
+                status_line("  tui on|off         toggle live terminal panel");
+                status_line("  status             print current frame");
+                status_line("  quit               close skybox");
+            }
             CommandResult::NoRender
         }
         "status" => {
-            status_line(
-                format!(
-                    "skybox: pos={}x{} size={}x{}",
-                    layout.x, layout.y, layout.width, layout.height
-                )
-                .as_str(),
+            let msg = format!(
+                "pos={}x{} size={}x{} fps={}.{} rend={}us",
+                layout.x,
+                layout.y,
+                layout.width,
+                layout.height,
+                stats.fps_x10 / 10,
+                stats.fps_x10 % 10,
+                stats.render_us_sum / stats.frames.max(1)
             );
+            stats.note(msg.clone());
+            if !tune.tui_enabled {
+                status_line(format!("skybox: {msg}").as_str());
+            }
             CommandResult::NoRender
         }
+        "fov" => {
+            let Some(deg) = parts.next().and_then(parse_f32) else {
+                stats.note("usage: fov <30..=120>");
+                return CommandResult::NoRender;
+            };
+            tune.fov_y_deg = clamp(deg, 30.0, 120.0);
+            stats.note(format!("fov={:.1}d", tune.fov_y_deg));
+            CommandResult::Render
+        }
+        "smooth" => {
+            let Some(val) = parts.next().and_then(parse_f32) else {
+                stats.note("usage: smooth <0.05..=1.0>");
+                return CommandResult::NoRender;
+            };
+            tune.smooth = clamp(val, 0.05, 1.0);
+            stats.note(format!("smooth={:.2}", tune.smooth));
+            CommandResult::NoRender
+        }
+        "sleep" => {
+            let Some(active) = parts.next().and_then(parse_u32) else {
+                stats.note("usage: sleep <active_ms> [idle_ms]");
+                return CommandResult::NoRender;
+            };
+            tune.active_sleep_ms = (active as u64).min(100);
+            if let Some(idle) = parts.next().and_then(parse_u32) {
+                tune.idle_sleep_ms = (idle as u64).min(100);
+            }
+            stats.note(format!("sleep={}/{}ms", tune.active_sleep_ms, tune.idle_sleep_ms));
+            CommandResult::NoRender
+        }
+        "spin" => {
+            let Some(deg_s) = parts.next().and_then(parse_f32) else {
+                stats.note("usage: spin <-180..=180>");
+                return CommandResult::NoRender;
+            };
+            tune.spin_deg_per_sec = clamp(deg_s, -180.0, 180.0);
+            stats.note(format!("spin={:.1}d/s", tune.spin_deg_per_sec));
+            CommandResult::NoRender
+        }
+        "clear" => match parts.next() {
+            Some("on") | Some("1") => {
+                tune.cpu_clear_on_gpu = true;
+                stats.reset(now_ns);
+                stats.note("begin=clear (stats reset)");
+                CommandResult::Render
+            }
+            Some("off") | Some("0") => {
+                tune.cpu_clear_on_gpu = false;
+                stats.reset(now_ns);
+                stats.note("begin=gpu-no-clear (stats reset)");
+                CommandResult::Render
+            }
+            _ => {
+                stats.note("usage: clear on|off");
+                CommandResult::NoRender
+            }
+        },
+        "mode" => match parts.next() {
+            Some("gpu") => {
+                if gpu_ok {
+                    tune.force_cpu = false;
+                    stats.reset(now_ns);
+                    stats.note("mode=gpu (stats reset)");
+                    CommandResult::Render
+                } else {
+                    stats.note("gpu unavailable (fallback active)");
+                    CommandResult::NoRender
+                }
+            }
+            Some("cpu") => {
+                tune.force_cpu = true;
+                stats.reset(now_ns);
+                stats.note("mode=cpu (stats reset)");
+                CommandResult::Render
+            }
+            _ => {
+                stats.note("usage: mode gpu|cpu");
+                CommandResult::NoRender
+            }
+        },
+        "reset" => {
+            stats.reset(now_ns);
+            stats.note("stats reset");
+            CommandResult::NoRender
+        }
+        "tui" => match parts.next() {
+            Some("on") | Some("1") => {
+                tune.tui_enabled = true;
+                stats.note("tui on");
+                CommandResult::NoRender
+            }
+            Some("off") | Some("0") => {
+                tune.tui_enabled = false;
+                status_line("skybox: tui off (type 'tui on' to restore)");
+                CommandResult::NoRender
+            }
+            _ => {
+                stats.note("usage: tui on|off");
+                CommandResult::NoRender
+            }
+        },
         "quit" | "exit" => {
             status_line("skybox: exit");
             CommandResult::Quit
@@ -513,6 +849,10 @@ fn parse_i32(value: &str) -> Option<i32> {
     value.parse::<i32>().ok()
 }
 
+fn parse_f32(value: &str) -> Option<f32> {
+    value.parse::<f32>().ok().filter(|v| v.is_finite())
+}
+
 fn status_line(text: &str) {
     vsys::write_out(text.as_bytes());
     vsys::write_out(b"\n");
@@ -544,13 +884,18 @@ fn present_skybox(
     height: u32,
     view: View,
     gpu_ready: &mut bool,
+    tune: &TuneConfig,
+    stats: &mut FrameStats,
     rgba: &mut Vec<u8>,
 ) -> Result<PresentOutcome, PresentFailure> {
-    let begin_result = if *gpu_ready {
+    let use_gpu = *gpu_ready && !tune.force_cpu;
+    let t0 = clock::monotonic_nanos();
+    let begin_result = if use_gpu && !tune.cpu_clear_on_gpu {
         frame.begin_gpu_frame()
     } else {
         frame.begin(trueos::ui4_scene::rgba(0, 0, 0, 255))
     };
+    let t1 = clock::monotonic_nanos();
     match begin_result {
         Ok(()) => {}
         Err(Ui4Error::Busy) => return Ok(PresentOutcome::Retry),
@@ -562,17 +907,24 @@ fn present_skybox(
         }
     }
 
-    if *gpu_ready {
-        let params = skybox_render_params(width, height, view);
+    if use_gpu {
+        let params = skybox_render_params(width, height, view, tune.fov_y_deg);
         match frame.render_skybox_rgb565(&params) {
             Ok(()) => {
-                return frame
+                frame
                     .publish(Damage::full(width, height))
-                    .map(|()| PresentOutcome::Presented)
                     .map_err(|error| PresentFailure {
                         stage: "publish",
                         error,
-                    });
+                    })?;
+                let t2 = clock::monotonic_nanos();
+                stats.record_frame(
+                    t1.saturating_sub(t0) / 1_000,
+                    t2.saturating_sub(t1) / 1_000,
+                    t2.saturating_sub(t0) / 1_000,
+                    t2,
+                );
+                return Ok(PresentOutcome::Presented);
             }
             Err(Ui4Error::Busy) => {
                 return Err(PresentFailure {
@@ -581,13 +933,9 @@ fn present_skybox(
                 });
             }
             Err(error) => {
-                status_line(
-                    format!(
-                        "skybox: gpu render failed error={:?}, using cpu fallback",
-                        error
-                    )
-                    .as_str(),
-                );
+                let msg = format!("gpu render failed error={error:?}, cpu fallback");
+                status_line(format!("skybox: {msg}").as_str());
+                stats.note(msg);
             }
         }
         *gpu_ready = false;
@@ -597,7 +945,7 @@ fn present_skybox(
     if rgba.len() != needed {
         rgba.resize(needed, 0);
     }
-    render_skybox(rgba, width as usize, height as usize, view);
+    render_skybox(rgba, width as usize, height as usize, view, tune.fov_y_deg);
     frame
         .write_opaque_rgba8(rgba)
         .map_err(|error| PresentFailure {
@@ -606,16 +954,23 @@ fn present_skybox(
         })?;
     frame
         .publish(Damage::full(width, height))
-        .map(|()| PresentOutcome::Presented)
         .map_err(|error| PresentFailure {
             stage: "publish",
             error,
-        })
+        })?;
+    let t2 = clock::monotonic_nanos();
+    stats.record_frame(
+        t1.saturating_sub(t0) / 1_000,
+        t2.saturating_sub(t1) / 1_000,
+        t2.saturating_sub(t0) / 1_000,
+        t2,
+    );
+    Ok(PresentOutcome::Presented)
 }
 
-fn skybox_render_params(width: u32, height: u32, view: View) -> SkyboxRenderParams {
+fn skybox_render_params(width: u32, height: u32, view: View, fov_y_deg: f32) -> SkyboxRenderParams {
     let aspect = width as f32 / height as f32;
-    let half_fov = 0.5 * FOV_Y_DEGREES * PI / 180.0;
+    let half_fov = 0.5 * fov_y_deg * PI / 180.0;
     let tan_half = libm::tanf(half_fov);
     let sin_yaw = libm::sinf(view.yaw);
     let cos_yaw = libm::cosf(view.yaw);
@@ -645,9 +1000,9 @@ fn skybox_render_params(width: u32, height: u32, view: View) -> SkyboxRenderPara
     }
 }
 
-fn render_skybox(out: &mut [u8], width: usize, height: usize, view: View) {
+fn render_skybox(out: &mut [u8], width: usize, height: usize, view: View, fov_y_deg: f32) {
     let aspect = width as f32 / height as f32;
-    let half_fov = 0.5 * FOV_Y_DEGREES * PI / 180.0;
+    let half_fov = 0.5 * fov_y_deg * PI / 180.0;
     let focal_y = libm::tanf(half_fov);
     let sin_yaw = libm::sinf(view.yaw);
     let cos_yaw = libm::cosf(view.yaw);
