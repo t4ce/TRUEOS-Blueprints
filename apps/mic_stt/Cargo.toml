@@ -1,3 +1,5 @@
+[workspace]
+
 [package]
 name = "mic_stt"
 version = "0.1.0"
@@ -8,5 +10,6 @@ name = "mic_stt"
 path = "main.rs"
 
 [dependencies]
+memmap2 = "0.9.11"
 oxiwhisper = { version = "0.1.1", default-features = false }
-trueos = { workspace = true }
+trueos = { path = "../../api" }

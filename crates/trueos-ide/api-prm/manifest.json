@@ -1,11 +1,11 @@
 {
-  "abi_sha256": "91dfe886cbe8168ccce18e39961cac0bdea267688570975cc48c975924a507ef",
-  "api_id": "trueos-blueprint-api/1/91dfe886cbe8168c",
+  "abi_sha256": "f2b64ba1f3d9a94e617d8617f09c7ecd914e84a8f242ec917bfc3c6e1a2ad48b",
+  "api_id": "trueos-blueprint-api/1/f2b64ba1f3d9a94e",
   "counts": {
     "constants": 84,
     "excluded": 9,
-    "functions": 384,
-    "types": 82
+    "functions": 386,
+    "types": 85
   },
   "excluded_retired_declarations": [
     "trueos_cabi_fs_read_file",
@@ -21,43 +21,43 @@
   "files": {
     "filesystem.prm": {
       "bytes": 7897,
-      "sha256": "5cc390efc1beb8f7d049a3bcbcb59c67612b61fec69347bf3c21a0a93157daf2"
+      "sha256": "34af0a6afdc1510c3e077936088b398e3e4a97d3f3b3c5f2d8a120443288e373"
     },
     "graphics.prm": {
-      "bytes": 31700,
-      "sha256": "1a5ca4e0fdc086af255678846fc2aa1bc9f2d7035fbf82b3e962b85be83e7d54"
+      "bytes": 32201,
+      "sha256": "ba002b83ceffb6f4aa3c67bb0b2e749b3058af1ce82447ecb3c54ec6fd048002"
     },
     "lifecycle.prm": {
       "bytes": 6228,
-      "sha256": "bd58fa1e0599a5ea366d1a5f614f05b4761a71e6d3d2ea4b0b96793d5109d276"
+      "sha256": "1683261f0f5765f27aae64084c6fae1c7ea5221f29dde4b8b6635bee0e052240"
     },
     "logging.prm": {
       "bytes": 1852,
-      "sha256": "1aa87a0419af59dfbebc2126b681d3ee3e37e77d80fbbecf2709ab38342f339e"
+      "sha256": "99faa04b5545db3234b511eac62d818454a8d8c9c2807b7876b3d987b7cd2e35"
     },
     "memory.prm": {
       "bytes": 850,
-      "sha256": "7220b987754653a1a518d8be7b5f7928014bb4c0a53ba7b85482598da36e406b"
+      "sha256": "0d279fbd2608f248af3db395845c79c6a6eca1fe608357c6652b0da5bca06033"
     },
     "services.prm": {
       "bytes": 34792,
-      "sha256": "8cc017d1180a6c5f00b51f018116e09a0f17c14f124713abc06f05b19dd6766c"
+      "sha256": "801bd6f3fe234726dd90d4b399656d973df72a8b6d925f3ed92e32ff4c55b5ff"
     },
     "symbols.prm": {
-      "bytes": 20261,
-      "sha256": "5a4955528a5436e62eaa882920be3302b1a4d95b6f0966bc904d8805ae3e40b8"
+      "bytes": 20367,
+      "sha256": "998b0daa7b85448abf12b77c7ab3b58558dcd6e0ed4e965fd785068a0345a889"
     },
     "terminal.prm": {
       "bytes": 5391,
-      "sha256": "85e159d5be1b5b80f25654d4c79933242300afd0f0bfbcf4b43aa0a51ff11cc9"
+      "sha256": "344407ace9924feba6854b50000d44dc34524967837476c62aaa2bf1ed6ff481"
     },
     "trueos-api.prm": {
       "bytes": 3353,
-      "sha256": "28034c26a17c12bd5ff42c8eb43072743569591891c851f9e6962466dbed6789"
+      "sha256": "657e8ca41f925f75fe15790c59e5a07347f77c880188c44945794519d1f28f07"
     },
     "types.prm": {
-      "bytes": 36840,
-      "sha256": "b41cbffb579f10b6b0c5468b711233b33243b37b4269db6fb3778385896660a6"
+      "bytes": 37570,
+      "sha256": "50c31f7121125ad94000e9446bf27c6e4657c86ea815e6b24ccb390cf09a668a"
     }
   },
   "format_version": 1,
@@ -672,7 +672,7 @@
       "Cargo.lock": "40733c096e14c4889c2f30e1b84f16fa8829a589f72d91f3a4f78a8483d14182",
       "crates/trueos-v/Cargo.toml": "f9832472bc903ecff72fc94e12bbd4b5a25f2db839c921b204edd3a722dbacb0",
       "crates/trueos-v/src/borrow.rs": "45dd92e1a88d00d3f62b1cc296bc5700651001f1215971314f2af589e0115492",
-      "crates/trueos-v/src/bp_abi.rs": "d1aea38743f59949bbf642c0aae58a71c70c42cce767aab802443f7dcf010fb3",
+      "crates/trueos-v/src/bp_abi.rs": "7f91ca1d52b0d58df066780f6d81e5182d5872dda009e5c95cc2bda6f84fcf07",
       "crates/trueos-v/src/calculator_base.rs": "eed694bdf9639fb8468ec5e721022d4823ba11d0614748e4cda8f88a62c943a5",
       "crates/trueos-v/src/collections.rs": "d1dda3e859c9c0cd3fdc381b492053a935ee798b5b81febc50fd08fdf6c7ab62",
       "crates/trueos-v/src/content_identity.rs": "05fbc46b0132ea060325b9944d1db078917da69ad02a83ebde0b40b5a2a08632",
@@ -694,7 +694,7 @@
       "crates/trueos-v/src/vfetch.rs": "33faf54e712f82f97d8f2546f0e54e4a51ad455ef7bdd307c9d67e40e2eb17b1",
       "crates/trueos-v/src/vfs.rs": "16555ef6076ed833983a0d9c5ee79b090d042a08446da067dec0651fcf14f92a",
       "crates/trueos-v/src/vfs_async.rs": "d725cc4a50f11d3a0a5b09b563c5efcefac34d7937d1d56ec70db5f25c802ef7",
-      "crates/trueos-v/src/vgpu.rs": "87172c918325cb731f8889314cf23d03ab63fb34d7db2c83b331c62c283dc3b9",
+      "crates/trueos-v/src/vgpu.rs": "35a41871ebeba1e7803a574c028403a5360105bff5999f4cb3cf766b0e2d908a",
       "crates/trueos-v/src/vhttp_srv.rs": "335aa912a411cbdcd2bcd9af8e090c2ac58109a0a82e5d0d7827ff0229098f18",
       "crates/trueos-v/src/vhttp_srv/tests.rs": "23369e816d39d1b6749f8af62b315ac5716e9462e4dc90756f7a4a2674a06b2a",
       "crates/trueos-v/src/vinput.rs": "97d7ef1a5d0b6d089b3a5ca311f06de9a222818c8593c983d42804febacbb38b",
@@ -715,6 +715,6 @@
       "tools/api-prm/usage.json": "40e737a5bc0063ed440306fa688eb9ba60c84d6a7f2248cc9ece9783f20b4b32",
       "tools/build_api_prm.py": "54ea90feea2d9dcab56276d50ed6a7a8aa2498e7dc73a1de7e6364b3ca6efc4b"
     },
-    "sha256": "03fd1926735f74476ce54346b878df8f5c93baa229e160ce2b17fb6b8d28188e"
+    "sha256": "3cf6a41d0c046c5fd907fedb187a442a197bf68e71e1e76aa691012e49d86585"
   }
 }

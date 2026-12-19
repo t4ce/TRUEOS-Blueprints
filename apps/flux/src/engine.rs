@@ -1187,7 +1187,6 @@ where
     let repack_cache = !cfg.low_ram;
     candle_core::quantized::repack::set_x86_repack_cache_enabled(repack_cache);
     let _runner_guard = multi_ap::install_runner(cfg.extra_ap_workers);
-    let _igpu_guard = igpu_attn::install(cfg.igpu_attn);
     let candle_threads = candle_core::utils::get_num_threads();
     let avail_par = std::thread::available_parallelism()
         .map(|n| n.get())
@@ -1514,6 +1513,7 @@ where
                 rgb,
             });
         }
+        let _igpu_guard = igpu_attn::install(cfg.igpu_attn);
         run_klein_denoise_with_progress(
             &dit,
             &latents,
@@ -1758,9 +1758,11 @@ mod igpu_attn {
         },
     }
 
+    static ARENA: Mutex<Option<IgpuArena>> = Mutex::new(None);
     static WORKER: Mutex<Option<mpsc::Sender<GpuJob>>> = Mutex::new(None);
     static LOGGED_FIRST_OK: AtomicBool = AtomicBool::new(false);
     static DISABLED_ON_ERROR: AtomicBool = AtomicBool::new(false);
+    static USE_BATCH_API: AtomicBool = AtomicBool::new(true);
     static PROF_PACK_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_GPU_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     static PROF_COPY_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -1777,12 +1779,20 @@ mod igpu_attn {
         )
     }
 
-    pub(super) struct Guard;
+    pub(super) struct Guard {
+        worker: Option<trueos::worker::JoinHandle<Option<IgpuArena>>>,
+    }
 
     impl Drop for Guard {
         fn drop(&mut self) {
             candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
             candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
+            *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = None;
+            if let Some(handle) = self.worker.take() {
+                if let Ok(Some(arena)) = handle.join_blocking() {
+                    *ARENA.lock().unwrap_or_else(|e| e.into_inner()) = Some(arena);
+                }
+            }
         }
     }
 
@@ -1791,59 +1801,75 @@ mod igpu_attn {
         if !enabled {
             candle_transformers::models::flux::model::set_external_flash_attn_runner(None);
             candle_transformers::models::flux::model::set_external_flash_attn_async_submit(None);
-            return Guard;
+            return Guard { worker: None };
         }
         DISABLED_ON_ERROR.store(false, Ordering::Relaxed);
-        let mut guard = WORKER.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.is_none() {
-            match Device::open(Capabilities::DEFAULT).and_then(|dev| {
-                let usage = BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE;
-                match dev.allocate_vvideo_mem(ARENA_BYTES, usage) {
-                    Ok(mem) => Ok(IgpuArena { dev, mem }),
-                    Err(e) => {
-                        let _ = dev.close();
-                        Err(e)
-                    }
-                }
-            }) {
-                Ok(mut arena) => {
-                    super::log_event("igpu-attn: allocated 32 MiB VVideoMem arena");
-                    run_new_shader_smoke(&mut arena);
-                    let (tx, rx) = mpsc::channel::<GpuJob>();
-                    let spawned = std::thread::Builder::new()
-                        .name("igpu-attn".into())
-                        .stack_size(512 * 1024)
-                        .spawn(move || gpu_worker_loop(arena, rx));
-                    match spawned {
-                        Ok(_) => {
-                            *guard = Some(tx);
-                            super::log_event("igpu-attn: persistent async GPU worker ready");
-                        }
-                        Err(err) => {
-                            super::log_event(&format!(
-                                "igpu-attn: worker spawn failed ({err}); staying on CPU"
-                            ));
-                            return Guard;
+        let arena = {
+            let mut guard = ARENA.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.is_none() {
+                match Device::open(Capabilities::DEFAULT).and_then(|dev| {
+                    let usage =
+                        BUFFER_USAGE_STORAGE | BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE;
+                    match dev.allocate_vvideo_mem(ARENA_BYTES, usage) {
+                        Ok(mem) => Ok(IgpuArena { dev, mem }),
+                        Err(e) => {
+                            let _ = dev.close();
+                            Err(e)
                         }
                     }
-                }
-                Err(rc) => {
-                    super::log_event(&format!(
-                        "igpu-attn: init failed rc={rc}; staying on CPU"
-                    ));
-                    return Guard;
+                }) {
+                    Ok(mut arena) => {
+                        super::log_event("igpu-attn: allocated 32 MiB VVideoMem arena");
+                        run_new_shader_smoke(&mut arena);
+                        *guard = Some(arena);
+                    }
+                    Err(rc) => {
+                        super::log_event(&format!(
+                            "igpu-attn: init failed rc={rc}; staying on CPU"
+                        ));
+                        return Guard { worker: None };
+                    }
                 }
             }
+            guard.take()
+        };
+        let Some(arena) = arena else {
+            return Guard { worker: None };
+        };
+        let (tx, rx) = mpsc::channel::<GpuJob>();
+        // Lease a dedicated `trueos::worker` lane exclusively so `multi_ap::range_runner`
+        // cannot schedule a CPU compute worker onto the same AP where `flux_flash_attn`
+        // spins in ring 0 (previously caused `quant` to stall for the entire GPU call).
+        match trueos::worker::spawn_with_preference(
+            trueos::worker::CorePreference::Any,
+            move || gpu_worker_loop(arena, rx),
+        ) {
+            Ok(handle) => {
+                *WORKER.lock().unwrap_or_else(|e| e.into_inner()) = Some(tx);
+                candle_transformers::models::flux::model::set_external_flash_attn_runner(Some(
+                    run_attn,
+                ));
+                candle_transformers::models::flux::model::set_external_flash_attn_async_submit(
+                    Some(submit_attn_async),
+                );
+                Guard {
+                    worker: Some(handle),
+                }
+            }
+            Err(err) => {
+                super::log_event(&format!(
+                    "igpu-attn: worker lane spawn failed ({err:?}); staying on CPU"
+                ));
+                Guard { worker: None }
+            }
         }
-        drop(guard);
-        candle_transformers::models::flux::model::set_external_flash_attn_runner(Some(run_attn));
-        candle_transformers::models::flux::model::set_external_flash_attn_async_submit(Some(
-            submit_attn_async,
-        ));
-        Guard
     }
 
-    fn gpu_worker_loop(mut arena: IgpuArena, rx: mpsc::Receiver<GpuJob>) {
+    fn gpu_worker_loop(mut arena: IgpuArena, rx: mpsc::Receiver<GpuJob>) -> Option<IgpuArena> {
+        let placement = trueos::worker::placement();
+        super::log_event(&format!(
+            "igpu-attn: dedicated async GPU worker lane active on {placement:?}"
+        ));
         while let Ok(job) = rx.recv() {
             match job {
                 GpuJob::Sync {
@@ -1872,7 +1898,7 @@ mod igpu_attn {
                         if let Ok(mut w) = WORKER.lock() {
                             *w = None;
                         }
-                        return;
+                        return None;
                     }
                 }
                 GpuJob::Async {
@@ -1934,11 +1960,12 @@ mod igpu_attn {
                         if let Ok(mut w) = WORKER.lock() {
                             *w = None;
                         }
-                        return;
+                        return None;
                     }
                 }
             }
         }
+        Some(arena)
     }
 
     fn run_new_shader_smoke(arena: &mut IgpuArena) {
@@ -2121,6 +2148,264 @@ mod igpu_attn {
                 }
             }
         }
+
+        // 3. Smoke test mixed 2-op descriptor batch (q8_matmul + conv3x3_f16) via
+        // non-spinning `flux_batch_submit_v1` + cooperative `flux_batch_poll_v1`.
+        {
+            use trueos::vgpu::{
+                FLUX_BATCH_STATUS_DONE, FLUX_COMPUTE_OP_CONV3X3_F16,
+                FLUX_COMPUTE_OP_Q8_MATMUL_DP4A, FluxComputeDescV1,
+            };
+            let (m, kb, n) = (8usize, 2usize, 32usize);
+            let q_tiles_off = 0usize;
+            let q_lhs_off = ((n / 16) * kb * 544).next_multiple_of(64);
+            let q_out_off = (q_lhs_off + m * kb * 40).next_multiple_of(64);
+            let q_out_bytes = m * n * 4;
+
+            let (c_in, c_out, h, w) = (4usize, 8usize, 8usize, 16usize);
+            let sp = h * w;
+            let c_base = 16384usize;
+            let c_inp_off = c_base;
+            let c_wt_off = (c_inp_off + c_in * sp * 2).next_multiple_of(64);
+            let c_b_off = (c_wt_off + c_out * c_in * 9 * 2).next_multiple_of(64);
+            let c_out_off = (c_b_off + c_out * 4).next_multiple_of(64);
+            let c_out_bytes = c_out * sp * 4;
+            let c_out_stride = c_out_bytes.next_multiple_of(64);
+
+            let mut ref_q = vec![0.0f32; m * n];
+            let mut ref_c = vec![0.0f32; c_out * sp];
+            {
+                let buf = arena.mem.as_bytes_mut();
+                buf[0..c_out_off + 16 * c_out_stride].fill(0);
+
+                // Populate Q8 inputs.
+                let mut w_f = vec![0.0f32; n * kb * 32];
+                let mut a_f = vec![0.0f32; m * kb * 32];
+                for nt in 0..(n / 16) {
+                    for b in 0..kb {
+                        let base = q_tiles_off + (nt * kb + b) * 544;
+                        for col in 0..16 {
+                            buf[base + col * 2..base + col * 2 + 2]
+                                .copy_from_slice(&f32_to_f16_bits(0.5).to_le_bytes());
+                            for g4 in 0..8 {
+                                for j in 0..4 {
+                                    let q = (((nt * 16 + col) * 7 + b * 11 + g4 * 3 + j) % 15) as i32 - 7;
+                                    buf[base + 32 + (g4 * 16 + col) * 4 + j] = (q + 128) as u8;
+                                    w_f[(nt * 16 + col) * (kb * 32) + b * 32 + g4 * 4 + j] = q as f32 * 0.5;
+                                }
+                            }
+                        }
+                    }
+                }
+                for r in 0..m {
+                    for b in 0..kb {
+                        let base = q_lhs_off + (r * kb + b) * 40;
+                        let d: f32 = 0.25;
+                        let mut sum_q = 0i32;
+                        for g4 in 0..8 {
+                            for j in 0..4 {
+                                let q = ((r * 5 + b * 13 + g4 * 7 + j) % 11) as i32 - 5;
+                                sum_q += q;
+                                buf[base + 8 + g4 * 4 + j] = q as i8 as u8;
+                                a_f[r * (kb * 32) + b * 32 + g4 * 4 + j] = q as f32 * d;
+                            }
+                        }
+                        buf[base..base + 4].copy_from_slice(&d.to_le_bytes());
+                        buf[base + 4..base + 8].copy_from_slice(&(128.0 * sum_q as f32).to_le_bytes());
+                    }
+                }
+                for r in 0..m {
+                    for c in 0..n {
+                        let mut acc = 0.0f32;
+                        for k_i in 0..kb * 32 {
+                            acc += a_f[r * kb * 32 + k_i] * w_f[c * kb * 32 + k_i];
+                        }
+                        ref_q[r * n + c] = acc;
+                    }
+                }
+
+                // Populate Conv3x3 inputs.
+                let mut inp_f = vec![0.0f32; c_in * sp];
+                let mut wt_f = vec![0.0f32; c_out * c_in * 9];
+                let mut b_f = vec![0.0f32; c_out];
+                for (i, v) in inp_f.iter_mut().enumerate() {
+                    *v = ((i * 7 + 3) % 13) as f32 * 0.125 - 0.75;
+                    buf[c_inp_off + i * 2..c_inp_off + i * 2 + 2]
+                        .copy_from_slice(&f32_to_f16_bits(*v).to_le_bytes());
+                }
+                for (i, v) in wt_f.iter_mut().enumerate() {
+                    *v = ((i * 5 + 1) % 9) as f32 * 0.125 - 0.5;
+                    buf[c_wt_off + i * 2..c_wt_off + i * 2 + 2]
+                        .copy_from_slice(&f32_to_f16_bits(*v).to_le_bytes());
+                }
+                for (i, v) in b_f.iter_mut().enumerate() {
+                    *v = i as f32 * 0.25 - 0.5;
+                    buf[c_b_off + i * 4..c_b_off + i * 4 + 4].copy_from_slice(&v.to_le_bytes());
+                }
+                for oc in 0..c_out {
+                    for y in 0..h {
+                        for x in 0..w {
+                            let mut acc = b_f[oc];
+                            for ic in 0..c_in {
+                                for ky in 0..3isize {
+                                    let iy = y as isize + ky - 1;
+                                    if iy < 0 || iy >= h as isize {
+                                        continue;
+                                    }
+                                    for kx in 0..3isize {
+                                        let ix = x as isize + kx - 1;
+                                        if ix < 0 || ix >= w as isize {
+                                            continue;
+                                        }
+                                        acc += inp_f[ic * sp + iy as usize * w + ix as usize]
+                                            * wt_f[(oc * c_in + ic) * 9 + (ky * 3 + kx) as usize];
+                                    }
+                                }
+                            }
+                            ref_c[oc * sp + y * w + x] = acc;
+                        }
+                    }
+                }
+            }
+            let _ = arena.mem.flush(0, c_out_off);
+
+            let mixed_descs = [
+                FluxComputeDescV1 {
+                    op: FLUX_COMPUTE_OP_Q8_MATMUL_DP4A,
+                    off0: q_tiles_off as u64,
+                    off1: q_lhs_off as u64,
+                    off2: q_out_off as u64,
+                    p0: m as u32,
+                    p1: kb as u32,
+                    p2: n as u32,
+                    ..Default::default()
+                },
+                FluxComputeDescV1 {
+                    op: FLUX_COMPUTE_OP_CONV3X3_F16,
+                    off0: c_inp_off as u64,
+                    off1: c_wt_off as u64,
+                    off2: c_b_off as u64,
+                    off3: c_out_off as u64,
+                    p0: c_in as u32,
+                    p1: c_out as u32,
+                    p2: h as u32,
+                    p3: w as u32,
+                    p4: 1,
+                    ..Default::default()
+                },
+            ];
+            let t0 = std::time::Instant::now();
+            match arena.dev.flux_batch_submit_v1(&arena.mem, &mixed_descs, 0) {
+                Ok(seq) => {
+                    let submit_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                    let mut polls = 0u32;
+                    let mut ok = true;
+                    loop {
+                        match arena.dev.flux_batch_poll_v1(seq, 5000) {
+                            Ok(FLUX_BATCH_STATUS_DONE) => break,
+                            Ok(_) => {
+                                polls += 1;
+                                std::thread::yield_now();
+                            }
+                            Err(rc) => {
+                                super::log_event(&format!(
+                                    "igpu-smoke: flux_batch(mixed-2) poll ERR rc={rc}"
+                                ));
+                                ok = false;
+                                break;
+                            }
+                        }
+                    }
+                    if ok {
+                        let wall_ms = t0.elapsed().as_secs_f32() * 1000.0;
+                        let _ = arena.mem.invalidate(q_out_off, q_out_bytes);
+                        let _ = arena.mem.invalidate(c_out_off, c_out_bytes);
+                        let bytes = arena.mem.as_bytes();
+                        let mut err_q = 0.0f32;
+                        for (i, ch) in bytes[q_out_off..q_out_off + q_out_bytes]
+                            .chunks_exact(4)
+                            .enumerate()
+                        {
+                            err_q = err_q.max((f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) - ref_q[i]).abs());
+                        }
+                        let mut err_c = 0.0f32;
+                        for (i, ch) in bytes[c_out_off..c_out_off + c_out_bytes]
+                            .chunks_exact(4)
+                            .enumerate()
+                        {
+                            err_c = err_c.max((f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]) - ref_c[i]).abs());
+                        }
+                        super::log_event(&format!(
+                            "igpu-smoke: flux_batch(mixed-2) OK err_q8={err_q:.6} err_conv={err_c:.6} submit={submit_ms:.2}ms wall={wall_ms:.2}ms polls={polls}"
+                        ));
+
+                        // 4. 16-op conv3x3 descriptor batch to measure amortized overhead/op.
+                        let mut batch16 = Vec::with_capacity(16);
+                        for i in 0..16usize {
+                            batch16.push(FluxComputeDescV1 {
+                                op: FLUX_COMPUTE_OP_CONV3X3_F16,
+                                off0: c_inp_off as u64,
+                                off1: c_wt_off as u64,
+                                off2: c_b_off as u64,
+                                off3: (c_out_off + i * c_out_stride) as u64,
+                                p0: c_in as u32,
+                                p1: c_out as u32,
+                                p2: h as u32,
+                                p3: w as u32,
+                                p4: 1,
+                                ..Default::default()
+                            });
+                        }
+                        let tb = std::time::Instant::now();
+                        if let Ok(seq16) = arena.dev.flux_batch_submit_v1(&arena.mem, &batch16, 0) {
+                            let sub16_ms = tb.elapsed().as_secs_f32() * 1000.0;
+                            let mut polls16 = 0u32;
+                            loop {
+                                match arena.dev.flux_batch_poll_v1(seq16, 5000) {
+                                    Ok(FLUX_BATCH_STATUS_DONE) => {
+                                        let wall16_ms = tb.elapsed().as_secs_f32() * 1000.0;
+                                        let per_op = wall16_ms / 16.0;
+                                        let _ = arena.mem.invalidate(c_out_off, 16 * c_out_stride);
+                                        let mut max_err16 = 0.0f32;
+                                        let bytes = arena.mem.as_bytes();
+                                        for k in 0..16usize {
+                                            let base = c_out_off + k * c_out_stride;
+                                            for (i, ch) in bytes[base..base + c_out_bytes]
+                                                .chunks_exact(4)
+                                                .enumerate()
+                                            {
+                                                let v = f32::from_le_bytes([ch[0], ch[1], ch[2], ch[3]]);
+                                                max_err16 = max_err16.max((v - ref_c[i]).abs());
+                                            }
+                                        }
+                                        super::log_event(&format!(
+                                            "igpu-smoke: flux_batch(conv16) OK max_err={max_err16:.6} submit={sub16_ms:.2}ms wall={wall16_ms:.2}ms per_op={per_op:.2}ms polls={polls16}"
+                                        ));
+                                        break;
+                                    }
+                                    Ok(_) => {
+                                        polls16 += 1;
+                                        std::thread::yield_now();
+                                    }
+                                    Err(rc) => {
+                                        super::log_event(&format!(
+                                            "igpu-smoke: flux_batch(conv16) poll ERR rc={rc}"
+                                        ));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                Err(rc) => {
+                    USE_BATCH_API.store(false, Ordering::Relaxed);
+                    super::log_event(&format!(
+                        "igpu-smoke: flux_batch unavailable rc={rc}; using legacy sync attn"
+                    ));
+                }
+            }
+        }
     }
 
     fn compute_max_chunk(heads: usize, seq_len: usize) -> usize {
@@ -2186,16 +2471,57 @@ mod igpu_attn {
                 DISABLED_ON_ERROR.store(true, Ordering::Relaxed);
                 return (false, false);
             }
-            if let Err(rc) = arena.dev.flux_flash_attn_f32_v1(
-                &arena.mem,
-                q_off,
-                k_off,
-                v_off,
-                out_off,
-                chunk_heads as u32,
-                seq_len as u32,
-                scale,
-            ) {
+            let dispatch_res = if USE_BATCH_API.load(Ordering::Relaxed) {
+                let desc = trueos::vgpu::FluxComputeDescV1 {
+                    op: trueos::vgpu::FLUX_COMPUTE_OP_FLASH_ATTN_F32,
+                    off0: q_off as u64,
+                    off1: k_off as u64,
+                    off2: v_off as u64,
+                    off3: out_off as u64,
+                    p0: chunk_heads as u32,
+                    p1: seq_len as u32,
+                    p2: scale.to_bits(),
+                    ..Default::default()
+                };
+                match arena.dev.flux_batch_submit_v1(&arena.mem, &[desc], 0) {
+                    Ok(seq) => loop {
+                        match arena
+                            .dev
+                            .flux_batch_poll_v1(seq, trueos::vgpu::FLUX_BATCH_MAX_TIMEOUT_MS)
+                        {
+                            Ok(trueos::vgpu::FLUX_BATCH_STATUS_DONE) => break Ok(()),
+                            Ok(_) => std::thread::yield_now(),
+                            Err(rc) => break Err(rc),
+                        }
+                    },
+                    Err(-95) | Err(-22) => {
+                        USE_BATCH_API.store(false, Ordering::Relaxed);
+                        arena.dev.flux_flash_attn_f32_v1(
+                            &arena.mem,
+                            q_off,
+                            k_off,
+                            v_off,
+                            out_off,
+                            chunk_heads as u32,
+                            seq_len as u32,
+                            scale,
+                        )
+                    }
+                    Err(rc) => Err(rc),
+                }
+            } else {
+                arena.dev.flux_flash_attn_f32_v1(
+                    &arena.mem,
+                    q_off,
+                    k_off,
+                    v_off,
+                    out_off,
+                    chunk_heads as u32,
+                    seq_len as u32,
+                    scale,
+                )
+            };
+            if let Err(rc) = dispatch_res {
                 super::log_event(&format!(
                     "igpu-attn: dispatch failed rc={rc} (heads={chunk_heads} seq={seq_len}); falling back to CPU"
                 ));

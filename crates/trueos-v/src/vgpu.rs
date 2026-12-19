@@ -255,6 +255,46 @@ pub struct FluxConv3x3F16V1 {
     pub has_bias: u32,
     pub reserved: u32,
 }
+pub const FLUX_COMPUTE_OP_FLASH_ATTN_F32: u32 = 1;
+pub const FLUX_COMPUTE_OP_Q8_MATMUL_DP4A: u32 = 2;
+pub const FLUX_COMPUTE_OP_CONV3X3_F16: u32 = 3;
+pub const FLUX_BATCH_MAX_DESCS: usize = 32;
+pub const FLUX_BATCH_MAX_TIMEOUT_MS: u32 = 15_000;
+pub const FLUX_BATCH_STATUS_PENDING: u32 = 0;
+pub const FLUX_BATCH_STATUS_DONE: u32 = 1;
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct FluxComputeDescV1 {
+    pub op: u32,
+    pub flags: u32,
+    pub off0: u64,
+    pub off1: u64,
+    pub off2: u64,
+    pub off3: u64,
+    pub p0: u32,
+    pub p1: u32,
+    pub p2: u32,
+    pub p3: u32,
+    pub p4: u32,
+    pub reserved: u32,
+}
+const _: () = assert!(core::mem::size_of::<FluxComputeDescV1>() == 64);
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct FluxBatchSubmitV1 {
+    pub arena_buffer: u64,
+    pub desc_count: u32,
+    pub flags: u32,
+}
+const _: () = assert!(core::mem::size_of::<FluxBatchSubmitV1>() == 16);
+#[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
+#[repr(C)]
+pub struct FluxBatchPollV1 {
+    pub seq: u64,
+    pub timeout_ms: u32,
+    pub reserved: u32,
+}
+const _: () = assert!(core::mem::size_of::<FluxBatchPollV1>() == 16);
 
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 #[repr(C)]
@@ -1105,6 +1145,41 @@ impl Device {
             reserved: 0,
         };
         rc_result(unsafe { vcabi::trueos_cabi_vgpu_flux_conv3x3_f16_v1(self.0, &req) })
+    }
+
+    pub fn flux_batch_submit_v1(
+        self,
+        arena: &VVideoMem,
+        descs: &[FluxComputeDescV1],
+        flags: u32,
+    ) -> Result<u64, i32> {
+        if arena.device != self {
+            return Err(ERR_BAD_HANDLE);
+        }
+        if descs.is_empty() || descs.len() > FLUX_BATCH_MAX_DESCS || flags != 0 {
+            return Err(-22);
+        }
+        let req = FluxBatchSubmitV1 {
+            arena_buffer: arena.buffer.0,
+            desc_count: descs.len() as u32,
+            flags,
+        };
+        let mut seq = 0u64;
+        rc_result(unsafe {
+            vcabi::trueos_cabi_vgpu_flux_batch_submit_v1(self.0, &req, descs.as_ptr(), &mut seq)
+        })?;
+        Ok(seq)
+    }
+
+    pub fn flux_batch_poll_v1(self, seq: u64, timeout_ms: u32) -> Result<u32, i32> {
+        let req = FluxBatchPollV1 {
+            seq,
+            timeout_ms,
+            reserved: 0,
+        };
+        let mut status = 0u32;
+        rc_result(unsafe { vcabi::trueos_cabi_vgpu_flux_batch_poll_v1(self.0, &req, &mut status) })?;
+        Ok(status)
     }
 
     pub fn allocate_vvideo_mem(self, bytes: usize, usage: u32) -> Result<VVideoMem, i32> {
