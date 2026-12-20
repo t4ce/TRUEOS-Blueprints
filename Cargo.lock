@@ -4727,6 +4727,7 @@ dependencies = [
  "time",
  "trueos",
  "trueos-terminal",
+ "trueos-tui-filepicker",
  "unicode-segmentation",
  "unicode-width 0.2.0",
 ]
@@ -6644,6 +6645,13 @@ dependencies = [
 [[package]]
 name = "trueos-terminal"
 version = "0.1.0"
+
+[[package]]
+name = "trueos-tui-filepicker"
+version = "0.1.0"
+dependencies = [
+ "ratatui 0.30.2",
+]
 
 [[package]]
 name = "try-lock"

@@ -235,20 +235,57 @@ async fn discover_maps() -> Result<Option<xpapp::session::MapCatalog>, String> {
         Ok(_) => return Err(format!("map catalog folder is not a directory: {FOLDER}")),
         Err(error) => return Err(format!("map catalog folder metadata: TRUEOSFS {error}")),
     }
-    // ContentTypeId::WARCRAFT3_MAP was removed from the OS/infer crate; skip
-    // OS-level content-type selection here for now.
-    logl::log!(
-        level::WARN,
-        format_args!(
-            "XPAPP MAP CATALOG folder={FOLDER:?} status=skipped reason=no_WARCRAFT3_MAP_content_type"
-        )
-    );
-    return Ok(None);
-    #[allow(unreachable_code)]
+    const MAX_DEPTH: usize = 8;
+    const MAX_FILES: usize = 2048;
+    let mut files = Vec::new();
+    let mut depth_limited = false;
+    let mut truncated = false;
+    let mut queue = std::collections::VecDeque::from([(String::new(), 0usize)]);
+    while let Some((rel_dir, depth)) = queue.pop_front() {
+        let dir_path = if rel_dir.is_empty() {
+            FOLDER.to_owned()
+        } else {
+            format!("{FOLDER}/{rel_dir}")
+        };
+        let listing = async_fs::list_dir(dir_path.as_bytes())
+            .await
+            .map_err(|error| format!("map catalog list_dir {dir_path:?}: TRUEOSFS {error}"))?;
+        for entry in listing.entries {
+            let rel = if rel_dir.is_empty() {
+                entry.name
+            } else {
+                format!("{rel_dir}/{}", entry.name)
+            };
+            match entry.kind {
+                async_fs::NodeKind::Directory => {
+                    if depth < MAX_DEPTH {
+                        queue.push_back((rel, depth + 1));
+                    } else {
+                        depth_limited = true;
+                    }
+                }
+                async_fs::NodeKind::File => {
+                    let lower = rel.to_ascii_lowercase();
+                    if lower.ends_with(".w3m") || lower.ends_with(".w3x") {
+                        if files.len() >= MAX_FILES {
+                            truncated = true;
+                            break;
+                        }
+                        files.push(rel);
+                    }
+                }
+                _ => {}
+            }
+        }
+        if truncated {
+            break;
+        }
+    }
+    files.sort();
     let selection = async_fs::FileSelection {
-        files: Vec::new(),
-        depth_limited: false,
-        truncated: false,
+        files,
+        depth_limited,
+        truncated,
     };
     logl::log!(
         level::IMPORTANT,

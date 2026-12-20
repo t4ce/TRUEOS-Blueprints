@@ -1,4 +1,4 @@
-use crate::{arena, codex, gallery};
+use crate::{arena, codex, filepicker_page, gallery};
 use crossterm::event::Event;
 use ratatui::{
     Frame, Terminal,
@@ -10,15 +10,17 @@ use ratatui::{
 };
 use std::{collections::VecDeque, io};
 
-pub const GROUPS: [&str; 5] = [
-    "1 Scenarios",
-    "2 Widgets",
-    "3 Codex patterns",
-    "4 Terminal / ANSI",
-    "5 Arena",
+pub const GROUPS: [&str; 6] = [
+    "1 FilePicker",
+    "2 Scenarios",
+    "3 Widgets",
+    "4 Codex patterns",
+    "5 Terminal / ANSI",
+    "6 Arena",
 ];
 #[derive(Clone, Copy)]
 pub enum Kind {
+    FilePicker,
     Scenario(usize),
     Gallery(usize),
     Codex(usize),
@@ -34,18 +36,25 @@ pub struct Case {
 }
 pub fn cases() -> Vec<Case> {
     let mut cases = Vec::new();
+    cases.push(Case {
+        id: "filepicker".into(),
+        title: "TrueOSFS FilePicker",
+        detail: "Drop-in TUI file picker defaulting to apps/common. Press d for disc dropdown, Space to mark, m to cycle Single/Multi/File/Folder/Any, / to filter, Backspace/h for up.",
+        group: 0,
+        kind: Kind::FilePicker,
+    });
     for (index, (id, title, detail)) in [
         ("session", "Assistant session", "Combined transcript, live status, composer, chooser and footer. Press i to type, Enter to submit, o for the popup."),
         ("dashboard", "Dashboard", "Default dashboard: live gauges, charts, borders and status. Space freezes the animation."),
         ("browser", "File / command chooser", "Default selection scenario: highlighted rows, descriptions, scrolling and popup layering. Up/Down changes selection."),
         ("help", "Help / dialog", "Default overlay scenario: Clear erases the covered area; closing the dialog must repaint the original content. Press o."),
-    ].into_iter().enumerate() { cases.push(Case { id: id.into(), title, detail, group: 0, kind: Kind::Scenario(index) }); }
+    ].into_iter().enumerate() { cases.push(Case { id: id.into(), title, detail, group: 1, kind: Kind::Scenario(index) }); }
     for (index, (title, detail)) in gallery::PAGES.iter().enumerate() {
         cases.push(Case {
             id: format!("widgets-{index}"),
             title,
             detail,
-            group: 1,
+            group: 2,
             kind: Kind::Gallery(index),
         });
     }
@@ -58,20 +67,20 @@ pub fn cases() -> Vec<Case> {
         ("stream", "Streaming / wrapping / selection", "Incremental transcript, preserved indentation, long words, scrolling and inverse selection. PgUp/PgDn scroll; Space freezes."),
         ("repaint", "Differential redraw / Unicode", "Alternating long/short text, colored trailing spaces, CJK/emoji/combining glyphs, custom Buffer widget and cursor anchors. Watch for stale cells or drift."),
         ("combined", "Combined Codex-style session", "All component patterns together. Deterministic simulated content; no model, account or network needed. i edit, o overlay, Up/Down select."),
-    ].into_iter().enumerate() { cases.push(Case { id: id.into(), title, detail, group: 2, kind: Kind::Codex(index) }); }
+    ].into_iter().enumerate() { cases.push(Case { id: id.into(), title, detail, group: 3, kind: Kind::Codex(index) }); }
     for (index, (id, title, detail)) in [
         ("ansi-cursor", "Cursor / erase / SGR", "Press a: cursor positioning/save/restore, erase/insert/delete characters, truecolor, indexed colors and inverse reset. Expected output is printed beside each specimen."),
         ("ansi-history", "History / scroll region", "Press a: DECSTBM history insertion. Only the boxed history rows should scroll; the composer below must remain fixed. Region is restored on return."),
         ("ansi-probes", "Capability / default-color probes", "Press a: CPR, DA1/DA2, OSC10/11 and CSI ?u probes. Unsupported capability queries must not move the cursor or leak bytes into text."),
         ("ansi-modes", "Modes / enhanced keyboard / mouse", "Press a: synchronized output, bracketed paste, focus, SGR mouse, Kitty keyboard and modifyOtherKeys. Event log shows delivered input; Esc returns and restores modes."),
         ("input", "Input event inspector", "All key press/repeat/release, modifier, resize, paste, mouse and focus events are shown below. Press a for enhanced input modes. i starts a small text field."),
-    ].into_iter().enumerate() { cases.push(Case { id: id.into(), title, detail, group: 3, kind: Kind::Ansi(index) }); }
+    ].into_iter().enumerate() { cases.push(Case { id: id.into(), title, detail, group: 4, kind: Kind::Ansi(index) }); }
     for (index, (id, title, detail)) in arena::PAGES.iter().enumerate() {
         cases.push(Case {
             id: (*id).into(),
             title,
             detail,
-            group: 4,
+            group: 5,
             kind: Kind::Arena(index),
         });
     }
@@ -89,7 +98,6 @@ pub struct FrameMetrics {
     pub slow_frames: u64,
 }
 
-#[derive(Default)]
 pub struct App {
     pub case: usize,
     pub selected: usize,
@@ -107,19 +115,43 @@ pub struct App {
     pub load: u8,
     pub stress_tour: bool,
     pub metrics: FrameMetrics,
+    pub filepicker: filepicker_page::DemoFilePicker,
+}
+impl Default for App {
+    fn default() -> Self {
+        Self {
+            case: 0,
+            selected: 0,
+            scroll: 0,
+            tick: 0,
+            home: false,
+            paused: false,
+            tour: false,
+            editing: false,
+            popup: false,
+            input: String::new(),
+            submissions: Vec::new(),
+            events: VecDeque::new(),
+            probe_runs: 0,
+            load: 1,
+            stress_tour: false,
+            metrics: FrameMetrics::default(),
+            filepicker: filepicker_page::new_picker(),
+        }
+    }
 }
 impl App {
     pub fn new() -> Self {
         Self {
-            case: cases()
-                .iter()
-                .position(|c| matches!(c.kind, Kind::Arena(0)))
-                .unwrap_or(0),
-            home: true,
+            case: 0,
+            home: false,
             popup: false,
             load: 1,
             ..Self::default()
         }
+    }
+    pub fn is_filepicker_active(&self) -> bool {
+        !self.home && matches!(cases()[self.case].kind, Kind::FilePicker)
     }
     pub fn next(&mut self, delta: isize) {
         self.case = (self.case as isize + delta).rem_euclid(cases().len() as isize) as usize;
@@ -244,6 +276,7 @@ pub fn render(frame: &mut Frame, app: &App) {
         home(frame, body, app, &all);
     } else {
         match case.kind {
+            Kind::FilePicker => filepicker_page::render(frame, body, &app.filepicker),
             Kind::Gallery(page) => gallery::render(frame, body, page, app.tick, app.selected),
             Kind::Codex(page) => codex::render(frame, body, page, app),
             Kind::Scenario(0) => codex::render(frame, body, 7, app),
@@ -266,7 +299,8 @@ pub fn render(frame: &mut Frame, app: &App) {
         }
     }
     frame.render_widget(Paragraph::new(if app.editing { " EDITING: type / paste   Enter submit   Esc finish editing   Ctrl-Q quit" }
-        else { " 1..5 group  n/p case  Enter open  h menu  s stress  +/- load  Space pause\n Up/Down select  PgUp/PgDn scroll  i edit  o popup  t tour  a probe  F10 shell  q quit" }).style(Style::default().fg(Color::Cyan)), footer);
+        else if app.is_filepicker_active() { " 1..6 tab (2..6 other demos)  Tab next  Esc menu  F10 shell  q quit\n ↑/↓ move  Enter open  Space mark  ←/h/Bksp up  d discs  m mode  / filter  c clear  r refresh" }
+        else { " 1..6 group  n/p case  Enter open  h menu  s stress  +/- load  Space pause\n Up/Down select  PgUp/PgDn scroll  i edit  o popup  t tour  a probe  F10 shell  q quit" }).style(Style::default().fg(Color::Cyan)), footer);
 }
 
 fn home(frame: &mut Frame, area: Rect, app: &App, all: &[Case]) {
@@ -303,7 +337,7 @@ fn home(frame: &mut Frame, area: Rect, app: &App, all: &[Case]) {
         &mut ListState::default().with_selected(Some(position)),
     );
     let text = format!(
-        "{}\n\n{}\n\nEnter opens the selected case.\nn/p move through every case; 1..5 changes the section.\n\ns starts the Arena stress tour. +/- changes load: 10, 20 or 40 target frames/s. Space freezes animation. The counters measure backend writes and draw time.\n\nt tours all {} cases. ANSI probes still require a.\n\nCompare native UI4 with SSH: the native terminal parses ANSI into cells; SSH forwards app bytes. Unicode width and several text/protocol features remain explicit specimens; see README.",
+        "{}\n\n{}\n\nEnter opens the selected case.\nn/p move through every case; 1..6 changes the section.\n\ns starts the Arena stress tour. +/- changes load: 10, 20 or 40 target frames/s. Space freezes animation. The counters measure backend writes and draw time.\n\nt tours all {} cases. ANSI probes still require a.\n\nCompare native UI4 with SSH: the native terminal parses ANSI into cells; SSH forwards app bytes. Unicode width and several text/protocol features remain explicit specimens; see README.",
         all[app.case].title,
         all[app.case].detail,
         all.len()

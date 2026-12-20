@@ -1,0 +1,12 @@
+[package]
+name = "trueos-tui-filepicker"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Minimal, drop-in Ratatui file picker widget designed for TrueOSFS volumes and TUI apps."
+
+[dependencies]
+ratatui = { workspace = true, features = ["all-widgets"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos", "zkvm"))'] }

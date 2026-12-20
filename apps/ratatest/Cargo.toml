@@ -13,6 +13,7 @@ unicode-segmentation = { workspace = true }
 trueos = { workspace = true }
 
 trueos-terminal = { path = "../../../TRUEOS/crates/trueos-terminal" }
+trueos-tui-filepicker = { path = "trueos-tui-filepicker" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos", "zkvm"))'] }

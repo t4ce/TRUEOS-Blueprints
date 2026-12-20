@@ -6,7 +6,7 @@ mod tui;
 
 use std::{fs, io, process::ExitCode};
 
-const USAGE: &str = "pdfox <command>
+const USAGE: &str = "pdfox [command]   (no command: file picker + viewer)
   html <file> [-o out.html] [--page N] [--layout]   PDF -> HTML (for Hull)
   text|markdown <file> [--page N]
   info <file>
@@ -41,6 +41,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
             for (p, l, t) in d.search(q, 1000) { println!("{p}:{l}: {t}"); }
             Ok(())
         }
+        None => match tui::pick(".")? {
+            Some(f) => tui::run(&f),
+            None => Ok(()),
+        },
         _ => Err(USAGE.to_string()),
     }
 }

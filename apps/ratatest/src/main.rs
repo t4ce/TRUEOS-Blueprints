@@ -3,6 +3,7 @@ mod arena;
 mod codex;
 #[cfg(test)]
 mod compat_tests;
+mod filepicker_page;
 mod gallery;
 mod stress;
 mod ui;
@@ -74,7 +75,7 @@ fn run() -> io::Result<()> {
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--help") {
         println!(
-            "ratatest [--stress] [--load 1|2|3] [--case ID] [--tour] [--inline]\n         --self-check | --stress-check [frames-per-size]\n\n1..5 sections  n/p cases  s stress tour  +/- load  Space freeze\nLoad 1/2/3 targets 10/20/40 fps in Arena; q quits."
+            "ratatest [--stress] [--load 1|2|3] [--case ID] [--tour] [--inline]\n         --self-check | --stress-check [frames-per-size]\n\n1..6 sections  n/p cases  s stress tour  +/- load  Space freeze\nLoad 1/2/3 targets 10/20/40 fps in Arena; q quits."
         );
         return Ok(());
     }
@@ -217,6 +218,29 @@ fn interact(
                             }
                             _ => {}
                         }
+                    } else if app.is_filepicker_active() {
+                        if let Some(picker_key) =
+                            filepicker_page::map_key_event(key, &app.filepicker)
+                        {
+                            app.filepicker.handle_key(picker_key);
+                        } else if !app.filepicker.is_filtering() {
+                            match key.code {
+                                KeyCode::Char('q') => return Ok(false),
+                                KeyCode::Esc => app.home = true,
+                                KeyCode::Tab => {
+                                    app.stress_tour = false;
+                                    app.next(1);
+                                }
+                                KeyCode::BackTab => {
+                                    app.stress_tour = false;
+                                    app.next(-1);
+                                }
+                                KeyCode::Char(ch @ '1'..='6') => {
+                                    app.select_group(ch as usize - '1' as usize)
+                                }
+                                _ => {}
+                            }
+                        }
                     } else {
                         match key.code {
                             KeyCode::Char('q') => return Ok(false),
@@ -283,7 +307,7 @@ fn interact(
                                     terminal.clear()?;
                                 }
                             }
-                            KeyCode::Char(ch @ '1'..='5') => {
+                            KeyCode::Char(ch @ '1'..='6') => {
                                 app.select_group(ch as usize - '1' as usize)
                             }
                             _ => {}

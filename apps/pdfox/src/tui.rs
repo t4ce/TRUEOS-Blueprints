@@ -148,3 +148,63 @@ pub fn run(path: &str) -> Result<(), String> {
     execute!(io::stdout(), LeaveAlternateScreen).ok();
     res.map_err(e)
 }
+
+/// File picker used when pdfox is launched without arguments.
+/// Returns the chosen PDF path, or None if the user quit.
+pub fn pick(start: &str) -> Result<Option<String>, String> {
+    let e = |x: io::Error| x.to_string();
+    let mut dir = std::path::PathBuf::from(start);
+    let mut sel = ListState::default();
+    let list = |d: &std::path::Path| -> Vec<(String, bool)> {
+        let mut v: Vec<(String, bool)> = std::fs::read_dir(d)
+            .map(|r| r.flatten().filter_map(|x| {
+                let dir = x.file_type().ok()?.is_dir();
+                let n = x.file_name().to_string_lossy().into_owned();
+                (dir || n.to_lowercase().ends_with(".pdf")).then_some((n, dir))
+            }).collect())
+            .unwrap_or_default();
+        v.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.to_lowercase().cmp(&b.0.to_lowercase())));
+        v.insert(0, ("..".into(), true));
+        v
+    };
+    let mut items = list(&dir);
+    sel.select(Some(0));
+    terminal::enable_raw_mode().map_err(e)?;
+    execute!(io::stdout(), EnterAlternateScreen).map_err(e)?;
+    let mut term = Terminal::new(CrosstermBackend::new(io::stdout())).map_err(e)?;
+    let res = (|| -> io::Result<Option<String>> {
+        loop {
+            term.draw(|f| {
+                let rows = Layout::vertical([Constraint::Min(3), Constraint::Length(1)]).split(f.area());
+                let names: Vec<String> = items.iter().map(|(n, d)| if *d { format!("{n}/") } else { n.clone() }).collect();
+                f.render_stateful_widget(
+                    List::new(names)
+                        .block(Block::default().borders(Borders::ALL).title(format!("pdfox - {}", dir.display())))
+                        .highlight_style(Style::default().add_modifier(Modifier::REVERSED)),
+                    rows[0], &mut sel);
+                f.render_widget(Paragraph::new(" ↑/↓ select  Enter open  Backspace up  q quit")
+                    .style(Style::default().bg(Color::DarkGray)), rows[1]);
+            })?;
+            if !event::poll(Duration::from_millis(250))? { continue; }
+            let Event::Key(k) = event::read()? else { continue };
+            if k.kind == KeyEventKind::Release { continue; }
+            let i = sel.selected().unwrap_or(0);
+            match k.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(None),
+                KeyCode::Down | KeyCode::Char('j') => sel.select(Some((i + 1).min(items.len() - 1))),
+                KeyCode::Up | KeyCode::Char('k') => sel.select(Some(i.saturating_sub(1))),
+                KeyCode::Backspace | KeyCode::Left => { dir.push(".."); items = list(&dir); sel.select(Some(0)); }
+                KeyCode::Enter | KeyCode::Right => {
+                    let (n, d) = items[i].clone();
+                    dir.push(&n);
+                    if d { items = list(&dir); sel.select(Some(0)); }
+                    else { return Ok(Some(dir.to_string_lossy().into_owned())); }
+                }
+                _ => {}
+            }
+        }
+    })();
+    terminal::disable_raw_mode().ok();
+    execute!(io::stdout(), LeaveAlternateScreen).ok();
+    res.map_err(e)
+}

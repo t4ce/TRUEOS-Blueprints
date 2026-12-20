@@ -9,6 +9,7 @@ members = [
     "api",
     "apps/websys",
     "apps/ratatest",
+    "apps/ratatest/trueos-tui-filepicker",
     "apps/lico",
     "apps/gboi",
     "apps/rbgb",
