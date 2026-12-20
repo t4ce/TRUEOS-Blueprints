@@ -1,6 +1,8 @@
                     {
                     if logl::ENABLED {
-                    if provider.module.eq_ignore_ascii_case("OPENGL32.dll") {
+                    if cfg!(feature = "trace-api")
+                        && provider.module.eq_ignore_ascii_case("OPENGL32.dll")
+                    {
                         logl::log!(
                             level::IMPORTANT,
                             format_args!(

@@ -2477,8 +2477,9 @@ pub(super) async fn run_loop(
                 crate::exec_timing::record_light_batch_replay(batch_started.elapsed());
                 gl_light_batch_replayed += new_count as u64;
                 gl_light_batch_flushes += 1;
-                if gl_light_batch_replayed / 1024
-                    != (gl_light_batch_replayed - new_count as u64) / 1024
+                if cfg!(feature = "trace-api")
+                    && gl_light_batch_replayed / 1024
+                        != (gl_light_batch_replayed - new_count as u64) / 1024
                 {
                     logl::log!(
                         level::IMPORTANT,

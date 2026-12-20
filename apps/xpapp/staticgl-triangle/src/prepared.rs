@@ -71,9 +71,9 @@ impl Renderer {
         let bytes = draw.pixels.len();
         // Evict only textures unused by this entire batch; never invalidate a
         // descriptor already assembled for a later draw in this submission.
-        while self.textures.len() >= 64
+        while self.textures.len() >= 192
             || self.textures.iter().map(|t| t.pixels.len()).sum::<usize>() + bytes
-                > 16 * 1024 * 1024
+                > 64 * 1024 * 1024
         {
             let index = self
                 .textures
@@ -119,7 +119,7 @@ impl Renderer {
         for t in &mut self.textures {
             t.used = draws
                 .iter()
-                .any(|d| d.texture_size == t.size && Arc::ptr_eq(&d.pixels, &t.pixels));
+                .any(|d| d.texture_size == t.size && (Arc::ptr_eq(&d.pixels, &t.pixels) || d.pixels == t.pixels));
         }
         let mut batch = vgpu::PreparedRasterBatchV1::default();
         batch.draw_count = draws.len() as u32;

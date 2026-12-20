@@ -14,7 +14,7 @@ test = false
 bench = false
 
 [features]
-default = ["bypass-critical-sections", "gpu-raster", "trace-scan", "trace-init"]
+default = ["bypass-critical-sections", "gpu-raster", "trace-scan"]
 # Explicit WC3 performance experiment: guest enter/leave return without locking.
 bypass-critical-sections = []
 diagnostics = []
