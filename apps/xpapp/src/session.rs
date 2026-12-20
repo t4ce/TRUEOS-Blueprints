@@ -1902,10 +1902,10 @@ impl XpappSession {
     pub fn route_ui4_pointer_input(
         &mut self,
         hwnd: u32,
-        screen_x: u32,
-        screen_y: u32,
-        _local_x: i32,
-        _local_y: i32,
+        _screen_x: u32,
+        _screen_y: u32,
+        local_x: i32,
+        local_y: i32,
         buttons_down: u32,
         buttons_pressed: u32,
         buttons_released: u32,
@@ -1919,6 +1919,14 @@ impl XpappSession {
         let owner = window.owner;
         let target_x = window.x;
         let target_y = window.y;
+        let max_x = window.width.saturating_sub(1) as i32;
+        let max_y = window.height.saturating_sub(1) as i32;
+        // UI4 delivers coordinates relative to the window's live position on
+        // the full panel; use them directly so non-fullscreen frames stay aligned.
+        let clamped_x = local_x.clamp(0, max_x.max(0));
+        let clamped_y = local_y.clamp(0, max_y.max(0));
+        let guest_screen_x = target_x.wrapping_add(clamped_x).max(0) as u32;
+        let guest_screen_y = target_y.wrapping_add(clamped_y).max(0) as u32;
         self.focused_window = Some(target);
         self.foreground_window = Some(target);
         self.active_windows.insert(owner, target);
@@ -1928,10 +1936,10 @@ impl XpappSession {
             .xp
             .queue_ui4_pointer_input(
                 target,
-                screen_x,
-                screen_y,
-                (screen_x as i32).wrapping_sub(target_x),
-                (screen_y as i32).wrapping_sub(target_y),
+                guest_screen_x,
+                guest_screen_y,
+                clamped_x,
+                clamped_y,
                 buttons_down,
                 buttons_pressed,
                 buttons_released,

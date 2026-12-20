@@ -1090,7 +1090,6 @@ fn pump_ui4_input(
     if frames.is_empty() {
         return Ok(());
     }
-    let mice = hid::hid_hut_mice();
 
     for (&hwnd, frame) in frames.iter_mut() {
         while let Some(event) = frame
@@ -1126,35 +1125,6 @@ fn pump_ui4_input(
                     .map_err(str::to_owned)?,
                 _ => {}
             }
-        }
-
-        let owner = session
-            .windows
-            .get(&hwnd)
-            .ok_or("UI4 input frame has no window")?
-            .owner;
-        let (width, height) = session
-            .process(owner.pid)
-            .ok_or("UI4 input window owner process missing")?
-            .xp
-            .desktop_size();
-        let routes = frame
-            .input_routes()
-            .map_err(|error| format!("XPAPP UI4 input routes: {error:?}"))?;
-        for mouse in &mice {
-            if !routes.iter().any(|route| {
-                route.selected_for_window
-                    && route.cursor.controller_id == mouse.controller_id
-                    && route.cursor.slot_id == mouse.slot_id
-                    && route.cursor.ep_target == mouse.ep_target
-            }) {
-                continue;
-            }
-            let x = (mouse.x.clamp(0.0, 1.0) * f64::from(width.saturating_sub(1))).round() as i32;
-            let y = (mouse.y.clamp(0.0, 1.0) * f64::from(height.saturating_sub(1))).round() as i32;
-            session
-                .route_ui4_cursor_position(hwnd, x, y)
-                .map_err(str::to_owned)?;
         }
     }
     Ok(())

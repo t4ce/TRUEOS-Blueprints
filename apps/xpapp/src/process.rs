@@ -56,8 +56,8 @@ pub const TRUEOS_D3D8_VENDOR_ID: u32 = 0x8086;
 pub const TRUEOS_D3D8_DEVICE_ID: u32 = 0xa780;
 pub const TRUEOS_DISPLAY_ADAPTER_DESCRIPTION: &str = "Intel(R) UHD Graphics 770";
 /// Logical game resolution; the physical UI4/Gamma mode is independent.
-pub const GAME_VIEWPORT_WIDTH: u32 = 1280;
-pub const GAME_VIEWPORT_HEIGHT: u32 = 720;
+pub const GAME_VIEWPORT_WIDTH: u32 = 1024;
+pub const GAME_VIEWPORT_HEIGHT: u32 = 768;
 pub const GAME_VIEWPORT_SIZE: (u32, u32) = (GAME_VIEWPORT_WIDTH, GAME_VIEWPORT_HEIGHT);
 pub const ENUM_CURRENT_SETTINGS: u32 = 0xffff_ffff;
 pub const ENUM_REGISTRY_SETTINGS: u32 = 0xffff_fffe;
