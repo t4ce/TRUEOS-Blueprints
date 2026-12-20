@@ -91,6 +91,50 @@ impl TuneConfig {
     }
 }
 
+struct TuiSession {
+    lease: Option<vshell::TerminalLease>,
+}
+
+impl TuiSession {
+    fn open() -> Self {
+        let Ok(lease) = vshell::terminal_initial_lease() else {
+            return Self { lease: None };
+        };
+        vshell::attached_write(b"\x1b[?1049h\x1b[?25l\x1b[2J\x1b[H");
+        if lease.acknowledge_ready().is_err() {
+            vshell::attached_write(b"\x1b[?25h\x1b[?1049l");
+            let _ = lease.release_to_shell();
+            return Self { lease: None };
+        }
+        Self { lease: Some(lease) }
+    }
+
+    fn is_active(&self) -> bool {
+        self.lease.is_some()
+    }
+
+    fn write(&self, bytes: &[u8]) {
+        if self.lease.is_some() {
+            vshell::attached_write(bytes);
+        } else {
+            vsys::write_out(bytes);
+        }
+    }
+
+    fn close(&mut self) {
+        if let Some(lease) = self.lease.take() {
+            vshell::attached_write(b"\x1b[?25h\x1b[?1049l");
+            let _ = lease.release_to_shell();
+        }
+    }
+}
+
+impl Drop for TuiSession {
+    fn drop(&mut self) {
+        self.close();
+    }
+}
+
 struct FrameStats {
     frames: u64,
     retries: u64,
@@ -164,8 +208,17 @@ impl FrameStats {
         self.last_note = text.into();
     }
 
-    fn render_tui(&mut self, layout: Layout, view: View, gpu_ok: bool, tune: &TuneConfig, now_ns: u64) {
-        if !tune.tui_enabled {
+    fn render_tui(
+        &mut self,
+        tui: &TuiSession,
+        layout: Layout,
+        view: View,
+        gpu_ok: bool,
+        tune: &TuneConfig,
+        input: &str,
+        now_ns: u64,
+    ) {
+        if !tune.tui_enabled || !tui.is_active() {
             return;
         }
         self.last_tui_ns = now_ns;
@@ -185,20 +238,20 @@ impl FrameStats {
         let clear_label = if tune.cpu_clear_on_gpu { "clear" } else { "gpu-no-clear" };
         let panel = format!(
             "\x1b[H\x1b[J\
-=== TRUEOS skybox control ===\n\
-mode: {mode} | begin: {clear_label}\n\
-view: {}x{} @ {},{} | src: {}x{} rgb565\n\
-cam : yaw={:.1}d pitch={:.1}d fov={:.0}d spin={:.0}d/s\n\
-loop: smooth={:.2} sleep={}ms/{}ms\n\
-fps : {}.{} | frames={} retries={}\n\
-time: begin avg={}us max={}us\n\
-      rend  avg={}us max={}us\n\
-      total avg={}us max={}us\n\
-cmds: full|1080p|720p|window | size <w> <h> | pos <x> <y>\n\
-      fov <deg> | smooth <0.05..1> | sleep <act> [idle]\n\
-      spin <deg/s> | clear on|off | mode gpu|cpu | reset | tui off | quit\n\
-note: {}\n\
-> ",
+=== TRUEOS skybox control ===\r\n\
+mode: {mode} | begin: {clear_label}\r\n\
+view: {}x{} @ {},{} | src: {}x{} rgb565\r\n\
+cam : yaw={:.1}d pitch={:.1}d fov={:.0}d spin={:.0}d/s\r\n\
+loop: smooth={:.2} sleep={}ms/{}ms\r\n\
+fps : {}.{} | frames={} retries={}\r\n\
+time: begin avg={}us max={}us\r\n\
+      rend  avg={}us max={}us\r\n\
+      total avg={}us max={}us\r\n\
+cmds: full|1080p|720p|window | size <w> <h> | pos <x> <y>\r\n\
+      fov <deg> | smooth <0.05..1> | sleep <act> [idle]\r\n\
+      spin <deg/s> | clear on|off | mode gpu|cpu | reset | tui off | quit\r\n\
+note: {}\r\n\
+> {input}",
             layout.width,
             layout.height,
             layout.x,
@@ -224,7 +277,7 @@ note: {}\n\
             self.total_us_max,
             self.last_note,
         );
-        vsys::write_out(panel.as_bytes());
+        tui.write(panel.as_bytes());
     }
 }
 
@@ -249,7 +302,12 @@ impl ShellInput {
         }
     }
 
-    fn poll(&mut self) -> Option<&str> {
+    fn current_line(&self) -> &str {
+        core::str::from_utf8(&self.bytes[..self.len]).unwrap_or("")
+    }
+
+    fn poll(&mut self) -> (bool, Option<&str>) {
+        let mut edited = false;
         while let Some(byte) = vshell::attached_read_byte() {
             match byte {
                 b'\r' | b'\n' => {
@@ -258,21 +316,25 @@ impl ShellInput {
                     }
                     let len = self.len;
                     self.len = 0;
-                    return core::str::from_utf8(&self.bytes[..len]).ok();
+                    return (true, core::str::from_utf8(&self.bytes[..len]).ok());
                 }
                 8 | 127 => {
-                    self.len = self.len.saturating_sub(1);
+                    if self.len > 0 {
+                        self.len -= 1;
+                        edited = true;
+                    }
                 }
                 0x20..=0x7e => {
                     if self.len < self.bytes.len() {
                         self.bytes[self.len] = byte;
                         self.len += 1;
+                        edited = true;
                     }
                 }
                 _ => {}
             }
         }
-        None
+        (edited, None)
     }
 }
 
@@ -450,11 +512,26 @@ fn main() {
         }
     }
     status_line("skybox: first ui4 frame presented");
-    stats.render_tui(layout, view, gpu_ready, &tune, clock::monotonic_nanos());
+    let mut tui = TuiSession::open();
+    if tui.is_active() {
+        stats.note("tui lease active");
+    } else {
+        tune.tui_enabled = false;
+        status_line("skybox: terminal handoff unavailable, using line commands");
+    }
+    let mut shell = ShellInput::new();
+    stats.render_tui(
+        &tui,
+        layout,
+        view,
+        gpu_ready,
+        &tune,
+        shell.current_line(),
+        clock::monotonic_nanos(),
+    );
 
     let mut rendered_yaw = view.yaw;
     let mut rendered_pitch = view.pitch;
-    let mut shell = ShellInput::new();
     let mut render_pending = false;
     let mut pending_resize = None;
 
@@ -471,8 +548,9 @@ fn main() {
             }
         }
 
-        let mut command_ran = false;
-        if let Some(command) = shell.poll() {
+        let (input_edited, maybe_command) = shell.poll();
+        let mut command_ran = input_edited;
+        if let Some(command) = maybe_command {
             command_ran = true;
             match handle_command(
                 command,
@@ -485,7 +563,10 @@ fn main() {
             ) {
                 CommandResult::Render => render_pending = true,
                 CommandResult::NoRender => {}
-                CommandResult::Quit => return,
+                CommandResult::Quit => {
+                    tui.close();
+                    return;
+                }
             }
         }
 
@@ -513,6 +594,7 @@ fn main() {
                     stats.retries = stats.retries.saturating_add(1);
                 }
                 Err(failure) => {
+                    tui.close();
                     report_present_failure("frame failed", failure);
                     return;
                 }
@@ -520,7 +602,15 @@ fn main() {
         }
         let after_ns = clock::monotonic_nanos();
         if command_ran || after_ns.saturating_sub(stats.last_tui_ns) >= TUI_REFRESH_NS {
-            stats.render_tui(layout, view, gpu_ready, &tune, after_ns);
+            stats.render_tui(
+                &tui,
+                layout,
+                view,
+                gpu_ready,
+                &tune,
+                shell.current_line(),
+                after_ns,
+            );
         }
         vsys::poll_once();
         vsys::sleep_ms(if moved || render_pending {
