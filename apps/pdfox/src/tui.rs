@@ -1,5 +1,5 @@
 //! Minimal ratatui viewer: page list | page content, status bar, search, help.
-use crate::core::Doc;
+use crate::docs::Doc;
 use crossterm::{
     event::{self, Event, KeyCode, KeyEventKind, KeyModifiers},
     execute,

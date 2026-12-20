@@ -1,6 +1,6 @@
 //! pdfox: PDF → HTML/Markdown/text, MCP server and TUI viewer on the vendored
 //! pdf_oxide core.
-mod core;
+mod docs;
 mod mcp;
 mod tui;
 
@@ -28,15 +28,15 @@ fn run(args: Vec<String>) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("mcp") => mcp::serve(io::stdin().lock(), io::stdout().lock()).map_err(|e| e.to_string()),
         Some("tui") => tui::run(&file()?),
-        Some("info") => { println!("pages: {}", core::Doc::open(&file()?)?.pages); Ok(()) }
+        Some("info") => { println!("pages: {}", docs::Doc::open(&file()?)?.pages); Ok(()) }
         Some("html") => {
-            let d = core::Doc::open(&file()?)?;
+            let d = docs::Doc::open(&file()?)?;
             emit(match page { Some(p) => d.html(p, flag("--layout"))?, None => d.html_all(flag("--layout"))? })
         }
-        Some("text") => emit(core::Doc::open(&file()?)?.text(page.unwrap_or(0))?),
-        Some("markdown") => emit(core::Doc::open(&file()?)?.markdown(page.unwrap_or(0))?),
+        Some("text") => emit(docs::Doc::open(&file()?)?.text(page.unwrap_or(0))?),
+        Some("markdown") => emit(docs::Doc::open(&file()?)?.markdown(page.unwrap_or(0))?),
         Some("search") => {
-            let d = core::Doc::open(&file()?)?;
+            let d = docs::Doc::open(&file()?)?;
             let q = args.get(2).ok_or_else(|| USAGE.to_string())?;
             for (p, l, t) in d.search(q, 1000) { println!("{p}:{l}: {t}"); }
             Ok(())

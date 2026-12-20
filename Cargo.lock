@@ -4026,6 +4026,7 @@ name = "pdfox"
 version = "0.1.0"
 dependencies = [
  "crossterm 0.29.0",
+ "mio",
  "pdf_oxide",
  "ratatui 0.30.2",
  "serde_json",

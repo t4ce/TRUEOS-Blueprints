@@ -1,5 +1,5 @@
 //! Newline-delimited JSON-RPC MCP server over stdio (same framing as robomcp).
-use crate::core::Doc;
+use crate::docs::Doc;
 use serde_json::{Value, json};
 use std::io::{self, BufRead, BufReader, Read, Write};
 
