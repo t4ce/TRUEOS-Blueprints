@@ -18,7 +18,7 @@ use ratatui::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, List, ListItem, ListState, Paragraph, Wrap},
+    widgets::{Block, Borders, Gauge, Paragraph, Wrap},
 };
 use std::io::{self, Write};
 use std::sync::mpsc::{self, Receiver};
@@ -89,15 +89,15 @@ impl App {
             )
         };
         Self {
-            focus: Focus::Presets,
+            focus: Focus::PromptInput,
             preset_index: 0,
             prompt: PRESET_PROMPTS[0].to_owned(),
             resolution: Resolution::Square512,
             steps: 4,
-            warm_ram: false,
-            igpu_attn: false,
+            warm_ram: true,
+            igpu_attn: true,
             txt_trim: true,
-            extra_ap_workers: 3,
+            extra_ap_workers: 9,
             seed: 42,
             inventory,
             running: false,
@@ -452,22 +452,9 @@ fn interact(
                     {
                         return Ok(false);
                     }
-                    if key.code == KeyCode::F(10) {
-                        return Ok(true);
-                    }
-                    match app.focus {
-                        Focus::Presets => match key.code {
-                            KeyCode::Char('q') | KeyCode::Esc => return Ok(false),
-                            KeyCode::Tab => app.focus = Focus::PromptInput,
-                            KeyCode::Up | KeyCode::Char('k') => {
-                                app.preset_index = app.preset_index.saturating_sub(1);
-                                app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
-                            }
-                            KeyCode::Down | KeyCode::Char('j') => {
-                                app.preset_index =
-                                    (app.preset_index + 1).min(PRESET_PROMPTS.len() - 1);
-                                app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
-                            }
+                    if key.modifiers.contains(KeyModifiers::ALT) {
+                        match key.code {
+                            KeyCode::Char('q') => return Ok(false),
                             KeyCode::Char('r') => app.resolution = app.resolution.next(),
                             KeyCode::Char('g') => {
                                 app.igpu_attn = !app.igpu_attn;
@@ -498,21 +485,34 @@ fn interact(
                             KeyCode::Char('s') => {
                                 app.seed = app.seed.wrapping_add(1);
                             }
-                            KeyCode::Enter => app.submit(),
                             _ => {}
-                        },
-                        Focus::PromptInput => match key.code {
-                            KeyCode::Esc | KeyCode::Tab => app.focus = Focus::Presets,
+                        }
+                    } else {
+                        match key.code {
+                            KeyCode::Esc => return Ok(false),
+                            KeyCode::Up => {
+                                app.preset_index = if app.preset_index == 0 {
+                                    PRESET_PROMPTS.len() - 1
+                                } else {
+                                    app.preset_index - 1
+                                };
+                            }
+                            KeyCode::Down => {
+                                app.preset_index = (app.preset_index + 1) % PRESET_PROMPTS.len();
+                            }
+                            KeyCode::Left | KeyCode::Right => {
+                                app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
+                            }
                             KeyCode::Enter => app.submit(),
                             KeyCode::Backspace => {
                                 app.prompt.pop();
                             }
                             KeyCode::Char(c) => app.prompt.push(c),
                             _ => {}
-                        },
+                        }
                     }
                 }
-                Event::Paste(text) if app.focus == Focus::PromptInput => {
+                Event::Paste(text) => {
                     app.prompt.push_str(&text);
                     dirty = true;
                 }
@@ -531,74 +531,75 @@ fn render(frame: &mut Frame, app: &App) {
         .direction(Direction::Vertical)
         .margin(1)
         .constraints([
-            Constraint::Length(3),
-            Constraint::Min(7),
             Constraint::Length(4),
+            Constraint::Length(3),
+            Constraint::Min(5),
             Constraint::Length(3),
             Constraint::Length(6),
         ])
         .split(frame.area());
 
-    let settings = format!(
-        "  iGPU: {} [g] | TxtTrim: {} [t] | AP: {:>2} [a] | Warm: {} [w] | Res: {} [r] | Steps: {} [+/-] | Seed: {} [s] | Out: /common/flux | F10 park | q quit",
-        if app.igpu_attn { "ON" } else { "OFF" },
-        if app.txt_trim { "ON" } else { "OFF" },
-        app.extra_ap_workers,
-        if app.warm_ram { "ON" } else { "OFF" },
-        app.resolution.label(),
-        app.steps,
-        app.seed
-    );
+    let settings = vec![
+        Line::from(format!(
+            " iGPU  {:<3}       [g]  |  TxtTrim {:<3}  [t]  |  AP  {:>2}  [a]  |  Warm {:<3} [w]",
+            if app.igpu_attn { "ON" } else { "OFF" },
+            if app.txt_trim { "ON" } else { "OFF" },
+            app.extra_ap_workers,
+            if app.warm_ram { "ON" } else { "OFF" },
+        )),
+        Line::from(format!(
+            " Res   {:<7}   [r]  |  Steps  {:>2}  [+/-]  |  Seed {:<2} [s]  |  Quit     [q]",
+            app.resolution.label(),
+            app.steps,
+            app.seed,
+        )),
+    ];
     frame.render_widget(
         Paragraph::new(settings).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" TRUEOS FLUX.2 [klein] 4B  (Candle) "),
+                .title(" FLUX.2   ALT + [key] "),
         ),
         chunks[0],
     );
 
-    let preset_items: Vec<ListItem> = PRESET_PROMPTS
-        .iter()
-        .map(|p| ListItem::new(Line::from(*p)))
-        .collect();
-    let mut list_state = ListState::default().with_selected(Some(app.preset_index));
-    let preset_border = if app.focus == Focus::Presets {
-        Style::default().fg(Color::Cyan)
-    } else {
+    let example_line = Line::from(Span::styled(
+        format!("> {}", PRESET_PROMPTS[app.preset_index]),
         Style::default()
-    };
-    let list = List::new(preset_items)
-        .block(
+            .fg(Color::Yellow)
+            .add_modifier(Modifier::BOLD),
+    ));
+    frame.render_widget(
+        Paragraph::new(example_line).block(
             Block::default()
                 .borders(Borders::ALL)
-                .border_style(preset_border)
-                .title(" Example Prompts (Up/Down, Tab to edit custom prompt, Enter to run) "),
-        )
-        .highlight_style(
-            Style::default()
-                .fg(Color::Yellow)
-                .add_modifier(Modifier::BOLD),
-        )
-        .highlight_symbol("> ");
-    frame.render_stateful_widget(list, chunks[1], &mut list_state);
+                .title(" Example Prompts (Up/Down Select, Left/Right sets Active) "),
+        ),
+        chunks[1],
+    );
 
     let input_border = if app.focus == Focus::PromptInput {
         Style::default().fg(Color::Cyan)
     } else {
         Style::default()
     };
+    let input_block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(input_border)
+        .title(" Active Prompt (Enter to run) ");
+    let input_inner = input_block.inner(chunks[2]);
     frame.render_widget(
         Paragraph::new(app.prompt.as_str())
             .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(input_border)
-                    .title(" Active Prompt "),
-            ),
+            .block(input_block),
         chunks[2],
     );
+    if app.focus == Focus::PromptInput && input_inner.width > 0 && input_inner.height > 0 {
+        let len = app.prompt.chars().count() as u16;
+        let col = len % input_inner.width;
+        let row = (len / input_inner.width).min(input_inner.height - 1);
+        frame.set_cursor_position((input_inner.x + col, input_inner.y + row));
+    }
 
     let elapsed_suffix = app
         .run_started

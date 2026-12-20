@@ -1,10 +1,8 @@
 #![no_std]
 
 use trueos::input::{
-    KEYBOARD_KEY_ARROW_LEFT, KEYBOARD_KEY_ARROW_RIGHT, KEYBOARD_KEY_F1, KEYBOARD_KEY_F2,
-    KEYBOARD_KEY_F3, KEYBOARD_KEY_F4, KEYBOARD_KEY_F5, KEYBOARD_KEY_F6, KEYBOARD_KEY_F7,
-    KEYBOARD_KEY_F8, KEYBOARD_KEY_F9, KEYBOARD_KEY_F10, KEYBOARD_KEY_F11, KEYBOARD_KEY_F12,
-    KEYBOARD_KEY_SPACE, KEYBOARD_OUTPUT_FLAG_PRESS, KEYBOARD_OUTPUT_KIND_KEY,
+    KEYBOARD_KEY_ARROW_LEFT, KEYBOARD_KEY_ARROW_RIGHT, KEYBOARD_KEY_SPACE,
+    KEYBOARD_OUTPUT_FLAG_PRESS, KEYBOARD_OUTPUT_KIND_KEY,
 };
 use trueos::ui4_scene::{
     Error, Frame, POINTER_BUTTON_PRIMARY, SHADERTOY_COSMIC_STRANDS, SHADERTOY_CUBE_FIELD,
@@ -272,18 +270,6 @@ fn main() {
             let next = match event.key_code {
                 KEYBOARD_KEY_ARROW_LEFT => Some((shader_index + SHADERS.len() - 1) % SHADERS.len()),
                 KEYBOARD_KEY_ARROW_RIGHT => Some((shader_index + 1) % SHADERS.len()),
-                KEYBOARD_KEY_F1 => Some(0),
-                KEYBOARD_KEY_F2 => Some(1),
-                KEYBOARD_KEY_F3 => Some(2),
-                KEYBOARD_KEY_F4 => Some(3),
-                KEYBOARD_KEY_F5 => Some(4),
-                KEYBOARD_KEY_F6 => Some(5),
-                KEYBOARD_KEY_F7 => Some(6),
-                KEYBOARD_KEY_F8 => Some(7),
-                KEYBOARD_KEY_F9 => Some(8),
-                KEYBOARD_KEY_F10 => Some(9),
-                KEYBOARD_KEY_F11 => Some(10),
-                KEYBOARD_KEY_F12 => Some(11),
                 _ => None,
             };
             if let Some(next) = next
@@ -393,7 +379,7 @@ fn log_shader(shader: Shader) {
     logl::log(
         logl::level::INFO,
         format_args!(
-            "shadertoy: selected '{}' id={} artifact_sha256={} controls=Left/Right(15),F1-F12,Space(clouds-focus/native),Esc",
+            "shadertoy: selected '{}' id={} artifact_sha256={} controls=Left/Right(15),Space(clouds-focus/native),Esc",
             shader.name, shader.id, shader.artifact_sha256
         ),
     );
