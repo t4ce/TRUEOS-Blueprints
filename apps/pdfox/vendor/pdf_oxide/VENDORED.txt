@@ -1,0 +1,2 @@
+upstream: https://github.com/t4ce/pdf_oxide @ affb3356d5ea5640f6bb4af884955d0f712deb19
+Rust core only (src/), bindings/CLI/MCP/python/wasm/bin dropped. Cargo.toml trimmed; see ../../README.md.

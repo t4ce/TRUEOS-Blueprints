@@ -1,0 +1,19 @@
+[package]
+name = "pdfox"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+
+[package.metadata.trueos-blueprint]
+argv-entry-v1 = true
+
+[dependencies]
+# Vendored Rust core only (see vendor/pdf_oxide/VENDORED.txt). No default
+# features: no office/icc/legacy-crypto, no rayon, no rendering, no ML/OCR.
+pdf_oxide = { path = "vendor/pdf_oxide", default-features = false }
+serde_json.workspace = true
+ratatui = { workspace = true, features = ["crossterm_0_29"] }
+crossterm = { version = "0.29", default-features = false, features = ["events"] }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }

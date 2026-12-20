@@ -31,6 +31,7 @@ members = [
     "apps/cubesrv",
     "apps/webmail",
     "apps/robomcp",
+    "apps/pdfox",
     "apps/xpapp",
     "apps/xpapp/staticgl-triangle",
 ]

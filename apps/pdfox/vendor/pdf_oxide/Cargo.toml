@@ -1,0 +1,506 @@
+[package]
+name = "pdf_oxide"
+version = "0.3.79"
+# MSRV 1.92, raised from 1.88 for v0.3.79 so every dependency can be at its
+# latest release (Rust 1.92 shipped about ten months before 1.100):
+#   - default features: aes 0.9.3+, uuid 1.27+ and zip 9.8+ (via office_oxide)
+#     need 1.89;
+#   - `rendering` (and so the CLI): hayro-jpeg2000 needs 1.92;
+#   - `ocr`: ort 2.0.0-rc.15 needs 1.92.
+# The `ml` / `ocr-tract` / `table-ml` / `wasm-ocr` features build on 1.92
+# from this repository because its Cargo.lock holds parking_lot at 0.12.5.
+# tract-data accepts parking_lot 0.13 too, whose rust-version is 1.95, and a
+# lock binds only this repository's builds: a project depending on pdf_oxide
+# that enables those features needs 1.95, or parking_lot held at 0.12 in its
+# own lock.
+rust-version = "1.92"
+# Anchor patterns with a leading slash — Cargo uses gitignore-style globs, so
+# a bare "README.md" matches every README.md recursively (was pulling in 20+
+# subdir READMEs plus js/node_modules/*/README.md into the sdist). Leading /
+# anchors to the package root.
+edition = "2021"
+authors = ["Yury Fedoseev <yfedoseev@gmail.com>"]
+license = "MIT OR Apache-2.0"
+description = "The fastest Rust PDF library — median 0.8 ms per document and 5× faster than the industry leaders on 3,830 conformance and regression PDFs, all of which pass. Text extraction, Markdown/HTML conversion, PDF creation and editing."
+repository = "https://github.com/yfedoseev/pdf_oxide"
+homepage = "https://oxide.fyi"
+documentation = "https://pdf.oxide.fyi/docs/getting-started/rust"
+keywords = ["pdf", "text-extraction", "pdf-parser", "pdf-to-markdown", "document-parser"]
+categories = ["parsing", "text-processing"]
+
+[lib]
+name = "pdf_oxide"
+# **rlib only.** Cargo builds every declared crate-type whenever this crate is
+# built, including as a *dependency* of a downstream Rust project — and cargo
+# gives a dependent no way to override a dependency's declared crate-types, so
+# this line decides for everyone. In a debug build the staticlib is ~444 MB and
+# the cdylib ~153 MB, so every cold build, CI cache archive and Docker layer of
+# a downstream project carried roughly 600 MB of artifacts it can never use,
+# plus the codegen and link time to produce them. Only the rlib is consumable
+# by cargo dependents.
+#
+# The FFI artifacts are still produced, by the binding pipelines that need
+# them: `cargo rustc --crate-type cdylib --crate-type staticlib`, stable since
+# Rust 1.64. `--crate-type` on `cargo rustc` overrides this declaration for
+# that one invocation, which is exactly the knob a dependent does not have.
+#
+#   cdylib: Python (maturin), WASM, C# (P/Invoke), Node.js (N-API dynamic link)
+#   rlib: native Rust consumers — the only one cargo dependents can use
+#   staticlib: Go CGo and Node.js — libpdf_oxide.a for
+#     self-contained binaries with no runtime LD_LIBRARY_PATH/PATH lookup
+crate-type = ["rlib"]
+
+[lints.rust]
+unexpected_cfgs = "allow"
+
+[dependencies]
+# ── cargo-geiger audit (last run: 2026-04-26) ─────────────────────────────────
+# pdf_oxide itself: 91.4% fn coverage, 96.3% expr coverage. Remaining unsafe is
+# in ffi.rs (C ABI boundary), python.rs/wasm.rs (PyO3/wasm-bindgen internals),
+# and font/image parsers (pointer arithmetic for binary format decoding).
+#
+# Dependencies marked ! (unsafe present) are accepted:
+#   aes/sha2/md-5/cbc  — RustCrypto; SIMD intrinsics, formally audited
+#   brotli             — C-derived decompressor; unavoidable unsafe
+#   bytemuck           — safe-transmute library; unsafe is its raison d'être
+#   bytes              — Buf/BufMut ring buffer; unsafe for performance
+#   byteorder          — binary parsing; minimal, well-audited unsafe
+#   jiff               — system time-zone lookup (Windows zone name); syscall boundary
+#   encoding_rs        — Mozilla SIMD text decode; audited
+#   getrandom          — OS RNG; syscall boundary
+#   hybrid-array/zerocopy — zero-copy type aliasing; unsafe by design
+#   libc               — OS interface crate; entirely unsafe by design
+#   smallvec           — stack alloc optimisation; well-audited
+# ─────────────────────────────────────────────────────────────────────────────
+
+# Core dependencies
+thiserror = "2.0"
+log = "0.4"
+libc = "0.2"      # malloc/free for FFI byte buffers (free_bytes needs length-free dealloc)
+# Only the internal debugging binaries under `src/bin/` use it (feature
+# `dev-tools`); the library depends on `log` alone.
+env_logger = { version = "0.11", optional = true }
+
+# Parsing
+nom = "8.0"
+regex = "1.13"
+
+# Data structures
+bytes = "1.12"
+memchr = "2"      # SIMD-accelerated byte/substring search for content stream scanning
+byteorder = "1.5" # For binary parsing (TrueType cmap tables)
+bitflags = "2"    # For form field flags
+smallvec = "1.16" # Stack-allocated small vectors for content stream operands
+
+# Compression/Decompression
+flate2 = { version = "1.1", default-features = false, features = ["zlib-rs"] }
+brotli = "9"                                                                   # Brotli compression (PDF 2.0, ISO 32000-2:2020)
+
+# Font parsing
+ttf-parser = "0.25" # TrueType/OpenType parsing: embedded-font cmap, glyph outlines, metrics, name records.
+# Unmaintained (RUSTSEC-2026-0192); only our own call sites remain, to be ported to skrifa — rationale in osv-scanner.toml.
+subsetter = "0.2" # Binary TrueType/OpenType subsetting (Typst's; MIT/Apache). Used by writer-side
+# EmbeddedFont to shrink embedded fonts to only the glyphs actually used.
+taffy = { version = "0.15", default-features = false, features = [
+    "std",
+    "taffy_tree",
+    "block_layout",
+    "float_layout",
+    "flexbox",
+    "grid",
+] }
+unicode-linebreak = "0.1" # UAX #14 line-break opportunities for the inline formatter (LAYOUT-3)
+# Block/flex/grid layout (Dioxus; MIT, no MPL). Used by Phase LAYOUT to position
+# box tree nodes; inline formatting is ours (Phase LAYOUT inline_formatting module).
+phf = { version = "0.14", features = ["macros"] } # Perfect hash maps for Adobe Glyph List
+encoding_rs = "0.8"                               # Shift-JIS, EUC-JP, and other CJK encodings for predefined CMaps
+
+# Unicode bidirectional algorithm (UAX #9) — used by both the HTML+CSS
+# inline formatter (Phase LAYOUT-3) and the markdown converter's RTL
+# emphasis cleanup.
+# `hardcoded-data` and `std` are named explicitly because every API this crate
+# uses — `BidiInfo::new`, `Level` — lives behind them. With
+# `default-features = false` and no features listed, the build compiled only
+# because `stringprep` (then an unconditional dependency, for SASLprep on R≥5
+# passwords) happens to pull `unicode-bidi`'s defaults, which unify the features
+# on. `cargo tree -e features -i unicode-bidi` showed `hardcoded-data` and `std`
+# reaching the crate through `stringprep` alone.
+#
+# That is a latent build break with no connection to anything either crate does:
+# a `stringprep` release that drops the dependency, or declares it with
+# `default-features = false` itself, and this crate stops compiling for a reason
+# nothing in its own manifest explains. Naming the features here makes the
+# declaration say what the code needs, which is what a manifest is for.
+unicode-bidi = { version = "0.3", default-features = false, features = ["hardcoded-data", "std"] }
+unicode-segmentation = "1"                                                                         # Word segmentation (UAX #29): a word count that holds in every script
+unicode-script = "0.5"                                                                             # Script property (UAX #24): a word wrapped at a line end is one script on both sides
+unicode-normalization = "0.1"                                                                      # NFC composition of overlapping combining marks emitted as separate glyph runs (e.g. "´" + "E" → "É")
+
+# Image processing
+image = { version = "0.25.10", default-features = false, features = ["jpeg", "tiff"] }
+jpeg-decoder = "0.3"                                                                       # Direct decoder access for CMYK JPEGs (Adobe inversion handling)
+base64 = "0.23"                                                                            # For embedding images as data URIs
+
+# Encryption support
+aes = "0.9"                                  # AES encryption for PDF 1.6+
+cbc = "0.2"                                  # CBC mode for AES
+md-5 = { version = "0.11", optional = true } # MD5 for legacy R≤4 key derivation
+sha2 = "0.11"                                # SHA-256 for newer encryption
+
+# FIPS-validated CryptoProvider backend.
+# `aws-lc-rs` is Amazon's BoringSSL fork; the `fips` feature gates it
+# to NIST FIPS 140-3 algorithms only (validated 2024). Optional
+# because compiling AWS-LC source adds ~5 minutes to a fresh build.
+# Enable via `--features fips` (default: off, falls back to
+# `RustCryptoProvider`).
+aws-lc-rs = { version = "1", optional = true, features = ["fips"] }
+
+# Digital signatures (optional)
+# NOTE: der/spki/pkcs1/pkcs8/rsa/signature/cms are pinned to 0.7/0.9/0.10/2.x track.
+# Dependabot PRs track the 0.8 stack upgrades; merge once CI green.
+# cms 0.3 is still pre-release; upgrade cms + rsa + pkcs1 together when stable.
+x509-parser = { version = "0.18", optional = true } # X.509 certificate parsing
+cms = { version = "0.3.0-rc.2", optional = true } # CMS/PKCS#7 — the release candidate pkcs12 (via p12-keystore) now resolves to
+rsa = { version = "0.10.0", optional = true, features = [
+    "pkcs1v15",
+] } # RSA signing; 0.10.0 puts PKCS#1 v1.5 signing behind this feature
+der = { version = "0.8", optional = true } # DER encoding
+spki = { version = "0.8", optional = true } # SubjectPublicKeyInfo — matches der 0.8
+pkcs1 = { version = "0.8", optional = true } # PKCS#1 RSA format (the line rsa 0.10 uses)
+pkcs8 = { version = "0.11", optional = true } # PKCS#8 private keys
+p12-keystore = { version = "0.4.1", optional = true } # PKCS#12 (.p12/.pfx) parsing
+signature = { version = "3.0", optional = true } # Signature traits
+sha1 = { version = "0.11", optional = true } # SHA-1 for legacy signatures
+# sha2 v0.10 alias: rsa 0.9 and p256/p384 0.13 require digest 0.10 trait bounds.
+# Our main codebase uses sha2 0.11 (digest 0.11). The alias lets the signatures
+# module use sha2 0.10 types specifically where rsa::pss / ecdsa crate generics
+# require it, without changing the rest of the codebase.
+p256 = { version = "0.14", optional = true } # ECDSA P-256 signature verification
+p384 = { version = "0.14", optional = true } # ECDSA P-384 signature verification
+
+# Parallel extraction
+rayon = { version = "1.12", optional = true }
+
+# ICC colour management — pure-Rust qcms (Firefox's colour engine).
+# Default features bring in `cmyk` + `iccv4-enabled` which cover every
+# colour space PDF /ICCBased streams actually use.  Gated on
+# `icc-qcms`; the legacy `icc` feature aliases to it.
+qcms = { version = "0.3", optional = true }
+
+# ICC colour management — press-grade lcms2 (Little CMS, C). Opt-in
+# behind `icc-lcms2` because it pulls in the lcms2-sys C dependency.
+# Required for CMYK→CMYK profile retargeting, Black Point Compensation,
+# and per-intent dispatch — the bits qcms 0.3 doesn't implement. Real
+# prepress / packaging consumers turn this on; library embedders
+# targeting WASM or C# AOT stay on the qcms default.
+lcms2 = { version = "6", optional = true }
+
+# Math and algorithms
+ndarray = { version = "0.17", optional = true, features = ["std"] }
+
+# ML (CPU-only)
+# 0.23 drops the `liquid` template engine from tract-nnef (and with it
+# `anymap2`, which is unmaintained) and no longer pulls `dyn-eq` (MPL-2.0).
+# It declares rustc 1.91, so the ML features need that; see rust-version above.
+tract-onnx = { version = "0.23", optional = true }
+
+# OCR - PaddleOCR via ONNX Runtime (optional)
+ort = { version = "=2.0.0-rc.15", optional = true, default-features = false, features = [
+    "ndarray",
+    "load-dynamic",
+] }
+
+# Serialization
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+
+# XML parsing (for XMP metadata)
+quick-xml = "0.42"
+
+# Python bindings (optional)
+# Using latest version to support Python 3.14+
+pyo3 = { version = "0.30", features = [
+    "abi3-py311",
+    "generate-import-lib",
+    "multiple-pymethods",
+], optional = true }
+# Bridges Rust `log` macros to Python `logging` module
+pyo3-log = { version = "0.13", optional = true }
+
+# WASM support (optional)
+wasm-bindgen = { version = "0.2", optional = true }
+web-sys = { version = "0.3", optional = true, features = ["console"] }
+js-sys = { version = "0.3", optional = true }
+console_error_panic_hook = { version = "0.1", optional = true }
+# Forwards Rust `log` macros to the browser console
+console_log = { version = "1", optional = true, features = ["color"] }
+getrandom = "0.4"
+getrandom_02 = { package = "getrandom", version = "0.2", optional = true, features = ["js"] }
+serde-wasm-bindgen = { version = "0.6", optional = true }
+
+# Rendering (optional - for page to image conversion)
+tiny-skia = { version = "0.12", optional = true }
+fast_image_resize = { version = "6", optional = true } # SIMD-accelerated image downscaling
+# The JBIG2 and JPEG 2000 decoders read untrusted bytes in the two most complex
+# codecs a PDF carries, and both are young, single-author crates. Neither codec
+# is realistic to write in-tree, so the risk is managed:
+#   - Exact versions. A release never arrives through a routine `cargo update`;
+#     a bump is a deliberate change, made after reading the upstream diff.
+#   - Optional. Only the `jpeg2000` and `rendering` features bring them in; a
+#     default build carries neither.
+#   - Fuzzed. `fuzz/Cargo.toml` builds the targets with `rendering`, so
+#     `fuzz_render` reaches both decoders (see fuzz/README.md).
+#   - Watched. Fixes go upstream first; if a project goes stale, the fallback is
+#     to vendor a reviewed snapshot under this crate's own fuzzing.
+# `tests/test_untrusted_codec_decoders_are_pinned.rs` holds the first three.
+hayro-jbig2 = { version = "=0.4.0", optional = true, default-features = false }    # Pure-Rust JBIG2 decoder (Apache-2.0 OR MIT)
+hayro-jpeg2000 = { version = "=0.5.0", optional = true, default-features = false } # Pure-Rust JPEG 2000 decoder, no_std + WASM-safe (Apache-2.0 OR MIT)
+fontdb = { version = "0.24", optional = true }
+harfrust = { version = "0.16", optional = true }
+
+uuid = { version = "1.26", features = ["v4", "js"] }
+
+# Barcode/QR code generation (optional)
+qrcode = { version = "0.15", optional = true }
+datamatrix = { version = "0.3", optional = true }
+barcoders = { version = "2.0", optional = true }
+
+# Office document conversion (PDF to and from DOCX, PPTX, XLSX) via
+# office_oxide, behind the `office` feature (on by default).
+office_oxide = { version = "0.1.12", default-features = false, optional = true }
+ureq = { version = "3", default-features = false, features = ["rustls"], optional = true }
+
+# The local UTC offset only (page-template dates); the library reads the clock
+# and writes every date itself (`pdf_date`). The zone is read in Rust: the zone
+# files where the system has them (Android's as one concatenated file), and on
+# Windows a bundled database for the zone the system names. In a JS host (wasm32-
+# unknown-unknown) the clock and the offset come from the host's `Date`.
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+jiff = { version = "1.0.1", default-features = false, features = [
+    "std",
+    "tz-system",
+    "tzdb-zoneinfo",
+] }
+[target.'cfg(windows)'.dependencies]
+jiff = { version = "1.0.1", default-features = false, features = ["tzdb-bundle-platform"] }
+[target.'cfg(target_os = "android")'.dependencies]
+jiff = { version = "1.0.1", default-features = false, features = ["tzdb-concatenated"] }
+
+# `getrandom`'s `wasm_js` backend is only meaningful when targeting
+# `wasm32-unknown-unknown` (browser / WASI runtimes that route entropy
+# via `crypto.getRandomValues`). Pinning it here avoids dragging
+# wasm-specific cfg into native dependency graphs while still keeping
+# the WASM build's RNG functional.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.4", features = ["wasm_js"] }
+# The clock and the local offset in a JS host, with or without the `wasm`
+# feature (`pdf_date`).
+js-sys = "0.3"
+# tract-onnx (the `wasm-ocr` OCR path) pulls getrandom 0.3
+# transitively via ahash/rand. Its wasm32-unknown-unknown backend
+# needs the `wasm_js` feature AND the `--cfg getrandom_backend="wasm_js"`
+# rustflag (see the OCR guide build recipe). Aliased + optional so it
+# coexists with the 0.4 entry and is only pulled for `wasm-ocr`, never
+# bloating the existing non-OCR wasm build.
+getrandom_03 = { package = "getrandom", version = "0.3", features = ["wasm_js"], optional = true }
+
+[features]
+default = ["icc", "legacy-crypto", "office"]
+# PDF to and from DOCX, PPTX and XLSX. On by default; a headless extraction
+# build leaves it out (`default-features = false`) and drops office_oxide's
+# zip and spreadsheet dependencies. Without it the conversion calls return
+# an unsupported-feature error.
+office = ["dep:office_oxide"]
+# Opt-in for tests that need a file outside the repository. Such a test is
+# `#[ignore]`d without this feature, so its absence is a deliberate choice
+# rather than a silent pass.
+corpus-tests = []
+
+# Enable logging for the extraction pipeline
+logging = []
+# Builds the internal debugging and dataset binaries in `src/bin/`
+# (`export_to_markdown`, `analyze_gaps`, `debug_extraction`,
+# `validate_dataset`, `validate_structured`) and their `env_logger`.
+dev-tools = ["dep:env_logger"]
+
+# Bundle fallback fonts (Droid Sans Fallback for CJK + Noto Emoji) so that
+# flattening a filled form field can bake non-Latin / emoji values that the
+# field's own /DA font cannot render (ISO 32000-1 §12.7.3.3). Opt-in because
+# it adds ~4.5 MB of font data to the binary; when disabled, flattening such a
+# value falls back to the /DA font and emits a warning instead of embedding.
+cjk-form-fonts = []
+
+# Bundle Droid Sans Fallback so the page-render path can substitute a covering
+# CJK font when the source PDF references an Adobe predefined CIDFont
+# (Ryumin-Light, GothicBBB-Medium, HeiseiMin-W3, STSong-Light, MHei-Medium,
+# HYSMyeongJo-Medium, …) without embedding glyph outlines — ISO 32000-2 §9.7.5.2
+# requires a conforming reader to ship the Adobe-CNS1, Adobe-GB1,
+# Adobe-Japan1 and Adobe-KR character collections. CID → Unicode (via the
+# bundled cid_mappings tables) → Droid Sans glyph_id; produces a sans-serif
+# rendering even when the document asked for Mincho / Gothic. Opt-in because
+# the bundled font adds ~3.4 MB to the binary. Independent of `cjk-form-fonts`
+# so the form-flatten path's behaviour is unchanged when only one is on.
+cjk-render-fallback = []
+
+# FIPS 140-3 validated cryptographic backend.
+# When enabled, opt into `AwsLcProvider` (Amazon's `aws-lc-rs` with
+# the `fips` feature) as an alternative to the default
+# `RustCryptoProvider`. Pulls in the AWS-LC C source — fresh builds
+# add ~5 minutes. The provider must still be installed at runtime
+# via `pdf_oxide::crypto::set_provider(...)` in your application's
+# main(); compiling with this feature alone does not change the
+# default behaviour.
+#
+# `fips` wins over `legacy-crypto` (which is on by default): with both
+# on, the legacy algorithms (MD5, RC4) are not compiled in and R≤4
+# encryption is refused with a typed error. A FIPS build can drop the
+# default features so the unused MD5 crate is not linked:
+#   cargo build --no-default-features --features fips,icc
+fips = ["dep:aws-lc-rs", "aws-lc-rs/fips"]
+
+# Real ICC colour management.
+#
+# Three modes:
+#
+#  - `icc-qcms` (default, via the `icc` alias): pure-Rust Firefox-derived
+#    colour engine. CMYK→RGB through the embedded profile, no CMYK→CMYK
+#    retargeting, no Black Point Compensation. Pure Rust so WASM and
+#    C# AOT targets keep working without a C toolchain dependency.
+#
+#  - `icc-lcms2`: opt-in C-dep press-grade CMM. Adds CMYK→CMYK profile
+#    retargeting through Lab PCS (closes the DeviceN /Process ICC
+#    profile-mismatch gap for prepress/packaging workloads), BPC, and
+#    per-intent dispatch the spec asks for. Drags in lcms2-sys (C).
+#
+#  - both: when both `icc-qcms` and `icc-lcms2` are enabled the active
+#    backend is lcms2 — it's the strict superset.
+#
+# Backwards-compat alias: `icc` resolves to `icc-qcms`. Users who built
+# with `--features icc` keep the same behaviour and the same dep graph.
+icc = ["icc-qcms"]
+icc-qcms = ["dep:qcms"]
+icc-lcms2 = ["dep:lcms2"]
+
+# Gate MD5 key-derivation (R≤4 PDF Standard Security) and RC4 cipher
+# behind this feature. Default-on so existing users keep full R≤4 read/write
+# support; opt out with `default-features = false` when building for
+# environments that must not load legacy cryptography.
+legacy-crypto = ["dep:md-5"]
+
+# Python bindings (v0.1.0)
+python = [
+    "pyo3",
+    "pyo3-log",
+    "rendering",
+    "parallel",
+    "logging",
+    "signatures",
+    "tsa-client",
+    "barcodes",
+]
+
+# Lean pure-Rust ONNX inference backend (tract): the only ML deps the
+# OCR path needs. `ml` is kept as an alias of it so `--features ml` keeps
+# resolving; it once also pulled a clustering stack nothing used.
+ocr-tract = ["dep:tract-onnx", "dep:ndarray"]
+ml = ["ocr-tract"]
+# OCR runs on the pure-Rust backend. The native ONNX Runtime backend loads a
+# C++ library that parses the model files, so it is an explicit opt-in.
+ocr = ["ocr-tract", "dep:ureq"]
+# Run the tests that need OCR models on disk (`scripts/setup_ocr_models.sh`,
+# `PDF_OXIDE_MODEL_DIR`). Without it those tests are reported as ignored;
+# with it, missing models fail them — they never pass having checked nothing.
+ocr-model-tests = ["ocr"]
+ocr-ort = ["ocr", "dep:ort"]
+# Kept for compatibility only: `gpu` enables the same CPU backends as
+# `ocr-ort` + `ml` (ONNX Runtime and tract on the CPU). No GPU execution
+# provider is wired and no code is conditional on this feature; enable
+# `ocr-ort` and `ml` directly.
+gpu = ["ocr-ort", "ml"]
+wasm = [
+    "dep:wasm-bindgen",
+    "dep:web-sys",
+    "dep:js-sys",
+    "dep:console_error_panic_hook",
+    "dep:console_log",
+    "dep:getrandom_02",
+    "dep:serde-wasm-bindgen",
+    "logging",
+    "signatures",
+    "barcodes",
+]
+# OCR in the browser/Deno/edge build: wasm + the *lean* tract backend
+# only (`ocr-tract`).
+# `getrandom_03` activates the `wasm_js` backend for the getrandom 0.3
+# that tract drags in (a no-op off-wasm32: the dep only exists under
+# the wasm32 target table).
+wasm-ocr = ["wasm", "ocr-tract", "dep:getrandom_03"]
+# Back-compat alias: `wasm-ml` predates `wasm-ocr` on `main` (it was
+# `["wasm", "ml"]`). Kept as a thin alias so `--features wasm-ml`
+# keeps resolving, but `wasm-ocr` is the accurate, documented name
+# (this path is OCR-only — it does not pull full `ml`).
+wasm-ml = ["wasm-ocr"]
+
+# Debug feature for span merging analysis
+debug-span-merging = []
+
+# Test-support hooks for integration tests. Currently exposes
+# `PageRenderer::icc_transform_cache_build_count()`, backed by an
+# instance-local `Cell<usize>` on the `IccTransformCache`, so the
+# per-page qcms transform-cache test can assert exact build counts
+# without resorting to noisy wall-clock measurement. Production builds
+# never enable this feature — the counter increment pays zero overhead
+# when the feature is off.
+test-support = []
+
+# JPEG 2000 (/JPXDecode) image decoding via hayro-jpeg2000 (pure Rust, no_std,
+# WASM-safe). Pulled in by `rendering`; can also be enabled standalone so
+# `extract_image_bytes` decodes JPX images without the full rendering stack.
+jpeg2000 = ["dep:hayro-jpeg2000"]
+
+# Page rendering to images (pure Rust via tiny-skia)
+rendering = [
+    "dep:tiny-skia",
+    "dep:fast_image_resize",
+    "system-fonts",
+    "dep:hayro-jbig2",
+    "jpeg2000",
+]
+
+# System font discovery (fontdb) + shaping (harfrust). v0.3.35 splits
+# this out of `rendering` so HTML+CSS→PDF can pick it up without pulling
+# in tiny-skia. Default-on for native bindings; off for WASM (no
+# filesystem) and off for the bare Rust crate so library embedders opt in.
+system-fonts = ["dep:fontdb", "dep:harfrust"]
+
+# Digital signatures (create and verify PDF signatures)
+signatures = [
+    "dep:x509-parser",
+    "dep:cms",
+    "dep:rsa",
+    "dep:der",
+    "dep:spki",
+    "dep:pkcs1",
+    "dep:pkcs8",
+    "dep:p12-keystore",
+    "dep:signature",
+    "dep:sha1",
+    "dep:p256",
+    "dep:p384",
+]
+
+# RFC 3161 TSA HTTP client (optional, on top of signatures). Adds ureq
+# for POSTing the TimeStampReq to a Time Stamp Authority. Kept behind a
+# dedicated feature so embedded / WASM / AOT C# builds don't pull in an
+# HTTP stack unless the consumer actually needs it.
+tsa-client = ["signatures", "dep:ureq"]
+
+# Barcode/QR code generation
+barcodes = ["dep:qrcode", "dep:barcoders", "dep:datamatrix"]
+
+# Parallel page extraction via rayon
+parallel = ["dep:rayon"]
+
+# The pure-Rust OCR inference engine runs a model's convolutions; unoptimised
+# it makes an OCR test take minutes. Its crates are built optimised in dev
+# builds too (they compile only with the `ocr`, `ocr-tract` or `ml` features).
