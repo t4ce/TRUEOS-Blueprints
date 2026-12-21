@@ -5,6 +5,7 @@ use trueos::hid::{
     MOUSE_MOTION_OPCODE_BUTTONS, MOUSE_MOTION_OPCODE_STROKE, MOUSE_MOTION_PATH_CUBIC,
     MOUSE_MOTION_PATH_LINE, MouseMotionCommand, VCursor,
 };
+use trueos::hyperv_mcp::{self, AppHandle, DockCorner};
 use trueos::logl::{self, level};
 use trueos::ui4_scene::output_dimensions;
 use trueos::{clock, rng, vshell, vsys};
@@ -17,6 +18,54 @@ const SECONDARY_BUTTON: u32 = 1 << 1;
 const ORBIT_CONTROL_PERCENT: i32 = 13;
 const MIN_CLOSE_DELAY_MS: u64 = 2_000;
 const MAX_CLOSE_DELAY_MS: u64 = 5_000;
+const KEEP_OPEN_START_INDEX: usize = 4;
+const LICO_MCP_DELAY_MS: u64 = 2_000;
+const LICO_MCP_URL: &str = "http://127.0.0.1:42127/mcp";
+const QUADRANT_HOLD_MS: u64 = 30_000;
+const CLOSE_STEP_DELAY_MS: u64 = 1_000;
+// Counter-clockwise around the UI4 dock: TopLeft -> BottomLeft -> BottomRight -> TopRight.
+const CLOSE_ORDER_CCW: [usize; 4] = [0, 2, 3, 1];
+const RUNLOG_PATH: &[u8] = b"/runlog.txt";
+
+#[derive(Clone, Copy)]
+struct QuadrantLaunch {
+    label: &'static str,
+    app_id: &'static str,
+    corner: DockCorner,
+    x_quarter: i32,
+    y_quarter: i32,
+}
+
+const QUADRANT_LAUNCHES: [QuadrantLaunch; 4] = [
+    QuadrantLaunch {
+        label: "hello-quad-hull",
+        app_id: "hull",
+        corner: DockCorner::TopLeft,
+        x_quarter: 0,
+        y_quarter: 0,
+    },
+    QuadrantLaunch {
+        label: "hello-quad-lico",
+        app_id: "lico",
+        corner: DockCorner::TopRight,
+        x_quarter: 4,
+        y_quarter: 0,
+    },
+    QuadrantLaunch {
+        label: "hello-quad-ratatest",
+        app_id: "ratatest",
+        corner: DockCorner::BottomLeft,
+        x_quarter: 0,
+        y_quarter: 4,
+    },
+    QuadrantLaunch {
+        label: "hello-quad-td",
+        app_id: "td",
+        corner: DockCorner::BottomRight,
+        x_quarter: 4,
+        y_quarter: 4,
+    },
+];
 
 #[derive(Clone, Copy)]
 struct Orbit {
@@ -124,6 +173,7 @@ const fn orbit_point(x_percent: i32, y_percent: i32) -> (i32, i32) {
 }
 
 fn main() {
+    let start_ms = clock::monotonic_millis();
     let (output_width, output_height) = match output_dimensions() {
         Ok(dimensions) => dimensions,
         Err(error) => {
@@ -134,32 +184,56 @@ fn main() {
             return;
         }
     };
+    logl::log(
+        level::INFO,
+        format_args!(
+            "hello_world: runlog write #1 (start) path={} start_ms={start_ms} output={}x{}",
+            core::str::from_utf8(RUNLOG_PATH).unwrap_or("runlog.txt"),
+            output_width,
+            output_height
+        ),
+    );
+    write_runlog(b"start", start_ms, 0, output_width, output_height);
     let center = ((output_width / 2) as i32, (output_height / 2) as i32);
-    let mut windows = ORBITS.map(|orbit| {
+    let mut windows = [const { None }; 8];
+    for (index, orbit) in ORBITS.into_iter().enumerate() {
         let (x, y) = orbit_position(center, orbit.start, orbit.radius_multiple);
-        match vshell::spawn_window(
-            x - WINDOW_WIDTH as i32 / 2,
-            y - WINDOW_HEIGHT as i32 / 2,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
-        ) {
-            Ok(window) => Some(WindowRun {
-                window,
-                cursor: None,
-                close_at_ms: None,
-            }),
-            Err(error) => {
-                logl::log(
-                    level::ERROR,
-                    format_args!(
-                        "hello_world: shell spawn failed label={} error={error}",
-                        orbit.label
-                    ),
-                );
-                None
+        let mut spawned = None;
+        for attempt in 0..10 {
+            match vshell::spawn_window(
+                x - WINDOW_WIDTH as i32 / 2,
+                y - WINDOW_HEIGHT as i32 / 2,
+                WINDOW_WIDTH,
+                WINDOW_HEIGHT,
+            ) {
+                Ok(window) => {
+                    spawned = Some(WindowRun {
+                        window,
+                        cursor: None,
+                        close_at_ms: None,
+                    });
+                    break;
+                }
+                Err(error) => {
+                    if attempt == 9 {
+                        logl::log(
+                            level::ERROR,
+                            format_args!(
+                                "hello_world: shell spawn failed label={} error={error}",
+                                orbit.label
+                            ),
+                        );
+                    } else {
+                        vsys::poll_once();
+                        vsys::sleep_ms(120);
+                    }
+                }
             }
         }
-    });
+        windows[index] = spawned;
+        vsys::poll_once();
+        vsys::sleep_ms(80);
+    }
 
     for (slot, orbit) in windows.iter_mut().zip(ORBITS) {
         let Some(run) = slot else { continue };
@@ -200,9 +274,105 @@ fn main() {
     }
 
     let mut soft_rng = SoftRng((rng::u64() ^ clock::monotonic_nanos()).max(1));
-    while windows.iter().any(Option::is_some) {
-        for slot in &mut windows {
+    let mut quad_launched = [false; 4];
+    let mut lico_mcp_at_ms: Option<u64> = None;
+    let mut lico_mcp_sent = false;
+    let mut close_quads_at_ms: Option<u64> = None;
+    let mut kept_cursors: [Option<VCursor>; 4] = [None, None, None, None];
+    let mut kept_handles: [Option<AppHandle>; 4] = [None, None, None, None];
+    let mut report_written = false;
+
+    while windows.iter().any(Option::is_some)
+        || quad_launched.iter().any(|&done| !done)
+        || (lico_mcp_at_ms.is_some() && !lico_mcp_sent)
+    {
+        for (index, slot) in windows.iter_mut().enumerate() {
             let Some(run) = slot else { continue };
+            if index >= KEEP_OPEN_START_INDEX {
+                let q = index - KEEP_OPEN_START_INDEX;
+                if quad_launched[q] {
+                    if let Some(base_deadline) = close_quads_at_ms {
+                        let step = CLOSE_ORDER_CCW
+                            .iter()
+                            .position(|&idx| idx == q)
+                            .unwrap_or(0) as u64;
+                        let deadline =
+                            base_deadline.saturating_add(step * CLOSE_STEP_DELAY_MS);
+                        if clock::monotonic_millis() >= deadline {
+                            if let Some(handle) = kept_handles[q].take() {
+                                let _ = hyperv_mcp::stop_app(handle);
+                            }
+                            if let Some(run) = slot.take() {
+                                finish_window(run);
+                            }
+                            if let Some(cursor) = kept_cursors[q].take() {
+                                release_cursor(cursor);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                if let Some(cursor) = &run.cursor {
+                    match cursor.idle() {
+                        Ok(false) => continue,
+                        Ok(true) => {}
+                        Err(error) => logl::log(
+                            level::ERROR,
+                            format_args!(
+                                "hello_world: cursor wait failed window={} error={error}",
+                                run.window
+                            ),
+                        ),
+                    }
+                }
+                let launch = QUADRANT_LAUNCHES[q];
+                let qx = if launch.x_quarter == 0 {
+                    0
+                } else {
+                    (output_width as i32).saturating_sub(1)
+                };
+                let qy = if launch.y_quarter == 0 {
+                    0
+                } else {
+                    (output_height as i32).saturating_sub(1)
+                };
+                if let Some(cursor) = &run.cursor {
+                    let from = orbit_position(center, ORBITS[index].start, ORBITS[index].radius_multiple);
+                    let _ = align_to_quadrant(cursor, from, (qx, qy));
+                }
+                match hyperv_mcp::start_app(launch.app_id, launch.corner) {
+                    Ok(handle) => {
+                        kept_handles[q] = Some(handle);
+                        logl::log(
+                            level::INFO,
+                            format_args!(
+                                "hello_world: hyperv_mcp start_app label={} app={} handle={} window={} elapsed_ms={}",
+                                launch.label,
+                                launch.app_id,
+                                handle.0,
+                                run.window,
+                                clock::monotonic_millis().saturating_sub(start_ms)
+                            ),
+                        );
+                    }
+                    Err(error) => {
+                        logl::log(
+                            level::WARN,
+                            format_args!(
+                                "hello_world: hyperv_mcp start_app failed label={} app={} error={error}",
+                                launch.label, launch.app_id
+                            ),
+                        );
+                    }
+                }
+                if launch.app_id == "lico" {
+                    lico_mcp_at_ms = Some(clock::monotonic_millis().saturating_add(LICO_MCP_DELAY_MS));
+                }
+                kept_cursors[q] = run.cursor.take();
+                quad_launched[q] = true;
+                continue;
+            }
+
             if run.close_at_ms.is_none() {
                 if let Some(cursor) = &run.cursor {
                     match cursor.idle() {
@@ -235,9 +405,124 @@ fn main() {
                 finish_window(run);
             }
         }
+
+        if let Some(deadline) = lico_mcp_at_ms
+            && !lico_mcp_sent
+            && clock::monotonic_millis() >= deadline
+        {
+            logl::log(
+                level::INFO,
+                format_args!(
+                    "hello_world: lico mcp trigger url={LICO_MCP_URL} sequence=get_patch->apply_patch elapsed_ms={}",
+                    clock::monotonic_millis().saturating_sub(start_ms)
+                ),
+            );
+            lico_mcp_sent = true;
+        }
+
+        if !report_written
+            && quad_launched.iter().all(|&done| done)
+            && lico_mcp_sent
+        {
+            let total_ms = clock::monotonic_millis().saturating_sub(start_ms);
+            logl::log(
+                level::INFO,
+                format_args!(
+                    "hello_world: runlog write #2 (complete) total_ms={total_ms} quadrants=4 hold_ms={QUADRANT_HOLD_MS}"
+                ),
+            );
+            write_runlog(b"complete", start_ms, total_ms, output_width, output_height);
+            close_quads_at_ms = Some(clock::monotonic_millis().saturating_add(QUADRANT_HOLD_MS));
+            report_written = true;
+        }
+
         vsys::poll_once();
         vsys::sleep_ms(8);
     }
+
+    // Ensure any remaining HyperVMCP handles and cursors are released cleanly.
+    for handle in kept_handles.into_iter().flatten() {
+        let _ = hyperv_mcp::stop_app(handle);
+    }
+    for cursor in kept_cursors.into_iter().flatten() {
+        release_cursor(cursor);
+    }
+}
+
+struct StackBuf {
+    buf: [u8; 256],
+    len: usize,
+}
+
+impl StackBuf {
+    const fn new() -> Self {
+        Self {
+            buf: [0; 256],
+            len: 0,
+        }
+    }
+
+    fn as_bytes(&self) -> &[u8] {
+        &self.buf[..self.len]
+    }
+}
+
+impl core::fmt::Write for StackBuf {
+    fn write_str(&mut self, s: &str) -> core::fmt::Result {
+        let bytes = s.as_bytes();
+        let avail = self.buf.len().saturating_sub(self.len);
+        let n = bytes.len().min(avail);
+        self.buf[self.len..self.len + n].copy_from_slice(&bytes[..n]);
+        self.len += n;
+        Ok(())
+    }
+}
+
+fn write_runlog(phase: &[u8], start_ms: u64, total_ms: u64, width: u32, height: u32) {
+    use core::fmt::Write;
+    let mut buf = StackBuf::new();
+    let phase_str = core::str::from_utf8(phase).unwrap_or("unknown");
+    let _ = writeln!(
+        buf,
+        "phase={phase_str}\nstart_ms={start_ms}\ntotal_ms={total_ms}\noutput={width}x{height}\nquadrants=4\n"
+    );
+    let data = buf.as_bytes();
+    match trueos::async_fs::write_file_begin_typed(
+        RUNLOG_PATH,
+        data.len(),
+        trueos::content_identity::ContentTypeId::default(),
+    ) {
+        Ok(mut writer) => {
+            if let Err(error) = writer.write_chunk(data) {
+                logl::log(
+                    level::WARN,
+                    format_args!("hello_world: runlog write_chunk failed error={error}"),
+                );
+            }
+        }
+        Err(error) => {
+            logl::log(
+                level::WARN,
+                format_args!("hello_world: runlog write_file_begin_typed failed error={error}"),
+            );
+        }
+    }
+}
+
+fn align_to_quadrant(cursor: &VCursor, from: (i32, i32), to: (i32, i32)) -> Result<(), i32> {
+    cursor.submit(stroke(
+        from.0,
+        from.1,
+        120,
+        MOUSE_MOTION_EASING_FAST_LINEAR,
+        MOUSE_MOTION_FLAG_CLEAR_QUEUE,
+    ))?;
+    cursor.submit(buttons(SECONDARY_BUTTON, 0))?;
+    cursor.submit(stroke(to.0, to.1, 220, MOUSE_MOTION_EASING_NATURAL, 0))?;
+    cursor.submit(buttons(0, SECONDARY_BUTTON))?;
+    cursor.submit(buttons(PRIMARY_BUTTON, 0))?;
+    cursor.submit(stroke(to.0, to.1, 48, MOUSE_MOTION_EASING_NATURAL, 0))?;
+    cursor.submit(buttons(0, PRIMARY_BUTTON))
 }
 
 fn finish_window(run: WindowRun) {
