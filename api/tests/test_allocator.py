@@ -22,7 +22,7 @@ spec = importlib.util.spec_from_file_location("standalone_sdk_allocator_contract
 shared = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shared)
 shared.SDK = SDK_ROOT / "api/src/lib.rs"
-shared.ABI = SDK_ROOT / "crates/trueos-v/src/bp_abi.rs"
+shared.ABI = SDK_ROOT.parent / "TRUEOS-V/src/bp_abi.rs"
 
 
 if __name__ == "__main__":

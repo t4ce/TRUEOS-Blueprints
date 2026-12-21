@@ -17,11 +17,6 @@ use crossterm::{
         enable_raw_mode,
     },
 };
-#[cfg(any(target_os = "trueos", target_os = "zkvm"))]
-use trueos::calculator_base::{
-    CALCULATOR_FUNCTIONS, CALCULATOR_PROTOCOL_VERSION, CalculatorOperation, evaluate,
-};
-#[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
 use trueos_math::calculator_base::{
     CALCULATOR_FUNCTIONS, CALCULATOR_PROTOCOL_VERSION, CalculatorOperation,
     evaluate_operation as evaluate,

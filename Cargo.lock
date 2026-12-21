@@ -1517,7 +1517,6 @@ checksum = "9ed9a281f7bc9b7576e61468ba615a66a5c8cfdff42420a70aa82701a3b1e292"
 dependencies = [
  "block-buffer 0.10.4",
  "crypto-common 0.1.7",
- "subtle",
 ]
 
 [[package]]
@@ -2572,15 +2571,6 @@ checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
 name = "hmac"
-version = "0.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6c49c37c09c17a53d937dfbb742eb3a961d65a994e6bcdcf37e7399d0cc8ab5e"
-dependencies = [
- "digest 0.10.7",
-]
-
-[[package]]
-name = "hmac"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6303bc9732ae41b04cb554b844a762b4115a61bfaa81e3e83050991eeb56863f"
@@ -2721,6 +2711,7 @@ dependencies = [
 [[package]]
 name = "infer"
 version = "0.22.0-trueos.1"
+source = "git+https://github.com/t4ce/infer.git?rev=edd2a6401bfd38d71e3d0c90ec9cdfbaba609338#edd2a6401bfd38d71e3d0c90ec9cdfbaba609338"
 
 [[package]]
 name = "inout"
@@ -3783,13 +3774,13 @@ dependencies = [
  "der",
  "des",
  "hex",
- "hmac 0.13.0",
+ "hmac",
  "pkcs12",
  "pkcs5",
  "pkcs8",
  "rand 0.10.3",
  "rc2",
- "sha1 0.11.0",
+ "sha1",
  "sha2 0.11.0",
  "thiserror 2.0.20",
  "x509-parser",
@@ -3927,7 +3918,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "112d82ceb8c5bf524d9af484d4e4970c9fd5a0cc15ba14ad93dccd28873b0629"
 dependencies = [
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
 ]
 
 [[package]]
@@ -3989,7 +3980,7 @@ dependencies = [
  "serde",
  "serde-wasm-bindgen",
  "serde_json",
- "sha1 0.11.0",
+ "sha1",
  "sha2 0.11.0",
  "signature",
  "smallvec",
@@ -4231,7 +4222,7 @@ dependencies = [
  "der",
  "pbkdf2",
  "scrypt",
- "sha1 0.11.0",
+ "sha1",
  "sha2 0.11.0",
  "spki",
 ]
@@ -5089,7 +5080,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b4a459cddafb3fe76b31fd8f1108007566c40301feb64dc7b54656eb7388172b"
 dependencies = [
  "crypto-bigint",
- "hmac 0.13.0",
+ "hmac",
 ]
 
 [[package]]
@@ -5160,7 +5151,7 @@ dependencies = [
  "crypto-common 0.2.2",
  "crypto-primes",
  "digest 0.11.3",
- "hmac 0.13.0",
+ "hmac",
  "pkcs1",
  "pkcs8",
  "rand_core 0.10.1",
@@ -5508,17 +5499,6 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
-]
-
-[[package]]
-name = "sha1"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
-dependencies = [
- "cfg-if",
- "cpufeatures 0.2.17",
- "digest 0.10.7",
 ]
 
 [[package]]
@@ -6559,14 +6539,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "trueos-crypto"
-version = "0.1.0"
-dependencies = [
- "hmac 0.12.1",
- "sha1 0.10.6",
-]
-
-[[package]]
 name = "trueos-esp"
 version = "0.1.0"
 dependencies = [
@@ -6575,25 +6547,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "trueos-fs"
-version = "0.0.1"
-dependencies = [
- "infer",
- "trueos-crypto",
-]
-
-[[package]]
 name = "trueos-io"
 version = "0.1.0"
 dependencies = [
  "core3",
-]
-
-[[package]]
-name = "trueos-math"
-version = "0.1.0"
-dependencies = [
- "libm",
 ]
 
 [[package]]
@@ -6849,9 +6806,6 @@ dependencies = [
  "serde",
  "serde_json",
  "spin 0.10.1",
- "trueos-crypto",
- "trueos-fs",
- "trueos-math",
 ]
 
 [[package]]
