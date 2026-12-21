@@ -12,7 +12,7 @@ replicatable = false
 rewrite-std-imports = false
 
 [target.'cfg(any(target_os = "trueos", target_os = "zkvm"))'.dependencies]
-v = { path = "../../crates/trueos-v" }
+v = { path = "../../../TRUEOS-V" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos", "zkvm"))'] }

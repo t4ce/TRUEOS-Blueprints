@@ -34,22 +34,24 @@ const PRESET_PROMPTS: &[&str] = &[
     "A Buffet with all sorts of tasty dishes, elegantly arranged on a wooden grand table",
 ];
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Focus {
-    Presets,
-    PromptInput,
-}
-
 enum WorkerEvent {
     Progress(StageProgress),
     Preview(engine::PreviewFrame),
     Finished(Result<engine::GenerationOutcome, String>),
 }
 
+fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
+    s.char_indices()
+        .nth(char_idx)
+        .map(|(idx, _)| idx)
+        .unwrap_or(s.len())
+}
+
 struct App {
-    focus: Focus,
     preset_index: usize,
     prompt: String,
+    cursor: usize,
+    input_width: std::cell::Cell<u16>,
     resolution: Resolution,
     steps: usize,
     warm_ram: bool,
@@ -88,10 +90,13 @@ impl App {
                 inventory.root.display()
             )
         };
+        let initial_prompt = PRESET_PROMPTS[0].to_owned();
+        let initial_cursor = initial_prompt.chars().count();
         Self {
-            focus: Focus::PromptInput,
             preset_index: 0,
-            prompt: PRESET_PROMPTS[0].to_owned(),
+            prompt: initial_prompt,
+            cursor: initial_cursor,
+            input_width: std::cell::Cell::new(80),
             resolution: Resolution::Square512,
             steps: 4,
             warm_ram: true,
@@ -485,35 +490,65 @@ fn interact(
                             KeyCode::Char('s') => {
                                 app.seed = app.seed.wrapping_add(1);
                             }
+                            KeyCode::Char('e') => {
+                                app.preset_index = (app.preset_index + 1) % PRESET_PROMPTS.len();
+                                app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
+                                app.cursor = app.prompt.chars().count();
+                            }
                             _ => {}
                         }
                     } else {
                         match key.code {
                             KeyCode::Esc => return Ok(false),
                             KeyCode::Up => {
-                                app.preset_index = if app.preset_index == 0 {
-                                    PRESET_PROMPTS.len() - 1
-                                } else {
-                                    app.preset_index - 1
-                                };
+                                let w = app.input_width.get().max(1) as usize;
+                                app.cursor = app.cursor.saturating_sub(w);
                             }
                             KeyCode::Down => {
-                                app.preset_index = (app.preset_index + 1) % PRESET_PROMPTS.len();
+                                let w = app.input_width.get().max(1) as usize;
+                                let len = app.prompt.chars().count();
+                                app.cursor = (app.cursor + w).min(len);
                             }
-                            KeyCode::Left | KeyCode::Right => {
-                                app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
+                            KeyCode::Left => {
+                                app.cursor = app.cursor.saturating_sub(1);
+                            }
+                            KeyCode::Right => {
+                                let len = app.prompt.chars().count();
+                                app.cursor = (app.cursor + 1).min(len);
+                            }
+                            KeyCode::Home => {
+                                app.cursor = 0;
+                            }
+                            KeyCode::End => {
+                                app.cursor = app.prompt.chars().count();
                             }
                             KeyCode::Enter => app.submit(),
                             KeyCode::Backspace => {
-                                app.prompt.pop();
+                                if app.cursor > 0 {
+                                    let idx = char_to_byte_idx(&app.prompt, app.cursor - 1);
+                                    app.prompt.remove(idx);
+                                    app.cursor -= 1;
+                                }
                             }
-                            KeyCode::Char(c) => app.prompt.push(c),
+                            KeyCode::Delete => {
+                                if app.cursor < app.prompt.chars().count() {
+                                    let idx = char_to_byte_idx(&app.prompt, app.cursor);
+                                    app.prompt.remove(idx);
+                                }
+                            }
+                            KeyCode::Char(c) => {
+                                let idx = char_to_byte_idx(&app.prompt, app.cursor);
+                                app.prompt.insert(idx, c);
+                                app.cursor += 1;
+                            }
                             _ => {}
                         }
                     }
                 }
                 Event::Paste(text) => {
-                    app.prompt.push_str(&text);
+                    let idx = char_to_byte_idx(&app.prompt, app.cursor);
+                    app.prompt.insert_str(idx, &text);
+                    app.cursor += text.chars().count();
                     dirty = true;
                 }
                 Event::Resize(_, _) => {
@@ -532,7 +567,6 @@ fn render(frame: &mut Frame, app: &App) {
         .margin(1)
         .constraints([
             Constraint::Length(4),
-            Constraint::Length(3),
             Constraint::Min(5),
             Constraint::Length(3),
             Constraint::Length(6),
@@ -541,7 +575,7 @@ fn render(frame: &mut Frame, app: &App) {
 
     let settings = vec![
         Line::from(format!(
-            " iGPU  {:<3}       [g]  |  TxtTrim {:<3}  [t]  |  AP  {:>2}  [a]  |  Warm {:<3} [w]",
+            " iGPU  {:<3}       [g]  |  TxtTrim {:<3}  [t]  |  AP  {:>2}  [a]  |  Warm {:<3} [w]  |  Example [e]",
             if app.igpu_attn { "ON" } else { "OFF" },
             if app.txt_trim { "ON" } else { "OFF" },
             app.extra_ap_workers,
@@ -563,41 +597,22 @@ fn render(frame: &mut Frame, app: &App) {
         chunks[0],
     );
 
-    let example_line = Line::from(Span::styled(
-        format!("> {}", PRESET_PROMPTS[app.preset_index]),
-        Style::default()
-            .fg(Color::Yellow)
-            .add_modifier(Modifier::BOLD),
-    ));
-    frame.render_widget(
-        Paragraph::new(example_line).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" Example Prompts (Up/Down Select, Left/Right sets Active) "),
-        ),
-        chunks[1],
-    );
-
-    let input_border = if app.focus == Focus::PromptInput {
-        Style::default().fg(Color::Cyan)
-    } else {
-        Style::default()
-    };
     let input_block = Block::default()
         .borders(Borders::ALL)
-        .border_style(input_border)
+        .border_style(Style::default().fg(Color::Cyan))
         .title(" Active Prompt (Enter to run) ");
-    let input_inner = input_block.inner(chunks[2]);
+    let input_inner = input_block.inner(chunks[1]);
+    app.input_width.set(input_inner.width);
     frame.render_widget(
         Paragraph::new(app.prompt.as_str())
             .wrap(Wrap { trim: false })
             .block(input_block),
-        chunks[2],
+        chunks[1],
     );
-    if app.focus == Focus::PromptInput && input_inner.width > 0 && input_inner.height > 0 {
-        let len = app.prompt.chars().count() as u16;
-        let col = len % input_inner.width;
-        let row = (len / input_inner.width).min(input_inner.height - 1);
+    if input_inner.width > 0 && input_inner.height > 0 {
+        let cursor = app.cursor.min(app.prompt.chars().count()) as u16;
+        let col = cursor % input_inner.width;
+        let row = (cursor / input_inner.width).min(input_inner.height - 1);
         frame.set_cursor_position((input_inner.x + col, input_inner.y + row));
     }
 
@@ -634,7 +649,7 @@ fn render(frame: &mut Frame, app: &App) {
             .gauge_style(Style::default().fg(Color::Green))
             .percent(pct)
             .label(gauge_label),
-        chunks[3],
+        chunks[2],
     );
 
     let mut inv_lines = vec![Line::from(vec![
@@ -661,6 +676,6 @@ fn render(frame: &mut Frame, app: &App) {
                 .borders(Borders::ALL)
                 .title(" Offline Model Inventory "),
         ),
-        chunks[4],
+        chunks[3],
     );
 }

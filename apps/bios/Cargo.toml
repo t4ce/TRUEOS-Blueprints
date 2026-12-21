@@ -13,7 +13,7 @@ path = "server.rs"
 [dependencies]
 axum.workspace = true
 trueos = { workspace = true, features = ["lifecycle-net"] }
-v = { path = "../../crates/trueos-v" }
+v = { path = "../../../TRUEOS-V" }
 
 [target.'cfg(any(target_os = "trueos", target_os = "zkvm"))'.dependencies]
 # Keep std-facing I/O types while selecting native socket IDs and readiness.

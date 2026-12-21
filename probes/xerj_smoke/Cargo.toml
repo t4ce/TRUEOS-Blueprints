@@ -20,12 +20,12 @@ stack-capture = true
 trueos = { path = "../../api" }
 serde_json = "=1.0.150"
 prost = "=0.13.5"
-tokio = { version = "1", default-features = false, features = ["net", "rt", "time"] }
+tokio = { version = "=1.54.1", default-features = false, features = ["net", "rt", "time"] }
 tonic = { version = "=0.12.3", default-features = false, features = ["channel", "codegen", "prost"] }
 
 [target.'cfg(target_os = "trueos")'.dependencies]
 # Match Codex's native socket capability backend after the Unix ABI removal.
-tokio = { version = "1", features = ["native-net"] }
+tokio = { version = "=1.54.1", features = ["native-net"] }
 # Tower 0.4's IndexMap must explicitly use Cargo's native std runtime.
 indexmap_legacy = { package = "indexmap", version = "1.9.3", features = ["std"] }
 openssl = { version = "=0.10.81", features = ["vendored"], optional = true }

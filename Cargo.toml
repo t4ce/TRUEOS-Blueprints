@@ -203,7 +203,6 @@ zune-jpeg = { path = "../TRUEOS/vendor/zune-jpeg-0.5.15" }
 axum = { path = "vendor/axum-0.8.9" }
 axum-core = { path = "vendor/axum-core-0.5.6" }
 base64 = { path = "vendor/base64-0.22.1" }
-bytes = { path = "vendor/bytes-1.11.1" }
 crossbeam-deque = { path = "vendor/crossbeam-deque-0.8.6" }
 crossbeam-utils = { path = "../TRUEOS/vendor/crossbeam-utils-0.8.21" }
 crossterm = { path = "../TRUEOS-Buildins/vendor/crossterm-0.29.0-trueos" }

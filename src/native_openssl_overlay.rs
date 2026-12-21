@@ -181,7 +181,7 @@ mod native_openssl_allocator;
     .map_err(|e| e.to_string())?;
     std::fs::write(
         staged.join("src/native_openssl_allocator.rs"),
-        include_str!("../crates/trueos-v/src/native_c_alloc.rs"),
+        include_str!("../../TRUEOS-V/src/native_c_alloc.rs"),
     )
     .map_err(|e| e.to_string())?;
     Ok(staged)

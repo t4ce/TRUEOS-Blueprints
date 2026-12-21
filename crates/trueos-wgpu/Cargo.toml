@@ -8,7 +8,7 @@ license = "MIT OR Apache-2.0"
 
 [dependencies]
 wgpu = { path = "../../../wgpu/wgpu", default-features = false, features = ["std", "custom", "wgsl"] }
-v = { path = "../trueos-v" }
+v = { path = "../../../TRUEOS-V" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }

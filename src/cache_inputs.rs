@@ -172,7 +172,7 @@ pub(crate) fn base(app: &Path, manifest: &Path, target: &Path) -> Result<Vec<Pat
 
 fn kernel_contract_inputs(kernel: &Path) -> [PathBuf; 4] {
     [
-        kernel.join("crates/trueos-v/src/bp_abi.rs"),
+        kernel.parent().unwrap_or(kernel).join("TRUEOS-V/src/bp_abi.rs"),
         kernel.join("abi/portal-cabi-v2.sha256"),
         // Import retirement can change without altering CABI declarations.
         // Cached packages must pass the current loader policy on the next build.

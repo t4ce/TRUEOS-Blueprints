@@ -13,7 +13,7 @@ pub use v::child_hull;
 /// Durable TRUEOSFS content identities and their canonical registry metadata.
 /// This is metadata-only; callers must not infer identity from names or bytes.
 pub mod content_identity {
-    pub use v::vfs_async::{ContentTypeId, ContentTypeInfo, content_type_info};
+    pub use v::content_identity::{ContentTypeId, ContentTypeInfo, content_type_info};
 }
 #[cfg(feature = "native-c-alloc")]
 pub use v::native_c_alloc;

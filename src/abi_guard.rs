@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 const KERNEL_REPO_ENV: &str = "TRUEOS_REPO_ROOT";
 const ABI_GUARD_ENV: &str = "TRUEOS_BLUEPRINT_ABI_GUARD";
-const ABI_DECLARATIONS_RELATIVE: &str = "crates/trueos-v/src/bp_abi.rs";
-const XPAPP_WC3_ABI_DECLARATIONS_RELATIVE: &str = "crates/trueos-v/src/xpapp_wc3_abi.rs";
+const ABI_DECLARATIONS_RELATIVE: &str = "../TRUEOS-V/src/bp_abi.rs";
+const XPAPP_WC3_ABI_DECLARATIONS_RELATIVE: &str = "../TRUEOS-V/src/xpapp_wc3_abi.rs";
 const ABI_LOCK_RELATIVE: &str = "abi/portal-cabi-v2.sha256";
 const KERNEL_PREBIND_RELATIVE: &str = "src/hv/blueprint/prebind.rs";
 const KERNEL_UNIX_COMPAT_RELATIVE: &str = "src/unix_compat.rs";
