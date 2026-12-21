@@ -25,7 +25,7 @@ const QUADRANT_HOLD_MS: u64 = 30_000;
 const CLOSE_STEP_DELAY_MS: u64 = 1_000;
 // Counter-clockwise around the UI4 dock: TopLeft -> BottomLeft -> BottomRight -> TopRight.
 const CLOSE_ORDER_CCW: [usize; 4] = [0, 2, 3, 1];
-const RUNLOG_PATH: &[u8] = b"/runlog.txt";
+const RUNLOG_PATH: &[u8] = b"runlog.txt";
 
 #[derive(Clone, Copy)]
 struct QuadrantLaunch {
@@ -198,39 +198,28 @@ fn main() {
     let mut windows = [const { None }; 8];
     for (index, orbit) in ORBITS.into_iter().enumerate() {
         let (x, y) = orbit_position(center, orbit.start, orbit.radius_multiple);
-        let mut spawned = None;
-        for attempt in 0..10 {
-            match vshell::spawn_window(
-                x - WINDOW_WIDTH as i32 / 2,
-                y - WINDOW_HEIGHT as i32 / 2,
-                WINDOW_WIDTH,
-                WINDOW_HEIGHT,
-            ) {
-                Ok(window) => {
-                    spawned = Some(WindowRun {
-                        window,
-                        cursor: None,
-                        close_at_ms: None,
-                    });
-                    break;
-                }
-                Err(error) => {
-                    if attempt == 9 {
-                        logl::log(
-                            level::ERROR,
-                            format_args!(
-                                "hello_world: shell spawn failed label={} error={error}",
-                                orbit.label
-                            ),
-                        );
-                    } else {
-                        vsys::poll_once();
-                        vsys::sleep_ms(120);
-                    }
-                }
+        windows[index] = match vshell::spawn_window(
+            x - WINDOW_WIDTH as i32 / 2,
+            y - WINDOW_HEIGHT as i32 / 2,
+            WINDOW_WIDTH,
+            WINDOW_HEIGHT,
+        ) {
+            Ok(window) => Some(WindowRun {
+                window,
+                cursor: None,
+                close_at_ms: None,
+            }),
+            Err(error) => {
+                logl::log(
+                    level::ERROR,
+                    format_args!(
+                        "hello_world: shell spawn failed label={} error={error}",
+                        orbit.label
+                    ),
+                );
+                None
             }
-        }
-        windows[index] = spawned;
+        };
         vsys::poll_once();
         vsys::sleep_ms(80);
     }
@@ -300,7 +289,22 @@ fn main() {
                             base_deadline.saturating_add(step * CLOSE_STEP_DELAY_MS);
                         if clock::monotonic_millis() >= deadline {
                             if let Some(handle) = kept_handles[q].take() {
-                                let _ = hyperv_mcp::stop_app(handle);
+                                match hyperv_mcp::stop_app(handle) {
+                                    Ok(()) => logl::log(
+                                        level::INFO,
+                                        format_args!(
+                                            "hello_world: hyperv_mcp stop_app ok handle={} window={}",
+                                            handle.0, run.window
+                                        ),
+                                    ),
+                                    Err(error) => logl::log(
+                                        level::WARN,
+                                        format_args!(
+                                            "hello_world: hyperv_mcp stop_app failed handle={} window={} error={error}",
+                                            handle.0, run.window
+                                        ),
+                                    ),
+                                }
                             }
                             if let Some(run) = slot.take() {
                                 finish_window(run);
@@ -326,21 +330,24 @@ fn main() {
                     }
                 }
                 let launch = QUADRANT_LAUNCHES[q];
-                let qx = if launch.x_quarter == 0 {
-                    0
-                } else {
-                    (output_width as i32).saturating_sub(1)
-                };
-                let qy = if launch.y_quarter == 0 {
-                    0
-                } else {
-                    (output_height as i32).saturating_sub(1)
-                };
-                if let Some(cursor) = &run.cursor {
-                    let from = orbit_position(center, ORBITS[index].start, ORBITS[index].radius_multiple);
-                    let _ = align_to_quadrant(cursor, from, (qx, qy));
+                let quadrant = (q + 1) as u8;
+                match vshell::dock_window_quadrant(run.window, quadrant) {
+                    Ok(()) => logl::log(
+                        level::INFO,
+                        format_args!(
+                            "hello_world: docked window={} quadrant={} label={}",
+                            run.window, quadrant, launch.label
+                        ),
+                    ),
+                    Err(error) => logl::log(
+                        level::WARN,
+                        format_args!(
+                            "hello_world: dock_window_quadrant failed window={} quadrant={} label={} error={error}",
+                            run.window, quadrant, launch.label
+                        ),
+                    ),
                 }
-                match hyperv_mcp::start_app(launch.app_id, launch.corner) {
+                match hyperv_mcp::start_app_in_window(launch.app_id, launch.corner, run.window) {
                     Ok(handle) => {
                         kept_handles[q] = Some(handle);
                         logl::log(
@@ -490,7 +497,7 @@ fn write_runlog(phase: &[u8], start_ms: u64, total_ms: u64, width: u32, height: 
     match trueos::async_fs::write_file_begin_typed(
         RUNLOG_PATH,
         data.len(),
-        trueos::content_identity::ContentTypeId::default(),
+        trueos::content_identity::ContentTypeId::BLOB,
     ) {
         Ok(mut writer) => {
             if let Err(error) = writer.write_chunk(data) {
@@ -507,22 +514,6 @@ fn write_runlog(phase: &[u8], start_ms: u64, total_ms: u64, width: u32, height: 
             );
         }
     }
-}
-
-fn align_to_quadrant(cursor: &VCursor, from: (i32, i32), to: (i32, i32)) -> Result<(), i32> {
-    cursor.submit(stroke(
-        from.0,
-        from.1,
-        120,
-        MOUSE_MOTION_EASING_FAST_LINEAR,
-        MOUSE_MOTION_FLAG_CLEAR_QUEUE,
-    ))?;
-    cursor.submit(buttons(SECONDARY_BUTTON, 0))?;
-    cursor.submit(stroke(to.0, to.1, 220, MOUSE_MOTION_EASING_NATURAL, 0))?;
-    cursor.submit(buttons(0, SECONDARY_BUTTON))?;
-    cursor.submit(buttons(PRIMARY_BUTTON, 0))?;
-    cursor.submit(stroke(to.0, to.1, 48, MOUSE_MOTION_EASING_NATURAL, 0))?;
-    cursor.submit(buttons(0, PRIMARY_BUTTON))
 }
 
 fn finish_window(run: WindowRun) {
