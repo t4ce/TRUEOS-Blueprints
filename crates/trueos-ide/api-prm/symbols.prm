@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/04ea0dce6e46e5a8
-Reference source fingerprint: ff61be3ba55980265ce3643d07590ef310af87c0be078f1013c58b4d05783e78
+API PRM trueos-blueprint-api/1/741c7e7273e75ff7
+Reference source fingerprint: c80dbaae0f804d97c2000d850bf27a01663e5bbb268dff40c173586206ff0214
 
 # C ABI symbol lookup
 sys_alloc_aligned -> memory.prm
@@ -39,6 +39,23 @@ trueos_cabi_async_fs_typed_write_begin -> filesystem.prm
 trueos_cabi_async_fs_write_begin -> filesystem.prm
 trueos_cabi_async_fs_write_chunk -> filesystem.prm
 trueos_cabi_async_fs_write_commit -> filesystem.prm
+trueos_cabi_audio_buffer_frames -> services.prm
+trueos_cabi_audio_close -> services.prm
+trueos_cabi_audio_drain -> services.prm
+trueos_cabi_audio_drop -> services.prm
+trueos_cabi_audio_endpoint_caps_v1 -> services.prm
+trueos_cabi_audio_monitor_read_i16_since -> services.prm
+trueos_cabi_audio_monitor_start_cursor -> services.prm
+trueos_cabi_audio_open_playback -> services.prm
+trueos_cabi_audio_paused -> services.prm
+trueos_cabi_audio_queued_frames -> services.prm
+trueos_cabi_audio_set_paused -> services.prm
+trueos_cabi_audio_set_volume_percent -> services.prm
+trueos_cabi_audio_start -> services.prm
+trueos_cabi_audio_state -> services.prm
+trueos_cabi_audio_volume_percent -> services.prm
+trueos_cabi_audio_write_i16_interleaved -> services.prm
+trueos_cabi_audio_write_i16_stereo_48k -> services.prm
 trueos_cabi_blueprint_child_read_v1 -> lifecycle.prm
 trueos_cabi_blueprint_child_receive_v1 -> lifecycle.prm
 trueos_cabi_blueprint_child_send_v1 -> lifecycle.prm
@@ -172,15 +189,12 @@ trueos_cabi_net_fetch_post_json_start_with_timeout -> services.prm
 trueos_cabi_net_fetch_result -> services.prm
 trueos_cabi_net_fetch_start -> services.prm
 trueos_cabi_net_fetch_wait -> services.prm
-trueos_cabi_net_http_request_discard_v1 -> services.prm
-trueos_cabi_net_http_request_head_v1 -> services.prm
-trueos_cabi_net_http_request_read_v1 -> services.prm
-trueos_cabi_net_http_request_start_v1 -> services.prm
 trueos_cabi_net_prewarm_url_start -> services.prm
 trueos_cabi_ntp_current_unix_seconds -> services.prm
 trueos_cabi_ntp_kernel_date_day_month_year -> services.prm
 trueos_cabi_poll_once -> lifecycle.prm
 trueos_cabi_process_identity_v1 -> services.prm
+trueos_cabi_qjs_mouse_pop -> services.prm
 trueos_cabi_random_bytes_v1 -> services.prm
 trueos_cabi_shell3_session_control_v1 -> terminal.prm
 trueos_cabi_shell3_session_open_v1 -> terminal.prm
@@ -233,6 +247,18 @@ trueos_cabi_tun_close -> services.prm
 trueos_cabi_tun_open -> services.prm
 trueos_cabi_tun_recv -> services.prm
 trueos_cabi_tun_send -> services.prm
+trueos_cabi_uart1_shell_write -> services.prm
+trueos_cabi_ui3_frame_begin -> services.prm
+trueos_cabi_ui3_frame_close -> services.prm
+trueos_cabi_ui3_frame_create -> services.prm
+trueos_cabi_ui3_frame_draw_solid_batch -> services.prm
+trueos_cabi_ui3_frame_draw_sprite_batch -> services.prm
+trueos_cabi_ui3_frame_end -> services.prm
+trueos_cabi_ui3_frame_render_skybox_rgb565 -> services.prm
+trueos_cabi_ui3_frame_request_repaint -> services.prm
+trueos_cabi_ui3_frame_set_position -> services.prm
+trueos_cabi_ui3_frame_set_render_target -> services.prm
+trueos_cabi_ui3_frame_set_size -> services.prm
 trueos_cabi_ui4_context_menu_dynamic_v2 -> graphics.prm
 trueos_cabi_ui4_context_menu_event_take -> graphics.prm
 trueos_cabi_ui4_context_menu_event_take_v2 -> graphics.prm
@@ -244,6 +270,7 @@ trueos_cabi_ui4_display_validate_window_v1 -> graphics.prm
 trueos_cabi_ui4_drag_begin_v1 -> graphics.prm
 trueos_cabi_ui4_drag_cancel_v1 -> graphics.prm
 trueos_cabi_ui4_drag_take_v1 -> graphics.prm
+trueos_cabi_ui4_font_canvas -> graphics.prm
 trueos_cabi_ui4_hull_image_release_v1 -> graphics.prm
 trueos_cabi_ui4_hull_image_request_v1 -> graphics.prm
 trueos_cabi_ui4_hull_image_reset_v1 -> graphics.prm
@@ -256,6 +283,7 @@ trueos_cabi_ui4_scene_cursor_keyboard_event_take_v1 -> graphics.prm
 trueos_cabi_ui4_scene_display_fade_v1 -> graphics.prm
 trueos_cabi_ui4_scene_enable_collapse_v1 -> graphics.prm
 trueos_cabi_ui4_scene_first_presentation_take -> graphics.prm
+trueos_cabi_ui4_scene_font_metrics_v1 -> graphics.prm
 trueos_cabi_ui4_scene_font_sprite_request_v1 -> graphics.prm
 trueos_cabi_ui4_scene_font_sprite_request_v2 -> graphics.prm
 trueos_cabi_ui4_scene_font_sprite_status_v1 -> graphics.prm
@@ -316,11 +344,15 @@ trueos_cabi_ui4_scene_window_state_get_v1 -> graphics.prm
 trueos_cabi_ui4_scene_window_state_set_v1 -> graphics.prm
 trueos_cabi_ui4_scene_window_title_get_v1 -> graphics.prm
 trueos_cabi_ui4_scene_window_title_set_v1 -> graphics.prm
+trueos_cabi_ui4_shell2_font_scale_steps_v1 -> graphics.prm
+trueos_cabi_ui4_solara_font_sizes -> graphics.prm
 trueos_cabi_ui4_solara_frame_begin -> graphics.prm
 trueos_cabi_ui4_solara_frame_close -> graphics.prm
 trueos_cabi_ui4_solara_frame_close_requested -> graphics.prm
 trueos_cabi_ui4_solara_frame_open -> graphics.prm
 trueos_cabi_ui4_solara_frame_publish -> graphics.prm
+trueos_cabi_ui4_solara_text_rows -> graphics.prm
+trueos_cabi_ui4_solara_text_scene -> graphics.prm
 trueos_cabi_ui4_winit_frame_open_scaled_v1 -> graphics.prm
 trueos_cabi_ui4_winit_frame_open_v1 -> graphics.prm
 trueos_cabi_vgpu_buffer_create -> graphics.prm
@@ -329,6 +361,9 @@ trueos_cabi_vgpu_buffer_info -> graphics.prm
 trueos_cabi_vgpu_buffer_read -> graphics.prm
 trueos_cabi_vgpu_buffer_write -> graphics.prm
 trueos_cabi_vgpu_close -> graphics.prm
+trueos_cabi_vgpu_cloud_frame_submit -> graphics.prm
+trueos_cabi_vgpu_cloud_work_graph_create -> graphics.prm
+trueos_cabi_vgpu_cloud_work_graph_destroy -> graphics.prm
 trueos_cabi_vgpu_device_diagnostics -> graphics.prm
 trueos_cabi_vgpu_device_info -> graphics.prm
 trueos_cabi_vgpu_emomodel_live_skin_create_v1 -> graphics.prm

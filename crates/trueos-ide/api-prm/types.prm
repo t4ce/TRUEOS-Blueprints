@@ -1,8 +1,36 @@
-API PRM trueos-blueprint-api/1/04ea0dce6e46e5a8
-Reference source fingerprint: ff61be3ba55980265ce3643d07590ef310af87c0be078f1013c58b4d05783e78
+API PRM trueos-blueprint-api/1/741c7e7273e75ff7
+Reference source fingerprint: c80dbaae0f804d97c2000d850bf27a01663e5bbb268dff40c173586206ff0214
 
 # Public C ABI data layouts
 Fields are in repr(C) order. This is not a packed serialization: honor native alignment, pointers, padding and array lengths. Raw-pointer mutability indicates direction; explicit lengths remain authoritative. Numeric byte offsets are not synthesized by rustdoc.
+
+## AudioEndpointCapabilitiesV1
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+Versioned read-only host HDA playback endpoint snapshot.
+
+`ready == 0` is a successful unavailable result. The active stream stays
+fixed; advertised masks describe the selected DAC rather than requesting a
+format switch.
+struct AudioEndpointCapabilitiesV1 {
+  version: u16,
+  size: u16,
+  sample_rate_hz: u32,
+  dma_buffer_frames: u32,
+  queued_pcm_lane_frames: u32,
+  selected_dac_pcm_rates: u32,
+  selected_dac_stream_formats: u32,
+  controller_output_streams: u8,
+  active_channels: u8,
+  active_sample_bits: u8,
+  active_frame_bytes: u8,
+  ready: u8,
+  controller_addr64: u8,
+  output_path_count: u8,
+  selected_output_path_index: u8,
+  reserved1: u64,
+  reserved2: u64,
+}
+Declaration: src/vaudio.rs:23
 
 ## BufferInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -12,7 +40,47 @@ struct BufferInfo {
   usage: u32,
   flags: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:201
+Declaration: src/vgpu.rs:214
+
+## CloudFrameSubmit
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+
+struct CloudFrameSubmit {
+  graph: u64,
+  surface: u64,
+  simulation_steps: u32,
+  flags: u32,
+  reserved: [u64; 2],
+}
+Declaration: src/vgpu.rs:927
+
+## CloudFrameTelemetry
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+
+struct CloudFrameTelemetry {
+  point: TimelinePoint,
+  gpu_active_ns: u64,
+  budget_window_ns: u64,
+  simulation_steps: u32,
+  simd_width: u32,
+  flags: u32,
+  reserved: u32,
+}
+Declaration: src/vgpu.rs:936
+
+## CloudWorkGraphDescriptor
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+
+struct CloudWorkGraphDescriptor {
+  volume_a: u64,
+  volume_b: u64,
+  sim_params: u64,
+  render_params: u64,
+  profile: u32,
+  flags: u32,
+  reserved: [u64; 2],
+}
+Declaration: src/vgpu.rs:916
 
 ## DeviceDiagnostics
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -24,7 +92,7 @@ struct DeviceDiagnostics {
   vvideo_buffers: u32,
   flags: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:132
+Declaration: src/vgpu.rs:145
 
 ## DeviceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -39,7 +107,7 @@ struct DeviceInfo {
   flags: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:119
+Declaration: src/vgpu.rs:132
 
 ## FluxBatchPollV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -49,7 +117,7 @@ struct FluxBatchPollV1 {
   timeout_ms: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:286
+Declaration: src/vgpu.rs:309
 
 ## FluxBatchSubmitV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -59,7 +127,7 @@ struct FluxBatchSubmitV1 {
   desc_count: u32,
   flags: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:278
+Declaration: src/vgpu.rs:301
 
 ## FluxComputeDescV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -78,7 +146,7 @@ struct FluxComputeDescV1 {
   p4: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:261
+Declaration: src/vgpu.rs:284
 
 ## FluxConv3x3F16V1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -96,11 +164,11 @@ struct FluxConv3x3F16V1 {
   has_bias: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:239
+Declaration: src/vgpu.rs:262
 
 ## FluxFlashAttnF32V1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
-
+Bounded cooperative SIMD16 FlashAttention dispatch over a pinned VVideoMem arena.
 struct FluxFlashAttnF32V1 {
   arena_buffer: u64,
   q_offset: u64,
@@ -112,7 +180,7 @@ struct FluxFlashAttnF32V1 {
   scale_bits: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:214
+Declaration: src/vgpu.rs:237
 
 ## FluxQ8MatmulDp4aV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -127,7 +195,7 @@ struct FluxQ8MatmulDp4aV1 {
   n: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:227
+Declaration: src/vgpu.rs:250
 
 ## GamepadControlCommand
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -147,7 +215,7 @@ struct GamepadControlCommand {
   left_trigger: u16,
   right_trigger: u16,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2069
+Declaration: src/bp_abi.rs:2064
 
 ## GamepadControlDeviceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -157,7 +225,7 @@ struct GamepadControlDeviceInfo {
   slot_id: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2061
+Declaration: src/bp_abi.rs:2056
 
 ## GamepadControlSnapshot
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -174,19 +242,18 @@ struct GamepadControlSnapshot {
   left_trigger: u16,
   right_trigger: u16,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2087
+Declaration: src/bp_abi.rs:2082
 
 ## IndexedBatchDraw
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
-One indexed range in a single-target, single-pipeline render-pass batch.
+
 struct IndexedBatchDraw {
   index_count: u32,
   first_index: u32,
   base_vertex: i32,
   rgba8_srgb: u32,
-  // Linear fragment color encoded to the target's RGBA8 sRGB bytes.
 }
-Declaration: crates/trueos-v/src/vgpu.rs:538
+Declaration: src/vgpu.rs:543
 
 ## IndexedBatchDrawV2
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -199,9 +266,9 @@ struct IndexedBatchDrawV2 {
   rgba8_srgb: u32,
   topology: u32,
   reserved: u32,
-  // POINT_LIST integer pixel width in the low bits; zero selects default. LINE_LIST may set [`INDEXED_BATCH_V2_LINE_WIDTH_1PX`]. The first draw may also set [`INDEXED_BATCH_V2_LOAD_COLOR`] for the batch. These options share the original reserved word to preserve the V2 wire layout.
+  // POINT_LIST-only integer point width in pixels. Zero selects the renderer default. This occupies the original reserved word so the V2 C ABI layout remains unchanged; all other topologies require zero.
 }
-Declaration: crates/trueos-v/src/vgpu.rs:567
+Declaration: src/vgpu.rs:568
 
 ## IndexedDraw
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -220,7 +287,7 @@ struct IndexedDraw {
   topology: u32,
   // Zero preserves the legacy triangle list. Explicit triangle lists and native quad lists are supported; all other values are rejected. This occupies the former zero-reserved word without changing layout.
   sampled_texture: u64,
-  // Optional buffer-backed tightly packed RGBA8 sampled texture.
+  // Optional buffer-backed tightly packed RGBA8 sampled texture. The authenticated shader package decides whether this must be present.
   texture_width: u32,
   texture_height: u32,
   texture_pitch: u32,
@@ -228,13 +295,11 @@ struct IndexedDraw {
   texture_reserved: u32,
   // INDEXED_DRAW_* flags. Zero keeps the original clear + depth-tested draw.
 }
-Declaration: crates/trueos-v/src/vgpu.rs:313
+Declaration: src/vgpu.rs:329
 
 ## IndexedDrawBatch
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
-Bounded render-pass batch used by custom WGPU backends. All ranges share
-one surface, pipeline and vertex/index binding, matching ordinary repeated
-`draw_indexed` calls inside one WebGPU render pass.
+
 struct IndexedDrawBatch {
   surface: u64,
   pipeline: u64,
@@ -246,7 +311,7 @@ struct IndexedDrawBatch {
   draw_count: u32,
   draws: [IndexedBatchDraw; 16],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:551
+Declaration: src/vgpu.rs:552
 
 ## IndexedDrawBatchV2
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -262,7 +327,7 @@ struct IndexedDrawBatchV2 {
   draw_count: u32,
   draws: [IndexedBatchDrawV2; 600],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:582
+Declaration: src/vgpu.rs:582
 
 ## KeyboardControlCommand
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -277,7 +342,7 @@ struct KeyboardControlCommand {
   key_code: u16,
   reserved1: u16,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2048
+Declaration: src/bp_abi.rs:2043
 
 ## KeyboardControlDeviceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -287,7 +352,7 @@ struct KeyboardControlDeviceInfo {
   slot_id: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2040
+Declaration: src/bp_abi.rs:2035
 
 ## MouseMotionCommand
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -309,7 +374,7 @@ struct MouseMotionCommand {
   wheel: i16,
   reserved: u16,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2020
+Declaration: src/bp_abi.rs:2015
 
 ## MouseMotionCursorInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -319,7 +384,7 @@ struct MouseMotionCursorInfo {
   slot_id: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2012
+Declaration: src/bp_abi.rs:2007
 
 ## OffscreenIndexedBatchV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -330,7 +395,7 @@ struct OffscreenIndexedBatchV1 {
   height: u32,
   batch: IndexedDrawBatchV2,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:982
+Declaration: src/vgpu.rs:1020
 
 ## OffscreenIndexedDrawV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -341,7 +406,7 @@ struct OffscreenIndexedDrawV1 {
   height: u32,
   draw: IndexedDraw,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:992
+Declaration: src/vgpu.rs:1030
 
 ## PreparedRasterBatchV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -355,14 +420,13 @@ struct PreparedRasterBatchV1 {
   reserved: u32,
   draws: [PreparedRasterDrawV1; 600],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:462
+Declaration: src/vgpu.rs:475
 
 ## PreparedRasterDrawV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
 
 struct PreparedRasterDrawV1 {
   vertex_offset: u64,
-  // Byte offsets into the batch's shared vertex and index buffers.
   state_offset: u64,
   index_offset: u64,
   texture: u64,
@@ -375,7 +439,7 @@ struct PreparedRasterDrawV1 {
   clear_rgba8: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:444
+Declaration: src/vgpu.rs:458
 
 ## RetainedCamera
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -394,7 +458,7 @@ struct RetainedCamera {
   jitter_frame: [f32; 4],
   previous_view_projection: [f32; 16],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:755
+Declaration: src/vgpu.rs:753
 
 ## RetainedCubeDraw
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -407,7 +471,7 @@ struct RetainedCubeDraw {
   seed_count: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:892
+Declaration: src/vgpu.rs:890
 
 ## RetainedDrawRange
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -416,7 +480,7 @@ struct RetainedDrawRange {
   first_index: u32,
   index_count: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:864
+Declaration: src/vgpu.rs:862
 
 ## RetainedFrameSubmit
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -440,7 +504,7 @@ struct RetainedFrameSubmit {
   seeds: [RetainedTransformSeed; 4],
   static_draws: [IndexedBatchDrawV2; 3],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:782
+Declaration: src/vgpu.rs:780
 
 ## RetainedFrameSubmitV2
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -451,11 +515,11 @@ struct RetainedFrameSubmitV2 {
   frame: RetainedFrameSubmit,
   material_parameters: RetainedMaterialParameters,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:856
+Declaration: src/vgpu.rs:854
 
 ## RetainedFrameSubmitV3
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
-Scene with up to 8192 buffer-backed TRS seeds and four index ranges.
+Scene with up to 32768 buffer-backed TRS seeds and four index ranges.
 Supports PBR, or the dedicated cube-patch v2 contract with default material
 parameters and exactly one full 44-index range.
 Inline frame seeds/count must be zero. The seed buffer contains tightly
@@ -473,7 +537,7 @@ struct RetainedFrameSubmitV3 {
   draws: [RetainedDrawRange; 4],
   reserved: [u32; 2],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:879
+Declaration: src/vgpu.rs:877
 
 ## RetainedFrameSubmitV4
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -482,7 +546,7 @@ struct RetainedFrameSubmitV4 {
   frame: RetainedFrameSubmitV2,
   cubes: RetainedCubeDraw,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:901
+Declaration: src/vgpu.rs:899
 
 ## RetainedMaterial
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -497,7 +561,7 @@ struct RetainedMaterial {
   emissive_factor: [f32; 3],
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:774
+Declaration: src/vgpu.rs:772
 
 ## RetainedMaterialParameters
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -515,7 +579,7 @@ struct RetainedMaterialParameters {
   flags: u32,
   reserved: [u32; 3],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:823
+Declaration: src/vgpu.rs:821
 
 ## RetainedMeshDescriptor
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -529,9 +593,9 @@ struct RetainedMeshDescriptor {
   index_count: u32,
   vertex_layout: u32,
   topology: u32,
-  // One of the `PRIMITIVE_TOPOLOGY_*` constants. A zero value is accepted as the pre-topology ABI's triangle-list default.
+  // One of the `PRIMITIVE_TOPOLOGY_*` constants. Zero keeps the legacy triangle-list default for existing clients.
 }
-Declaration: crates/trueos-v/src/vgpu.rs:721
+Declaration: src/vgpu.rs:721
 
 ## RetainedTexturedFrameV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -543,12 +607,11 @@ struct RetainedTexturedFrameV1 {
   ranges: [RetainedDrawRange; 4],
   textures: [u64; 4],
 }
-Declaration: crates/trueos-v/src/vgpu.rs:812
+Declaration: src/vgpu.rs:810
 
 ## RetainedTransformSeed
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
-Exact compact input consumed by the authenticated retained-transform
-artifact. Matrices, compaction, and indirect records remain GPU-authored.
+
 struct RetainedTransformSeed {
   translation: [f32; 3],
   scale: [f32; 3],
@@ -558,7 +621,7 @@ struct RetainedTransformSeed {
   draw_group: u32,
   flags: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:738
+Declaration: src/vgpu.rs:736
 
 ## SurfaceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -571,7 +634,7 @@ struct SurfaceInfo {
   pitch: u32,
   format: u32,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:302
+Declaration: src/vgpu.rs:318
 
 ## TimelinePoint
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -580,7 +643,7 @@ struct TimelinePoint {
   value: u64,
   physical_serial: u64,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:908
+Declaration: src/vgpu.rs:906
 
 ## TimelineStatus
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -591,7 +654,7 @@ struct TimelineStatus {
   failures: u64,
   last_physical_serial: u64,
 }
-Declaration: crates/trueos-v/src/vgpu.rs:915
+Declaration: src/vgpu.rs:948
 
 ## TrueosArchiveReport
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -606,7 +669,7 @@ struct TrueosArchiveReport {
   reserved: u32,
   // Progress percentage (0–100); use archive_status to determine completion.
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:38
+Declaration: src/bp_abi.rs:38
 
 ## TrueosCabiHeapStats
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -621,7 +684,7 @@ struct TrueosCabiHeapStats {
   initialized: u32,
   source: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:21
+Declaration: src/bp_abi.rs:21
 
 ## TrueosHidCursorEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -642,7 +705,7 @@ struct TrueosHidCursorEvent {
   y: f64,
   flags: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2204
+Declaration: src/bp_abi.rs:2199
 
 ## TrueosHidHutKeyboardState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -661,7 +724,7 @@ struct TrueosHidHutKeyboardState {
   key_down_bits: [u32; 8],
   source_tag: [u8; 32],
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2259
+Declaration: src/bp_abi.rs:2254
 
 ## TrueosHidHutMouseState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -680,7 +743,7 @@ struct TrueosHidHutMouseState {
   x: f64,
   y: f64,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2223
+Declaration: src/bp_abi.rs:2218
 
 ## TrueosHidHutTabletState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -701,7 +764,7 @@ struct TrueosHidHutTabletState {
   x: f64,
   y: f64,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2240
+Declaration: src/bp_abi.rs:2235
 
 ## TrueosHidKeyboardSample
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -717,7 +780,7 @@ struct TrueosHidKeyboardSample {
   ascii: [u8; 6],
   flags: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2141
+Declaration: src/bp_abi.rs:2136
 
 ## TrueosHidMouseSample
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -732,7 +795,7 @@ struct TrueosHidMouseSample {
   wheel: i8,
   flags: u8,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2128
+Declaration: src/bp_abi.rs:2123
 
 ## TrueosHidTabletSample
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -750,7 +813,7 @@ struct TrueosHidTabletSample {
   x_norm_q15: u16,
   y_norm_q15: u16,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2155
+Declaration: src/bp_abi.rs:2150
 
 ## TrueosImageSourceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -761,7 +824,7 @@ struct TrueosImageSourceInfo {
   height: u32,
   byte_len: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:195
+Declaration: src/bp_abi.rs:195
 
 ## TrueosInputCombo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -786,7 +849,7 @@ struct TrueosInputCombo {
   gamepad_slot_id: u32,
   gamepad_ep_target: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2276
+Declaration: src/bp_abi.rs:2271
 
 ## TrueosKeyboardOutputEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -808,7 +871,7 @@ struct TrueosKeyboardOutputEvent {
   utf8: [u8; 4],
   flags: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2171
+Declaration: src/bp_abi.rs:2166
 
 ## TrueosLifecycleIdentity
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -820,7 +883,7 @@ struct TrueosLifecycleIdentity {
   flags: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:57
+Declaration: src/bp_abi.rs:57
 
 ## TrueosLifecyclePreparePause
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -831,7 +894,7 @@ struct TrueosLifecyclePreparePause {
   reason: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:48
+Declaration: src/bp_abi.rs:48
 
 ## TrueosLumenStatus
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -846,7 +909,7 @@ struct TrueosLumenStatus {
   reply_tail_len: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:147
+Declaration: src/bp_abi.rs:147
 
 ## TrueosMidiInputEventV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -860,7 +923,7 @@ struct TrueosMidiInputEventV1 {
   velocity: u8,
   gate: u8,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2192
+Declaration: src/bp_abi.rs:2187
 
 ## TrueosMouseState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -875,7 +938,7 @@ struct TrueosMouseState {
   seq: u32,
   slot_id: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2102
+Declaration: src/bp_abi.rs:2097
 
 ## TrueosTabletEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -890,7 +953,7 @@ struct TrueosTabletEvent {
   y_norm_q15: u16,
   flags: u8,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2115
+Declaration: src/bp_abi.rs:2110
 
 ## TrueosUi4ButtonRegionV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -908,7 +971,7 @@ struct TrueosUi4ButtonRegionV1 {
   clip_height: u32,
   border_rgba: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:371
+Declaration: src/bp_abi.rs:371
 
 ## TrueosUi4ContextMenuEntry
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -920,7 +983,7 @@ struct TrueosUi4ContextMenuEntry {
   action_id: u32,
   enabled: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:302
+Declaration: src/bp_abi.rs:302
 
 ## TrueosUi4ContextMenuEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -934,7 +997,7 @@ struct TrueosUi4ContextMenuEvent {
   selected: u32,
   reason: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:315
+Declaration: src/bp_abi.rs:315
 
 ## TrueosUi4ContextMenuEventV2
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -949,7 +1012,7 @@ struct TrueosUi4ContextMenuEventV2 {
   reason: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:326
+Declaration: src/bp_abi.rs:326
 
 ## TrueosUi4CursorImageV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -962,7 +1025,7 @@ struct TrueosUi4CursorImageV1 {
   hotspot_x: u32,
   hotspot_y: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:357
+Declaration: src/bp_abi.rs:357
 
 ## TrueosUi4CursorKeyboardEventV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -971,7 +1034,7 @@ struct TrueosUi4CursorKeyboardEventV1 {
   cursor: TrueosUi4CursorSource,
   event: TrueosKeyboardOutputEvent,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:348
+Declaration: src/bp_abi.rs:348
 
 ## TrueosUi4CursorSource
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -982,7 +1045,7 @@ struct TrueosUi4CursorSource {
   ep_target: u32,
   hid_kind: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:338
+Declaration: src/bp_abi.rs:338
 
 ## TrueosUi4CursorStep
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -994,7 +1057,7 @@ struct TrueosUi4CursorStep {
   cell_width_subpx: u32,
   cell_height_subpx: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:382
+Declaration: src/bp_abi.rs:382
 
 ## TrueosUi4FontCanvasRow
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1007,7 +1070,7 @@ struct TrueosUi4FontCanvasRow {
   font_pixels: f32,
   color_rgba: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:256
+Declaration: src/bp_abi.rs:256
 
 ## TrueosUi4FontMetricsV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1026,7 +1089,7 @@ struct TrueosUi4FontMetricsV1 {
   strikeout_position: f32,
   strikeout_thickness: f32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:561
+Declaration: src/bp_abi.rs:561
 
 ## TrueosUi4FontSpriteStatusV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1040,7 +1103,7 @@ struct TrueosUi4FontSpriteStatusV1 {
   origin_x: i32,
   origin_y: i32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:547
+Declaration: src/bp_abi.rs:547
 
 ## TrueosUi4HullImageInfoV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1055,7 +1118,7 @@ struct TrueosUi4HullImageInfoV1 {
   error: i32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:4
+Declaration: src/bp_abi.rs:4
 
 ## TrueosUi4HullTextRunV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1073,7 +1136,7 @@ struct TrueosUi4HullTextRunV1 {
   column_offset: u32,
   // Prior Unicode scalar columns for a split natural-advance run.
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:181
+Declaration: src/bp_abi.rs:181
 
 ## TrueosUi4InputRouteState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1097,7 +1160,7 @@ struct TrueosUi4InputRouteState {
   ascii: [u8; 6],
   key_down_bits: [u32; 8],
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:433
+Declaration: src/bp_abi.rs:433
 
 ## TrueosUi4KeyboardState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1115,7 +1178,7 @@ struct TrueosUi4KeyboardState {
   ascii: [u8; 6],
   key_down_bits: [u32; 8],
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:412
+Declaration: src/bp_abi.rs:412
 
 ## TrueosUi4PanEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1135,7 +1198,7 @@ struct TrueosUi4PanEvent {
   combo_id: u32,
   vcursor: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:267
+Declaration: src/bp_abi.rs:267
 
 ## TrueosUi4ParticleCraftParamsV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1158,7 +1221,7 @@ struct TrueosUi4ParticleCraftParamsV1 {
   drag: f32,
   intensity: f32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:477
+Declaration: src/bp_abi.rs:477
 
 ## TrueosUi4PointerEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1181,7 +1244,7 @@ struct TrueosUi4PointerEvent {
   combo_id: u32,
   vcursor: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:391
+Declaration: src/bp_abi.rs:391
 
 ## TrueosUi4ResizeEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1193,7 +1256,7 @@ struct TrueosUi4ResizeEvent {
   width: u32,
   height: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:287
+Declaration: src/bp_abi.rs:287
 
 ## TrueosUi4ShadertoyParamsV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1216,7 +1279,7 @@ struct TrueosUi4ShadertoyParamsV1 {
   date_day: f32,
   date_seconds: f32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:498
+Declaration: src/bp_abi.rs:498
 
 ## TrueosUi4Shell2FontScaleStep
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1229,7 +1292,7 @@ struct TrueosUi4Shell2FontScaleStep {
   rows_at_720: u32,
   cache_eligible: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:167
+Declaration: src/bp_abi.rs:167
 
 ## TrueosUi4SkyboxRenderParams
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1251,7 +1314,7 @@ struct TrueosUi4SkyboxRenderParams {
   rect_width: u32,
   rect_height: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:457
+Declaration: src/bp_abi.rs:457
 
 ## TrueosUi4SolaraFontSize
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1260,7 +1323,7 @@ struct TrueosUi4SolaraFontSize {
   native_scale: u32,
   target_pixels: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:160
+Declaration: src/bp_abi.rs:160
 
 ## TrueosUi4SolaraSceneTextRow
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1272,7 +1335,7 @@ struct TrueosUi4SolaraSceneTextRow {
   y: f32,
   font_pixels: f32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:246
+Declaration: src/bp_abi.rs:246
 
 ## TrueosUi4SolaraTextRow
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1283,7 +1346,7 @@ struct TrueosUi4SolaraTextRow {
   x: f32,
   y: f32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:237
+Declaration: src/bp_abi.rs:237
 
 ## TrueosUi4SpriteQuad
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1309,7 +1372,7 @@ struct TrueosUi4SpriteQuad {
   color_rgba: u32,
   flags: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:521
+Declaration: src/bp_abi.rs:521
 
 ## TrueosUi4WindowStateV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1322,7 +1385,7 @@ struct TrueosUi4WindowStateV1 {
   focused: u32,
   reserved: [u32; 3],
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:2302
+Declaration: src/bp_abi.rs:2297
 
 ## TrueosVmediaImageInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1337,7 +1400,7 @@ struct TrueosVmediaImageInfo {
   backend: u32,
   revision: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:204
+Declaration: src/bp_abi.rs:204
 
 ## TrueosVmediaRetainedTextureInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1355,7 +1418,7 @@ struct TrueosVmediaRetainedTextureInfo {
   residency: u32,
   reserved: u32,
 }
-Declaration: crates/trueos-v/src/bp_abi.rs:219
+Declaration: src/bp_abi.rs:219
 
 # Wire constants
 BLUEPRINT_CHILD_ERR_INVALID: i32 = -1i32

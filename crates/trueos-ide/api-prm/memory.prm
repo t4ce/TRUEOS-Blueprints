@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/04ea0dce6e46e5a8
-Reference source fingerprint: ff61be3ba55980265ce3643d07590ef310af87c0be078f1013c58b4d05783e78
+API PRM trueos-blueprint-api/1/741c7e7273e75ff7
+Reference source fingerprint: c80dbaae0f804d97c2000d850bf27a01663e5bbb268dff40c173586206ff0214
 
 
 # memory
@@ -15,11 +15,11 @@ Allocation, buffer ownership and cleanup remain explicit across the ABI. Pass li
 
 extern "C" fn sys_alloc_aligned(size: usize, align: usize) -> *mut u8;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1173
+Declaration: src/bp_abi.rs:1173
 
 
 ## trueos_cabi_heap_stats
 
 extern "C" fn trueos_cabi_heap_stats(out: *mut TrueosCabiHeapStats) -> i32;
 
-Declaration: crates/trueos-v/src/bp_abi.rs:1177
+Declaration: src/bp_abi.rs:1177
