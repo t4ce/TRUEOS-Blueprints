@@ -20,7 +20,40 @@ const MIN_CLOSE_DELAY_MS: u64 = 2_000;
 const MAX_CLOSE_DELAY_MS: u64 = 5_000;
 const KEEP_OPEN_START_INDEX: usize = 4;
 const LICO_MCP_DELAY_MS: u64 = 2_000;
+const LICO_MCP_RETRY_MS: u64 = 500;
+const LICO_MCP_MAX_ATTEMPTS: u32 = 60;
 const LICO_MCP_URL: &str = "http://127.0.0.1:42127/mcp";
+const LICO_MCP_HOST: &str = "127.0.0.1:42127";
+const LICO_MCP_PORT: u16 = 42127;
+const AF_INET: i32 = 2;
+const SOCK_STREAM: i32 = 1;
+const IPPROTO_TCP: i32 = 6;
+const SHUT_RDWR: u32 = 2;
+
+unsafe extern "C" {
+    fn trueos_cabi_socket_tcp_open(domain: i32, socket_type: i32, protocol: i32) -> i32;
+    fn trueos_cabi_socket_tcp_close(socket_id: u32) -> i32;
+    fn trueos_cabi_socket_tcp_connect_v4(
+        socket_id: u32,
+        addr_be: u32,
+        port_be: u16,
+        nonblocking: u32,
+    ) -> i32;
+    fn trueos_cabi_socket_tcp_send(
+        socket_id: u32,
+        data_ptr: *const u8,
+        data_len: usize,
+    ) -> isize;
+    fn trueos_cabi_socket_tcp_recv(
+        socket_id: u32,
+        out_ptr: *mut u8,
+        out_cap: usize,
+        flags: i32,
+        nonblocking: u32,
+        timeout_ms: u64,
+    ) -> isize;
+    fn trueos_cabi_socket_tcp_shutdown(socket_id: u32, how: u32) -> i32;
+}
 const QUADRANT_HOLD_MS: u64 = 30_000;
 const CLOSE_STEP_DELAY_MS: u64 = 1_000;
 // Counter-clockwise around the UI4 dock: TopLeft -> BottomLeft -> BottomRight -> TopRight.
@@ -198,30 +231,48 @@ fn main() {
     let mut windows = [const { None }; 8];
     for (index, orbit) in ORBITS.into_iter().enumerate() {
         let (x, y) = orbit_position(center, orbit.start, orbit.radius_multiple);
-        windows[index] = match vshell::spawn_window(
-            x - WINDOW_WIDTH as i32 / 2,
-            y - WINDOW_HEIGHT as i32 / 2,
-            WINDOW_WIDTH,
-            WINDOW_HEIGHT,
-        ) {
-            Ok(window) => Some(WindowRun {
-                window,
-                cursor: None,
-                close_at_ms: None,
-            }),
-            Err(error) => {
-                logl::log(
-                    level::ERROR,
-                    format_args!(
-                        "hello_world: shell spawn failed label={} error={error}",
-                        orbit.label
-                    ),
-                );
-                None
+        let mut spawned = None;
+        for attempt in 1..=5 {
+            match vshell::spawn_window(
+                x - WINDOW_WIDTH as i32 / 2,
+                y - WINDOW_HEIGHT as i32 / 2,
+                WINDOW_WIDTH,
+                WINDOW_HEIGHT,
+            ) {
+                Ok(window) => {
+                    spawned = Some(WindowRun {
+                        window,
+                        cursor: None,
+                        close_at_ms: None,
+                    });
+                    break;
+                }
+                Err(-3) if attempt < 5 => {
+                    logl::log(
+                        level::WARN,
+                        format_args!(
+                            "hello_world: shell spawn retry label={} attempt={attempt} error=-3",
+                            orbit.label
+                        ),
+                    );
+                    vsys::poll_once();
+                    vsys::sleep_ms(250);
+                }
+                Err(error) => {
+                    logl::log(
+                        level::ERROR,
+                        format_args!(
+                            "hello_world: shell spawn failed label={} attempt={attempt} error={error}",
+                            orbit.label
+                        ),
+                    );
+                    break;
+                }
             }
-        };
+        }
+        windows[index] = spawned;
         vsys::poll_once();
-        vsys::sleep_ms(80);
+        vsys::sleep_ms(250);
     }
 
     for (slot, orbit) in windows.iter_mut().zip(ORBITS) {
@@ -263,9 +314,15 @@ fn main() {
     }
 
     let mut soft_rng = SoftRng((rng::u64() ^ clock::monotonic_nanos()).max(1));
-    let mut quad_launched = [false; 4];
+    let mut quad_launched = [
+        windows[KEEP_OPEN_START_INDEX].is_none(),
+        windows[KEEP_OPEN_START_INDEX + 1].is_none(),
+        windows[KEEP_OPEN_START_INDEX + 2].is_none(),
+        windows[KEEP_OPEN_START_INDEX + 3].is_none(),
+    ];
     let mut lico_mcp_at_ms: Option<u64> = None;
     let mut lico_mcp_sent = false;
+    let mut lico_mcp_attempts: u32 = 0;
     let mut close_quads_at_ms: Option<u64> = None;
     let mut kept_cursors: [Option<VCursor>; 4] = [None, None, None, None];
     let mut kept_handles: [Option<AppHandle>; 4] = [None, None, None, None];
@@ -288,6 +345,22 @@ fn main() {
                         let deadline =
                             base_deadline.saturating_add(step * CLOSE_STEP_DELAY_MS);
                         if clock::monotonic_millis() >= deadline {
+                            if QUADRANT_LAUNCHES[q].app_id == "lico" {
+                                match lico_mcp_call(2, "stop_playback") {
+                                    Ok(bytes) => logl::log(
+                                        level::INFO,
+                                        format_args!(
+                                            "hello_world: lico mcp stop_playback ok bytes={bytes}"
+                                        ),
+                                    ),
+                                    Err(err) => logl::log(
+                                        level::WARN,
+                                        format_args!(
+                                            "hello_world: lico mcp stop_playback failed err={err}"
+                                        ),
+                                    ),
+                                }
+                            }
                             if let Some(handle) = kept_handles[q].take() {
                                 match hyperv_mcp::stop_app(handle) {
                                     Ok(()) => logl::log(
@@ -417,14 +490,40 @@ fn main() {
             && !lico_mcp_sent
             && clock::monotonic_millis() >= deadline
         {
-            logl::log(
-                level::INFO,
-                format_args!(
-                    "hello_world: lico mcp trigger url={LICO_MCP_URL} sequence=get_patch->apply_patch elapsed_ms={}",
-                    clock::monotonic_millis().saturating_sub(start_ms)
-                ),
-            );
-            lico_mcp_sent = true;
+            lico_mcp_attempts += 1;
+            match lico_mcp_call(1, "start_playback") {
+                Ok(bytes) => {
+                    logl::log(
+                        level::INFO,
+                        format_args!(
+                            "hello_world: lico mcp start_playback ok url={LICO_MCP_URL} bytes={bytes} attempt={lico_mcp_attempts} elapsed_ms={}",
+                            clock::monotonic_millis().saturating_sub(start_ms)
+                        ),
+                    );
+                    lico_mcp_sent = true;
+                }
+                Err(err) if lico_mcp_attempts < LICO_MCP_MAX_ATTEMPTS => {
+                    logl::log(
+                        level::INFO,
+                        format_args!(
+                            "hello_world: lico mcp start_playback retry err={err} attempt={lico_mcp_attempts} elapsed_ms={}",
+                            clock::monotonic_millis().saturating_sub(start_ms)
+                        ),
+                    );
+                    lico_mcp_at_ms =
+                        Some(clock::monotonic_millis().saturating_add(LICO_MCP_RETRY_MS));
+                }
+                Err(err) => {
+                    logl::log(
+                        level::WARN,
+                        format_args!(
+                            "hello_world: lico mcp start_playback failed url={LICO_MCP_URL} err={err} attempts={lico_mcp_attempts} elapsed_ms={}",
+                            clock::monotonic_millis().saturating_sub(start_ms)
+                        ),
+                    );
+                    lico_mcp_sent = true;
+                }
+            }
         }
 
         if !report_written
@@ -485,6 +584,74 @@ impl core::fmt::Write for StackBuf {
     }
 }
 
+fn lico_mcp_call(id: u32, tool_name: &str) -> Result<usize, i32> {
+    use core::fmt::Write;
+
+    let mut body = StackBuf::new();
+    let _ = write!(
+        body,
+        "{{\"jsonrpc\":\"2.0\",\"id\":{id},\"method\":\"tools/call\",\"params\":{{\"name\":\"{tool_name}\",\"arguments\":{{}}}}}}"
+    );
+    let body_bytes = body.as_bytes();
+
+    let mut req = StackBuf::new();
+    let _ = write!(
+        req,
+        "POST /mcp HTTP/1.1\r\nHost: {LICO_MCP_HOST}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body_bytes.len()
+    );
+    let req_bytes = req.as_bytes();
+
+    let socket_id = unsafe { trueos_cabi_socket_tcp_open(AF_INET, SOCK_STREAM, IPPROTO_TCP) };
+    if socket_id < 0 {
+        return Err(socket_id);
+    }
+    let socket_id = socket_id as u32;
+
+    let addr_be = u32::from_be_bytes([127, 0, 0, 1]);
+    let port_be = LICO_MCP_PORT.to_be();
+    let rc = unsafe { trueos_cabi_socket_tcp_connect_v4(socket_id, addr_be, port_be, 0) };
+    if rc < 0 {
+        unsafe { trueos_cabi_socket_tcp_close(socket_id) };
+        return Err(rc);
+    }
+
+    let send_all = |data: &[u8]| -> Result<(), i32> {
+        let mut sent = 0usize;
+        while sent < data.len() {
+            let n = unsafe {
+                trueos_cabi_socket_tcp_send(socket_id, data[sent..].as_ptr(), data.len() - sent)
+            };
+            if n <= 0 {
+                return Err(n as i32);
+            }
+            sent += n as usize;
+        }
+        Ok(())
+    };
+
+    if let Err(err) = send_all(req_bytes).and_then(|()| send_all(body_bytes)) {
+        unsafe {
+            trueos_cabi_socket_tcp_shutdown(socket_id, SHUT_RDWR);
+            trueos_cabi_socket_tcp_close(socket_id);
+        }
+        return Err(err);
+    }
+
+    let mut resp = [0u8; 512];
+    let n = unsafe {
+        trueos_cabi_socket_tcp_recv(socket_id, resp.as_mut_ptr(), resp.len(), 0, 0, 2_000)
+    };
+    unsafe {
+        trueos_cabi_socket_tcp_shutdown(socket_id, SHUT_RDWR);
+        trueos_cabi_socket_tcp_close(socket_id);
+    }
+    if n < 0 {
+        return Err(n as i32);
+    }
+    Ok(n as usize)
+}
+
 fn write_runlog(phase: &[u8], start_ms: u64, total_ms: u64, width: u32, height: u32) {
     use core::fmt::Write;
     let mut buf = StackBuf::new();
@@ -504,6 +671,11 @@ fn write_runlog(phase: &[u8], start_ms: u64, total_ms: u64, width: u32, height: 
                 logl::log(
                     level::WARN,
                     format_args!("hello_world: runlog write_chunk failed error={error}"),
+                );
+            } else if let Err(error) = trueos::async_fs::block_on(writer.commit()) {
+                logl::log(
+                    level::WARN,
+                    format_args!("hello_world: runlog commit failed error={error}"),
                 );
             }
         }

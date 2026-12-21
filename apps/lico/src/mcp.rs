@@ -253,7 +253,11 @@ fn tool_list() -> Value {
         {"name": "apply_patch", "description": "Replace the draft and restart playback from the beginning. Use the revision returned by get_patch.",
          "inputSchema": {"type": "object", "properties": {
              "code": {"type": "string"}, "revision": {"type": "integer"}, "summary": {"type": "string"}
-         }, "required": ["code", "revision", "summary"]}}
+         }, "required": ["code", "revision", "summary"]}},
+        {"name": "start_playback", "description": "Start or restart playback of the current session draft.",
+         "inputSchema": {"type": "object", "properties": {}}},
+        {"name": "stop_playback", "description": "Stop active audio playback without discarding the draft.",
+         "inputSchema": {"type": "object", "properties": {}}}
     ]})
 }
 
@@ -300,6 +304,30 @@ async fn invoke(endpoint: &Endpoint, params: &Value) -> Result<Value, String> {
             }
             let revision = result.await.map_err(|_| "Lico editor closed")??;
             Ok(json!({"applied": true, "revision": revision}))
+        }
+        Some("start_playback") => {
+            let (reply, result) = oneshot::channel();
+            {
+                let mut session = session.lock().expect("Lico session");
+                if session.pending_patch.is_some() {
+                    return Err("Lico is handling another patch".into());
+                }
+                let code = session.draft.clone();
+                let revision = session.revision;
+                session.pending_patch = Some(PatchRequest {
+                    code,
+                    summary: "start_playback".to_owned(),
+                    revision,
+                    reply,
+                });
+            }
+            let revision = result.await.map_err(|_| "Lico editor closed")??;
+            Ok(json!({"playing": true, "revision": revision}))
+        }
+        Some("stop_playback") => {
+            let mut session = session.lock().expect("Lico session");
+            session.playing = None;
+            Ok(json!({"playing": false, "revision": session.revision}))
         }
         _ => Err("unknown Lico tool".into()),
     }

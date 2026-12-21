@@ -170,6 +170,9 @@ fn interact(
 ) -> io::Result<bool> {
     let mut last_tick = Instant::now();
     let mut last_tour = Instant::now();
+    let start_instant = Instant::now();
+    let mut auto_cycle_enabled = true;
+    let mut last_auto_cycle = Instant::now();
     let mut dirty = true;
     loop {
         if dirty {
@@ -190,6 +193,7 @@ fn interact(
             dirty = true;
             match event {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
+                    auto_cycle_enabled = false;
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
                     {
@@ -278,7 +282,18 @@ fn interact(
                                 last_tour = Instant::now();
                             }
                             KeyCode::Char('s') => {
-                                if app.stress_tour {
+                                if auto_cycle_enabled
+            && !app.paused
+            && !app.editing
+            && start_instant.elapsed() >= Duration::from_secs(5)
+            && last_auto_cycle.elapsed() >= Duration::from_secs(1)
+        {
+            app.home = false;
+            app.next(1);
+            last_auto_cycle = Instant::now();
+            dirty = true;
+        }
+        if app.stress_tour {
                                     app.stress_tour = false;
                                 } else {
                                     app.start_stress();
@@ -335,6 +350,17 @@ fn interact(
         }
         if app.paused || app.editing {
             last_tour = Instant::now();
+        }
+        if auto_cycle_enabled
+            && !app.paused
+            && !app.editing
+            && start_instant.elapsed() >= Duration::from_secs(5)
+            && last_auto_cycle.elapsed() >= Duration::from_secs(1)
+        {
+            app.home = false;
+            app.next(1);
+            last_auto_cycle = Instant::now();
+            dirty = true;
         }
         if app.stress_tour
             && !app.paused
