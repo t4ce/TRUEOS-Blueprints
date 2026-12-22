@@ -226,7 +226,20 @@ fn main() {
             output_height
         ),
     );
-    write_runlog(b"start", start_ms, 0, output_width, output_height);
+    write_runlog(
+        b"start",
+        start_ms,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        0,
+        output_width,
+        output_height,
+    );
     let center = ((output_width / 2) as i32, (output_height / 2) as i32);
     let mut windows = [const { None }; 8];
     for (index, orbit) in ORBITS.into_iter().enumerate() {
@@ -530,14 +543,35 @@ fn main() {
             && quad_launched.iter().all(|&done| done)
             && lico_mcp_sent
         {
+            let launch_ms = clock::monotonic_millis().saturating_sub(start_ms);
+            let bench = run_end_bench(5_000, 100);
             let total_ms = clock::monotonic_millis().saturating_sub(start_ms);
             logl::log(
                 level::INFO,
                 format_args!(
-                    "hello_world: runlog write #2 (complete) total_ms={total_ms} quadrants=4 hold_ms={QUADRANT_HOLD_MS}"
+                    "hello_world: runlog write #2 (complete) launch_ms={launch_ms} bench_ms={} total_ms={total_ms} iters={} poll_min_ns={} poll_avg_ns={} poll_max_ns={} markers={} quadrants=4 hold_ms={QUADRANT_HOLD_MS}",
+                    bench.elapsed_ms,
+                    bench.iters,
+                    bench.min_ns,
+                    bench.avg_ns,
+                    bench.max_ns,
+                    bench.markers
                 ),
             );
-            write_runlog(b"complete", start_ms, total_ms, output_width, output_height);
+            write_runlog(
+                b"complete",
+                start_ms,
+                launch_ms,
+                bench.elapsed_ms,
+                total_ms,
+                bench.iters,
+                bench.min_ns,
+                bench.avg_ns,
+                bench.max_ns,
+                bench.markers,
+                output_width,
+                output_height,
+            );
             close_quads_at_ms = Some(clock::monotonic_millis().saturating_add(QUADRANT_HOLD_MS));
             report_written = true;
         }
@@ -652,13 +686,82 @@ fn lico_mcp_call(id: u32, tool_name: &str) -> Result<usize, i32> {
     Ok(n as usize)
 }
 
-fn write_runlog(phase: &[u8], start_ms: u64, total_ms: u64, width: u32, height: u32) {
+struct BenchStats {
+    elapsed_ms: u64,
+    iters: u64,
+    min_ns: u64,
+    avg_ns: u64,
+    max_ns: u64,
+    markers: u64,
+}
+
+fn run_end_bench(duration_ms: u64, target_markers: u64) -> BenchStats {
+    let start_ms = clock::monotonic_millis();
+    let deadline_ms = start_ms.saturating_add(duration_ms);
+    let marker_step_ms = (duration_ms / target_markers.max(1)).max(1);
+    let mut next_marker_ms = start_ms.saturating_add(marker_step_ms);
+    let mut markers = 0u64;
+    let mut iters = 0u64;
+    let mut sum_ns = 0u64;
+    let mut min_ns = u64::MAX;
+    let mut max_ns = 0u64;
+
+    while clock::monotonic_millis() < deadline_ms {
+        let t0 = clock::monotonic_nanos();
+        vsys::poll_once();
+        let dt = clock::monotonic_nanos().saturating_sub(t0);
+        sum_ns = sum_ns.saturating_add(dt);
+        if dt < min_ns {
+            min_ns = dt;
+        }
+        if dt > max_ns {
+            max_ns = dt;
+        }
+        iters = iters.saturating_add(1);
+
+        let now_ms = clock::monotonic_millis();
+        if now_ms >= next_marker_ms {
+            markers = markers.saturating_add(1);
+            next_marker_ms = now_ms.saturating_add(marker_step_ms);
+        }
+    }
+
+    let elapsed_ms = clock::monotonic_millis().saturating_sub(start_ms);
+    let avg_ns = if iters > 0 { sum_ns / iters } else { 0 };
+    if min_ns == u64::MAX {
+        min_ns = 0;
+    }
+    BenchStats {
+        elapsed_ms,
+        iters,
+        min_ns,
+        avg_ns,
+        max_ns,
+        markers,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn write_runlog(
+    phase: &[u8],
+    start_ms: u64,
+    launch_ms: u64,
+    bench_ms: u64,
+    total_ms: u64,
+    bench_iters: u64,
+    poll_min_ns: u64,
+    poll_avg_ns: u64,
+    poll_max_ns: u64,
+    markers: u64,
+    width: u32,
+    height: u32,
+) {
     use core::fmt::Write;
     let mut buf = StackBuf::new();
     let phase_str = core::str::from_utf8(phase).unwrap_or("unknown");
     let _ = writeln!(
         buf,
-        "phase={phase_str}\nstart_ms={start_ms}\ntotal_ms={total_ms}\noutput={width}x{height}\nquadrants=4\n"
+        "phase={phase_str}\nstart_ms={start_ms}\nlaunch_ms={launch_ms}\nbench_ms={bench_ms}\ntotal_ms={total_ms}\nbench_iters={bench_iters}\npoll_min_ns={poll_min_ns}\npoll_avg_ns={poll_avg_ns}\npoll_max_ns={poll_max_ns}\nmarkers={markers}\noutput={width}x{height}\nquadrants=4\n"
     );
     let data = buf.as_bytes();
     match trueos::async_fs::write_file_begin_typed(
