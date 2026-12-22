@@ -1,4 +1,6 @@
-// trueos-blueprint: features = ["lumen"]
+// trueos-blueprint: features = ["tokio-runtime", "lumen"]
+
+mod engine;
 
 extern crate alloc;
 
@@ -50,6 +52,7 @@ struct LogicalState {
     reply_tail: [u32; 2],
     reply_tail_len: usize,
     model_checkpoint: Vec<u8>,
+    worker: Option<engine::LumenWorker>,
 }
 
 impl LogicalState {
@@ -59,6 +62,17 @@ impl LogicalState {
             reply_tail: [0; 2],
             reply_tail_len: 0,
             model_checkpoint: Vec::new(),
+            worker: None,
+        }
+    }
+
+    fn worker(&mut self) -> &engine::LumenWorker {
+        self.worker.get_or_insert_with(engine::LumenWorker::spawn)
+    }
+
+    fn close_worker(&mut self) {
+        if let Some(worker) = self.worker.take() {
+            worker.close();
         }
     }
 }
@@ -111,7 +125,7 @@ fn run_lumen(mut lease: vshell::TerminalLease) -> Result<(), String> {
                 lease = wait_for_reentry(ticket, &mut state)?;
             }
             SessionExit::Quit => {
-                let _ = lumen::close();
+                state.close_worker();
                 let _ = vshell::report_exit_reason("lumen user exit");
                 let _ = vshell::shutdown_current_blueprint("lumen user exit");
                 return Ok(());
@@ -135,7 +149,7 @@ fn run_terminal_session(
         .map_err(|error| format!("terminal ready acknowledgement failed: {error}"))?;
 
     if !*initialized {
-        initialize_lumen()?;
+        initialize_lumen(state)?;
         *initialized = true;
     } else {
         vshell::linef(format_args!(
@@ -280,7 +294,7 @@ fn run_terminal_session(
     }
 }
 
-fn initialize_lumen() -> Result<(), String> {
+fn initialize_lumen(state: &mut LogicalState) -> Result<(), String> {
     let system_prompt = if SYSTEM_PROMPT_PREFILL_ENABLED {
         SYSTEM_PROMPT
     } else {
@@ -291,13 +305,20 @@ fn initialize_lumen() -> Result<(), String> {
     } else {
         "lumen-bp: opening raw first-turn session"
     });
-    lumen::open_template(system_prompt)
-        .map_err(|error| format!("template open failed: {error:?}"))?;
-    let ready = wait_for_phase_with_spinner(lumen::LUMEN_PHASE_READY, &mut spinner)?;
+    let worker = state.worker();
+    worker
+        .send(engine::WorkerCommand::OpenTemplate {
+            system_prompt: String::from(system_prompt),
+        })
+        .map_err(|error| format!("template open failed: {error}"))?;
+    let position = match wait_for_worker_event_with_spinner(worker, &mut spinner)? {
+        engine::WorkerEvent::Ready { position } => position,
+        other => return Err(format!("unexpected worker event during open: {other:?}")),
+    };
     clear_prompt_for_output().map_err(|error| format!("template status clear failed: {error}"))?;
     vshell::linef(format_args!(
-        "lumen-bp: template ready prefix_tokens={} system_prefill={} ownership=blueprint-policy+logical-state/kernel-model+igc+guc",
-        ready.position, SYSTEM_PROMPT_PREFILL_ENABLED as u8,
+        "lumen-bp: template ready prefix_tokens={} system_prefill={} ownership=blueprint-userspace-worker",
+        position, SYSTEM_PROMPT_PREFILL_ENABLED as u8,
     ));
     vshell::line(
         "lumen-bp: type a prompt · Esc/F10 returns to Shell2 · vmx_tui resumes this session",
@@ -690,22 +711,21 @@ fn prepare_pause(prepare: replication::PreparePause, state: &mut LogicalState) -
         prepare.operation(),
         prepare.reason
     ));
-    if let Err(error) = lumen::request_checkpoint() {
+    let worker = state.worker();
+    if let Err(error) = worker.send(engine::WorkerCommand::RequestCheckpoint) {
         vshell::linef(format_args!(
-            "lumen-bp: checkpoint request failed error={error:?}; not Ready"
+            "lumen-bp: checkpoint request failed error={error}; not Ready"
         ));
         return true;
     }
-    let checkpoint = match wait_for_phase(lumen::LUMEN_PHASE_CHECKPOINT_READY) {
-        Ok(status) => match lumen::read_checkpoint(status) {
-            Ok(checkpoint) => checkpoint,
-            Err(error) => {
-                vshell::linef(format_args!(
-                    "lumen-bp: checkpoint read failed error={error:?}; not Ready"
-                ));
-                return true;
-            }
-        },
+    let checkpoint = match wait_for_worker_event(worker) {
+        Ok(engine::WorkerEvent::CheckpointReady { bytes }) => bytes,
+        Ok(other) => {
+            vshell::linef(format_args!(
+                "lumen-bp: unexpected checkpoint event={other:?}; not Ready"
+            ));
+            return true;
+        }
         Err(error) => {
             vshell::linef(format_args!(
                 "lumen-bp: checkpoint failed error={error}; not Ready"
@@ -714,14 +734,9 @@ fn prepare_pause(prepare: replication::PreparePause, state: &mut LogicalState) -
         }
     };
     state.model_checkpoint = checkpoint;
-    if let Err(error) = lumen::close() {
-        vshell::linef(format_args!(
-            "lumen-bp: capability release failed error={error:?}; not Ready"
-        ));
-        return true;
-    }
+    state.close_worker();
     vshell::linef(format_args!(
-        "lumen-bp: Ready logical_bytes={} turns={} capability_released=1",
+        "lumen-bp: Ready logical_bytes={} turns={} worker_released=1",
         state.model_checkpoint.len(),
         state.turns
     ));
@@ -734,25 +749,30 @@ fn prepare_pause(prepare: replication::PreparePause, state: &mut LogicalState) -
         }
     };
     vshell::linef(format_args!(
-        "lumen-bp: Resume instance={} lineage={} generation={} clone={}; reacquiring Lumen",
+        "lumen-bp: Resume instance={} lineage={} generation={} clone={}; restarting Lumen worker",
         resume.instance_guid(),
         resume.lineage_guid(),
         resume.generation,
         resume.is_clone
     ));
-    if let Err(error) = lumen::restore(&state.model_checkpoint) {
+    let checkpoint = state.model_checkpoint.clone();
+    let worker = state.worker();
+    if let Err(error) = worker.send(engine::WorkerCommand::Restore { checkpoint }) {
         vshell::linef(format_args!(
-            "lumen-bp: restore upload failed error={error:?}"
+            "lumen-bp: restore upload failed error={error}"
         ));
         return false;
     }
-    match wait_for_phase(lumen::LUMEN_PHASE_READY) {
-        Ok(status) => {
+    match wait_for_worker_event(worker) {
+        Ok(engine::WorkerEvent::Ready { position }) => {
             vshell::linef(format_args!(
-                "lumen-bp: private session ready position={} baseline_replayed=0",
-                status.position
+                "lumen-bp: private session ready position={position} baseline_replayed=0"
             ));
             true
+        }
+        Ok(other) => {
+            vshell::linef(format_args!("lumen-bp: unexpected restore event={other:?}"));
+            false
         }
         Err(error) => {
             vshell::linef(format_args!("lumen-bp: restore failed error={error}"));
@@ -762,22 +782,25 @@ fn prepare_pause(prepare: replication::PreparePause, state: &mut LogicalState) -
 }
 
 fn run_prompt(state: &mut LogicalState, prompt: &str) -> Result<(), String> {
-    // The current decoder exposes only one argmax token, so it cannot mask a
-    // multi-tool choice while leaving numeric move arguments model-selected.
-    // Keep both calls model-authored and strictly validate them below.
-    lumen::submit_prompt(
-        state.turns,
-        &state.reply_tail[..state.reply_tail_len],
-        prompt,
-    )
-    .map_err(|error| alloc::format!("submit {error:?}"))?;
+    let reply_tail = state.reply_tail[..state.reply_tail_len].to_vec();
+    let turns = state.turns;
+    let worker = state.worker();
+    worker
+        .send(engine::WorkerCommand::SubmitPrompt {
+            turn: turns,
+            reply_tail,
+            prompt: String::from(prompt),
+        })
+        .map_err(|error| alloc::format!("submit {error}"))?;
     let mut spinner = ProgressSpinner::start("lumen-bp: reasoning");
-    let status = wait_for_phase_with_spinner(lumen::LUMEN_PHASE_REPLY_READY, &mut spinner)?;
+    let reply = match wait_for_worker_event_with_spinner(worker, &mut spinner)? {
+        engine::WorkerEvent::ReplyReady(reply) => reply,
+        other => return Err(alloc::format!("unexpected worker event: {other:?}")),
+    };
     clear_prompt_for_output().map_err(|error| format!("reasoning status clear failed: {error}"))?;
-    let tail_len = (status.reply_tail_len as usize).min(state.reply_tail.len());
-    state.reply_tail = status.reply_tail;
-    state.reply_tail_len = tail_len;
-    let raw = lumen::take_reply(status).map_err(|error| alloc::format!("read {error:?}"))?;
+    state.reply_tail = reply.reply_tail;
+    state.reply_tail_len = reply.reply_tail_len.min(state.reply_tail.len());
+    let raw = reply.text;
     let response_turn = state.turns.saturating_add(1);
     log_raw_reply(response_turn, raw.as_slice());
     let raw = String::from_utf8_lossy(&raw);
@@ -796,21 +819,26 @@ fn run_prompt(state: &mut LogicalState, prompt: &str) -> Result<(), String> {
 
 fn run_time_continuation(state: &mut LogicalState, response_turn: u64) -> Result<(), String> {
     let result = current_time_tool_result();
-    lumen::submit_tool_result(
-        state.turns,
-        &state.reply_tail[..state.reply_tail_len],
-        result.as_str(),
-    )
-    .map_err(|error| alloc::format!("time tool submit {error:?}"))?;
+    let reply_tail = state.reply_tail[..state.reply_tail_len].to_vec();
+    let turns = state.turns;
+    let worker = state.worker();
+    worker
+        .send(engine::WorkerCommand::SubmitToolResult {
+            turn: turns,
+            reply_tail,
+            result,
+        })
+        .map_err(|error| alloc::format!("time tool submit {error}"))?;
     let mut spinner = ProgressSpinner::start("lumen-bp: time continuation");
-    let status = wait_for_phase_with_spinner(lumen::LUMEN_PHASE_REPLY_READY, &mut spinner)?;
+    let reply = match wait_for_worker_event_with_spinner(worker, &mut spinner)? {
+        engine::WorkerEvent::ReplyReady(reply) => reply,
+        other => return Err(alloc::format!("unexpected worker event: {other:?}")),
+    };
     clear_prompt_for_output()
         .map_err(|error| format!("time continuation status clear failed: {error}"))?;
-    let tail_len = (status.reply_tail_len as usize).min(state.reply_tail.len());
-    state.reply_tail = status.reply_tail;
-    state.reply_tail_len = tail_len;
-    let raw = lumen::take_reply(status)
-        .map_err(|error| alloc::format!("time continuation read {error:?}"))?;
+    state.reply_tail = reply.reply_tail;
+    state.reply_tail_len = reply.reply_tail_len.min(state.reply_tail.len());
+    let raw = reply.text;
     log_raw_reply(response_turn, raw.as_slice());
     let raw = String::from_utf8_lossy(&raw);
     match parse_tool_reply(raw.as_ref(), ToolCallAllowance::Continuation) {
@@ -870,28 +898,27 @@ fn emit_text_reply(turn: u64, text: &str) {
     vshell::linef(format_args!("lumen: {text}"));
 }
 
-fn wait_for_phase(expected: u32) -> Result<lumen::TrueosLumenStatus, String> {
-    wait_for_phase_inner(expected, None)
+fn wait_for_worker_event(worker: &engine::LumenWorker) -> Result<engine::WorkerEvent, String> {
+    wait_for_worker_event_inner(worker, None)
 }
 
-fn wait_for_phase_with_spinner(
-    expected: u32,
+fn wait_for_worker_event_with_spinner(
+    worker: &engine::LumenWorker,
     spinner: &mut ProgressSpinner,
-) -> Result<lumen::TrueosLumenStatus, String> {
-    wait_for_phase_inner(expected, Some(spinner))
+) -> Result<engine::WorkerEvent, String> {
+    wait_for_worker_event_inner(worker, Some(spinner))
 }
 
-fn wait_for_phase_inner(
-    expected: u32,
+fn wait_for_worker_event_inner(
+    worker: &engine::LumenWorker,
     mut spinner: Option<&mut ProgressSpinner>,
-) -> Result<lumen::TrueosLumenStatus, String> {
+) -> Result<engine::WorkerEvent, String> {
     for _ in 0..MAX_WAIT_POLLS {
-        let status = lumen::status().map_err(|error| alloc::format!("status {error:?}"))?;
-        if status.phase == expected {
-            return Ok(status);
-        }
-        if status.phase == lumen::LUMEN_PHASE_ERROR {
-            return Err(alloc::format!("kernel error={}", status.error));
+        if let Some(event) = worker.try_recv()? {
+            return match event {
+                engine::WorkerEvent::Error(error) => Err(error),
+                other => Ok(other),
+            };
         }
         if let Some(spinner) = spinner.as_deref_mut() {
             spinner.tick();
