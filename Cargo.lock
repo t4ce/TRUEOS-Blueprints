@@ -3672,6 +3672,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6aa2c4e539b869820a2b82e1aef6ff40aa85e65decdd5185e83fb4b1249cd00f"
 
 [[package]]
+name = "o1ui5"
+version = "0.1.0"
+
+[[package]]
+name = "o1ui5-demo"
+version = "0.1.0"
+dependencies = [
+ "o1ui5",
+ "trueos",
+]
+
+[[package]]
 name = "object"
 version = "0.32.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6803,6 +6815,7 @@ version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
  "infer",
+ "o1ui5",
  "serde",
  "serde_json",
  "spin 0.10.1",

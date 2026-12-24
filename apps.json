@@ -21,6 +21,7 @@
     "n64",
     "tredb",
     "hello_world",
+    { "name": "o1ui5-demo", "path": "apps/o1ui5" },
     "potatomin",
     "japan",
     "lumen",

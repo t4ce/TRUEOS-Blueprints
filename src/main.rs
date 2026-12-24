@@ -349,6 +349,11 @@ fn run() -> Result<(), String> {
                 publish_blueprint_file(&bp_file, package_catalog)?;
                 continue;
             }
+            if package_catalog == PackageCatalog::Apps && example_name == "odinc" {
+                let bp_file = native_odin::build_odinc(&app_dir)?;
+                publish_blueprint_file(&bp_file, package_catalog)?;
+                continue;
+            }
             if package_catalog == PackageCatalog::Apps
                 && let Ok(required_features) =
                     example_required_features(&manifest_path, &example_name)

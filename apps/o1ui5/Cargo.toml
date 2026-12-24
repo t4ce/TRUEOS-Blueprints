@@ -1,0 +1,19 @@
+[package]
+name = "o1ui5-demo"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Blueprint-owned O1UI5 shingle-floor demo using the dedicated Render0 grant"
+
+[package.metadata.trueos-blueprint]
+replicatable = false
+
+[[bin]]
+name = "o1ui5-demo"
+path = "src/main.rs"
+test = false
+bench = false
+
+[dependencies]
+trueos = { path = "../../api", features = ["ui4-scene"] }
+o1ui5 = { path = "../../../TRUEOS/crates/o1ui5" }

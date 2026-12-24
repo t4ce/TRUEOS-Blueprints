@@ -17,6 +17,7 @@ members = [
     "apps/ruler",
     "apps/potatomin",
     "apps/hello_world_replicatable",
+    "apps/o1ui5",
     "apps/japan",
     "apps/lumen",
     "apps/ipp-printer",
