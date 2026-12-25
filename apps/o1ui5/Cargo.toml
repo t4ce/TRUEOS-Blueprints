@@ -3,10 +3,11 @@ name = "o1ui5-demo"
 version = "0.1.0"
 edition = "2024"
 publish = false
-description = "Blueprint-owned O1UI5 shingle-floor demo using the dedicated Render0 grant"
+description = "Blueprint-owned O1UI5 dashboard and shingle-tree demo using the dedicated Render0 grant"
 
 [package.metadata.trueos-blueprint]
 replicatable = false
+vm-core-preference = "performance"
 
 [[bin]]
 name = "o1ui5-demo"
