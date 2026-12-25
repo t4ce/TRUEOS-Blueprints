@@ -3759,6 +3759,24 @@ fn patch_tonic_trueos_overlay(crate_dir: &Path) -> Result<(), String> {
         "        let fut = self.inner.send_request(req);\n\n        Box::pin(async move { fut.await.map_err(Into::into).map(|res| res.map(Body::new)) })",
         "        let mut inner = self.inner.clone();\n\n        Box::pin(async move { inner.send_request(req).await.map_err(Into::into).map(|res| res.map(Body::new)) })",
     )?;
+    replace_file_text(
+        &crate_dir.join("src/transport/server/incoming.rs"),
+        r#"    if let Some(keepalive) = keepalive {
+        let sock_ref = socket2::SockRef::from(&stream);
+        if let Err(e) = sock_ref.set_tcp_keepalive(keepalive) {
+            warn!("error trying to set TCP_KEEPALIVE: {e}");
+        }
+    }"#,
+        r#"    #[cfg(not(target_os = "trueos"))]
+    if let Some(keepalive) = keepalive {
+        let sock_ref = socket2::SockRef::from(&stream);
+        if let Err(e) = sock_ref.set_tcp_keepalive(keepalive) {
+            warn!("error trying to set TCP_KEEPALIVE: {e}");
+        }
+    }
+    #[cfg(target_os = "trueos")]
+    let _ = keepalive;"#,
+    )?;
     Ok(())
 }
 
@@ -4432,6 +4450,11 @@ fn rewrite_trueos_collection_imports_in_dir(
 }
 
 fn rewrite_trueos_collection_imports_in_source(source: &str) -> String {
+    if source.lines().any(|line| {
+        line.trim() == "// trueos-blueprint: preserve-std-collections"
+    }) {
+        return source.to_owned();
+    }
     let mut out = String::with_capacity(source.len());
     for line in source.lines() {
         out.push_str(&rewrite_trueos_collection_import_line(line));

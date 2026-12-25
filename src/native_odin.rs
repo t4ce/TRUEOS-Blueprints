@@ -100,7 +100,6 @@ pub(crate) fn build_odinc(blueprints_root: &Path) -> Result<PathBuf, String> {
         .arg(&build_script)
         .arg("--odin")
         .arg(&compiler)
-        .arg("--embed-sdk")
         .current_dir(&source);
     crate::run_command(&mut command, "TRUEOS Odin compiler Blueprint build")?;
     crate::abi_guard::verify_before_pack(

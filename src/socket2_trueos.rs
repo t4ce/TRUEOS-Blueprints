@@ -385,6 +385,14 @@ macro_rules! conversions {
                 }
             }
         }
+        impl<'a, 'b> From<&'a &'b net::$ty> for SockRef<'b> {
+            fn from(s: &'a &'b net::$ty) -> Self {
+                Self {
+                    socket: Socket::from_native(s.native_socket().clone(), Type::$kind),
+                    borrow: PhantomData,
+                }
+            }
+        }
     };
 }
 conversions!(TcpStream, STREAM);
