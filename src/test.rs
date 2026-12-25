@@ -6,8 +6,14 @@ use super::*;
 fn native_file_overlays_follow_dependencies_and_preserve_explicit_sources() {
     let root = env::temp_dir().join(format!("trueos-shared-files-{}", std::process::id()));
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join("Cargo.toml"), "[package]\nname=\"native-files-test\"\nversion=\"0.1.0\"\n").unwrap();
-    fs::write(root.join("Cargo.lock"), r#"
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname=\"native-files-test\"\nversion=\"0.1.0\"\n",
+    )
+    .unwrap();
+    fs::write(
+        root.join("Cargo.lock"),
+        r#"
 version = 4
 [[package]]
 name = "memmap2"
@@ -20,16 +26,24 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 [[package]]
 name = "walkdir"
 version = "2.5.0"
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let explicit = root.join("explicit-tempfile");
     let mut patches = vec![CratePatch::new("tempfile", explicit.clone())];
     add_shared_native_file_overlays(&root, &root.join("work"), &mut patches).unwrap();
     assert_eq!(patches.len(), 2);
     assert_eq!(patches[0].path, explicit);
-    let memmap = patches.iter().find(|patch| patch.name == "memmap2").unwrap();
+    let memmap = patches
+        .iter()
+        .find(|patch| patch.name == "memmap2")
+        .unwrap();
     assert!(memmap.path.join("src/trueos.rs").is_file());
-    assert!(fs::read_to_string(memmap.path.join("src/lib.rs")).unwrap()
-        .contains("#[cfg_attr(target_os = \"trueos\", path = \"trueos.rs\")]"));
+    assert!(
+        fs::read_to_string(memmap.path.join("src/lib.rs"))
+            .unwrap()
+            .contains("#[cfg_attr(target_os = \"trueos\", path = \"trueos.rs\")]")
+    );
     // A path dependency keeps its source identity instead of being replaced by
     // a same-name registry provider merely because its version matches.
     assert!(!patches.iter().any(|patch| patch.name == "walkdir"));
@@ -522,21 +536,28 @@ mod external_path_overlay_tests {
         fs::create_dir_all(&app).unwrap();
         fs::create_dir_all(&overlay).unwrap();
         fs::create_dir_all(&staged).unwrap();
-        fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"member\"]\n").unwrap();
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace]\nmembers = [\"member\"]\n",
+        )
+        .unwrap();
         fs::write(
             app.join("Cargo.toml"),
             "[package]\nname = \"member\"\nversion = \"0.1.0\"\n",
-        ).unwrap();
+        )
+        .unwrap();
         fs::write(
             overlay.join("Cargo.toml"),
             "[package]\nname = \"tokio\"\nversion = \"1.54.1\"\n",
-        ).unwrap();
+        )
+        .unwrap();
         let workspace_lock = "version = 4\n[[package]]\nname = \"tokio\"\nversion = \"1.52.3\"\n";
         fs::write(root.join("Cargo.lock"), workspace_lock).unwrap();
         fs::write(
             app.join("Cargo.lock"),
             "version = 4\n[[package]]\nname = \"tokio\"\nversion = \"1.54.1\"\n",
-        ).unwrap();
+        )
+        .unwrap();
 
         let patches = [CratePatch::new("tokio", overlay)];
         let mismatches = source_overlay_lock_mismatches(&app, &patches).unwrap();
@@ -545,7 +566,10 @@ mod external_path_overlay_tests {
         assert_eq!(mismatches[0].locked_version, "1.52.3");
         assert_eq!(mismatches[0].overlay_version, "1.54.1");
         seed_staged_lockfile(&app, &staged).unwrap();
-        assert_eq!(fs::read_to_string(staged.join("Cargo.lock")).unwrap(), workspace_lock);
+        assert_eq!(
+            fs::read_to_string(staged.join("Cargo.lock")).unwrap(),
+            workspace_lock
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -558,9 +582,21 @@ mod external_path_overlay_tests {
         ).unwrap();
         for (name, version, dependencies) in [
             ("shared", "1.0.0", ""),
-            ("selected", "0.1.0", "[dependencies]\nshared = { path = \"../shared\", version = \"1.0\" }\n"),
-            ("unrelated", "0.1.0", "[dependencies]\nshared = { path = \"../shared\", version = \"=1.0.0\" }\n"),
-            ("host-helper", "0.1.0", "[dependencies]\nshared = { path = \"../shared\", version = \"=1.0.0\" }\n"),
+            (
+                "selected",
+                "0.1.0",
+                "[dependencies]\nshared = { path = \"../shared\", version = \"1.0\" }\n",
+            ),
+            (
+                "unrelated",
+                "0.1.0",
+                "[dependencies]\nshared = { path = \"../shared\", version = \"=1.0.0\" }\n",
+            ),
+            (
+                "host-helper",
+                "0.1.0",
+                "[dependencies]\nshared = { path = \"../shared\", version = \"=1.0.0\" }\n",
+            ),
         ] {
             let directory = root.join(name);
             fs::create_dir_all(directory.join("src")).unwrap();
@@ -579,7 +615,11 @@ mod external_path_overlay_tests {
                 .current_dir(&root)
                 .output()
                 .expect("generate local workspace lockfile");
-            assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
         };
         generate_lock();
         let mismatches = [LockMismatch {
@@ -589,12 +629,20 @@ mod external_path_overlay_tests {
         }];
         let selected = root.join("selected");
         let selected_manifest = selected.join("Cargo.toml");
-        let report = source_overlay_version_alignment(&selected, &selected_manifest, &mismatches, &[]).unwrap();
+        let report =
+            source_overlay_version_alignment(&selected, &selected_manifest, &mismatches, &[])
+                .unwrap();
         assert!(report.incompatible.is_empty());
         assert_eq!(report.compatible_edges, 1);
 
         let unrelated = root.join("unrelated");
-        let report = source_overlay_version_alignment(&unrelated, &unrelated.join("Cargo.toml"), &mismatches, &[]).unwrap();
+        let report = source_overlay_version_alignment(
+            &unrelated,
+            &unrelated.join("Cargo.toml"),
+            &mismatches,
+            &[],
+        )
+        .unwrap();
         assert_eq!(report.incompatible.len(), 1);
         assert_eq!(report.incompatible[0].parent_name, "unrelated");
 
@@ -603,7 +651,9 @@ mod external_path_overlay_tests {
         manifest.push_str("\n[build-dependencies]\nhost-helper = { path = \"../host-helper\" }\n");
         fs::write(&selected_manifest, manifest).unwrap();
         generate_lock();
-        let report = source_overlay_version_alignment(&selected, &selected_manifest, &mismatches, &[]).unwrap();
+        let report =
+            source_overlay_version_alignment(&selected, &selected_manifest, &mismatches, &[])
+                .unwrap();
         assert_eq!(report.incompatible.len(), 1);
         assert_eq!(report.incompatible[0].parent_name, "host-helper");
         fs::remove_dir_all(root).unwrap();
@@ -1123,7 +1173,10 @@ mod terminal_platform_vendor_tests {
         let root = env::temp_dir().join(format!("trueos-crossterm-overlay-{}", std::process::id()));
         let staged = stage_crossterm_0_28_overlay(&root).unwrap();
         let manifest = staged.join("Cargo.toml");
-        assert_eq!(package_version(&manifest).unwrap().as_deref(), Some("0.28.1"));
+        assert_eq!(
+            package_version(&manifest).unwrap().as_deref(),
+            Some("0.28.1")
+        );
         let manifest = fs::read_to_string(manifest).unwrap();
         assert!(manifest.contains(r#"package = "crossterm", version = "=0.29.0""#));
         assert_eq!(
@@ -1139,10 +1192,12 @@ mod terminal_platform_vendor_tests {
         let crossterm = fs::read_to_string(
             blueprint_vendor_path(root, "crossterm-0.29.0-trueos")
                 .join("src/event/source/unix/mio.rs"),
-        ).unwrap();
+        )
+        .unwrap();
         let signal_hook = fs::read_to_string(
             blueprint_vendor_path(root, "signal-hook-mio-0.2.5-trueos").join("src/lib.rs"),
-        ).unwrap();
+        )
+        .unwrap();
 
         assert!(crossterm.contains("trueos_set_nonblocking(tty_raw_fd)?;"));
         assert!(crossterm.contains("trueos_cabi_blueprint_terminal_surface_snapshot_v1"));

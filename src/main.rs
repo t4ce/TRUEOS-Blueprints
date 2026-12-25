@@ -14,42 +14,42 @@ mod build_plan;
 mod bundle_build;
 mod cache_inputs;
 mod cargo_output;
+mod check_only;
 mod cli;
 mod codex_artifact;
+mod codex_native_archive_overlay;
+mod codex_native_c_overlay;
+mod codex_native_data_overlay;
+mod codex_native_executable_overlay;
+mod codex_native_socket_overlay;
+mod codex_native_sync_http_overlay;
+mod codex_native_terminal_overlay;
+mod codex_native_webrtc_overlay;
 mod codex_workload;
 mod legacy_axum_overlay;
 mod legacy_reqwest_overlay;
 mod legacy_tonic_overlay;
 mod lock_overlay_batch;
-mod native_fold;
-mod native_odin;
+mod native_c_dependency_overlays;
 mod native_file_overlays;
+mod native_fold;
 mod native_identity_overlay;
+mod native_odin;
+mod native_openssl_overlay;
+mod native_sqlite_dependency_overlay;
+#[cfg(test)]
+mod native_staging_order_tests;
+mod native_tokio_features;
 mod openssl_overlay;
 mod publish;
+mod rama_tcp_overlay;
+mod relocatable_common;
 mod stack_capture;
 mod staging;
 mod std_backend;
-mod rama_tcp_overlay;
-mod codex_native_data_overlay;
-mod codex_native_c_overlay;
-mod codex_native_archive_overlay;
-mod codex_native_terminal_overlay;
-mod codex_native_socket_overlay;
-mod codex_native_webrtc_overlay;
-mod check_only;
-mod xerj_native_dependency_overlays;
-mod xerj_fs_err_overlay;
-mod native_tokio_features;
-mod native_c_dependency_overlays;
-mod native_sqlite_dependency_overlay;
-mod native_openssl_overlay;
-mod relocatable_common;
-#[cfg(test)]
-mod native_staging_order_tests;
-mod codex_native_executable_overlay;
-mod codex_native_sync_http_overlay;
 mod toolchain;
+mod xerj_fs_err_overlay;
+mod xerj_native_dependency_overlays;
 
 #[cfg(test)]
 mod test;
@@ -57,21 +57,21 @@ mod test;
 use app_catalog::{
     RustcTier, example_required_features, example_specs, manifest_declared_features,
     manifest_has_dependency, package_app_spec, package_app_specs, package_bin_name,
-    package_blueprint_argv_entry_v1, package_blueprint_filesystem_independent,
-    package_blueprint_build_env, package_blueprint_build_env_paths, package_blueprint_profile,
-    package_blueprint_replicatable,
-    package_blueprint_stack_capture,
-    package_blueprint_rustc_embed_sysroot, package_blueprint_rustc_payload_dependencies, package_blueprint_rustc_tier,
-    package_blueprint_trueosfs_scope, package_name, push_app_or_trueos_feature,
-    package_blueprint_prefer_performance_core, package_blueprint_universe_ram,
+    package_blueprint_argv_entry_v1, package_blueprint_build_env,
+    package_blueprint_build_env_paths, package_blueprint_filesystem_independent,
+    package_blueprint_prefer_performance_core, package_blueprint_profile,
+    package_blueprint_replicatable, package_blueprint_rustc_embed_sysroot,
+    package_blueprint_rustc_payload_dependencies, package_blueprint_rustc_tier,
+    package_blueprint_stack_capture, package_blueprint_trueosfs_scope,
+    package_blueprint_universe_ram, package_name, push_app_or_trueos_feature,
 };
 use artifact::{
     AssetBundleEntry, BLUEPRINT_CAP_ARGV_ENTRY_V1, BLUEPRINT_CAP_FILESYSTEM_INDEPENDENT,
-    BLUEPRINT_CAP_REPLICATABLE, BLUEPRINT_CAP_TRUEOSFS_SCOPE, attach_trueos_asset_bundle,
-    BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE, BLUEPRINT_CAP_UNIVERSE_RAM,
+    BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE, BLUEPRINT_CAP_REPLICATABLE,
+    BLUEPRINT_CAP_TRUEOSFS_SCOPE, BLUEPRINT_CAP_UNIVERSE_RAM, attach_trueos_asset_bundle,
     cargo_artifact_stem, collect_rlibs_for_rlink, entry_hint_hex, entry_symbol_name,
-    latest_cargo_root_artifacts, tool_command, verify_selected_panic_runtime,
-    write_blueprint, write_linker_response_file,
+    latest_cargo_root_artifacts, tool_command, verify_selected_panic_runtime, write_blueprint,
+    write_linker_response_file,
 };
 use build_plan::{BuildFlavor, BuildSettings, BuildTarget, resolve_build_settings};
 use cargo_output::{
@@ -185,7 +185,10 @@ const BLUEPRINT_VENDOR_PATCHES: &[(&str, &str)] = &[
     ("quinn-proto", "quinn-proto-0.11.14"),
     ("quinn-udp", "quinn-udp-0.5.14"),
     ("rama-dns", "rama-dns-0.3.0-alpha.4-trueos"),
-    ("rama-tls-rustls", "rama-tls-rustls-0.3.0-alpha.4-rustcrypto"),
+    (
+        "rama-tls-rustls",
+        "rama-tls-rustls-0.3.0-alpha.4-rustcrypto",
+    ),
     // Keep the facade, widgets and optional backends on one source identity.
     // A patch selects the source without enabling an app's unused backends.
     ("ratatui", "ratatui/ratatui"),
@@ -277,8 +280,15 @@ fn run() -> Result<(), String> {
             }
             (app_dir.clone(), manifest_path.clone())
         };
-        build_one_target_to_mode(&dir, &manifest, BuildTarget::Package, &[],
-            &app_dir.join("dist"), cargo_profile, true)?;
+        build_one_target_to_mode(
+            &dir,
+            &manifest,
+            BuildTarget::Package,
+            &[],
+            &app_dir.join("dist"),
+            cargo_profile,
+            true,
+        )?;
         return Ok(());
     }
 
@@ -484,7 +494,15 @@ fn build_one_target_to(
     output_dir: &Path,
     cargo_profile: CargoProfile,
 ) -> Result<PathBuf, String> {
-    build_one_target_to_mode(app_dir, manifest_path, build_target, required_features, output_dir, cargo_profile, false)
+    build_one_target_to_mode(
+        app_dir,
+        manifest_path,
+        build_target,
+        required_features,
+        output_dir,
+        cargo_profile,
+        false,
+    )
 }
 
 fn build_one_target_to_mode(
@@ -584,21 +602,27 @@ fn build_one_target_to_mode(
     let work_dir = workdir(app_dir, &packer_target_dir, &output_name)?;
     if check_only {
         let receipt = work_dir.join("native-check.json");
-        if receipt.exists() { fs::remove_file(receipt).map_err(io_string)?; }
+        if receipt.exists() {
+            fs::remove_file(receipt).map_err(io_string)?;
+        }
     }
-    let mut build_cache = if check_only { None } else { cache_inputs::base(app_dir, manifest_path, &target_input)
-        .and_then(|roots| {
-            build_cache::BuildCache::new(
-                packer_target_dir
-                    .join("build-cache")
-                    .join(format!("{}.json", sanitize_path_component(&output_name))),
-                cache_key,
-                roots,
-                cache_inputs::environment(),
-            )
-        })
-        .map_err(|error| eprintln!("trueos-blueprint: cache unavailable: {error}"))
-        .ok() };
+    let mut build_cache = if check_only {
+        None
+    } else {
+        cache_inputs::base(app_dir, manifest_path, &target_input)
+            .and_then(|roots| {
+                build_cache::BuildCache::new(
+                    packer_target_dir
+                        .join("build-cache")
+                        .join(format!("{}.json", sanitize_path_component(&output_name))),
+                    cache_key,
+                    roots,
+                    cache_inputs::environment(),
+                )
+            })
+            .map_err(|error| eprintln!("trueos-blueprint: cache unavailable: {error}"))
+            .ok()
+    };
     if cache_action(&mut build_cache, |cache| cache.is_fresh()).unwrap_or(false) {
         let workload = codex_workload_sdk
             .as_ref()
@@ -667,7 +691,12 @@ fn build_one_target_to_mode(
         )?;
     }
     let lock_mismatches = source_overlay_lock_mismatches(app_dir, &source_overlay)?;
-    preflight_source_overlay_version_alignment(app_dir, manifest_path, &lock_mismatches, &source_overlay)?;
+    preflight_source_overlay_version_alignment(
+        app_dir,
+        manifest_path,
+        &lock_mismatches,
+        &source_overlay,
+    )?;
     let codex_cli_before_staging = codex_workload_sdk
         .as_ref()
         .map(|_| codex_workload::snapshot_cli(app_dir))
@@ -682,9 +711,10 @@ fn build_one_target_to_mode(
     )?
     .unwrap_or_else(|| manifest_path.to_path_buf());
     let metadata = enforce_source_overlay_lock(&cargo_manifest_path, &source_overlay)?;
-    let codex_workload_sources = if let (Some(sdk), Some(cli_before_staging)) =
-        (codex_workload_sdk.as_ref(), codex_cli_before_staging.as_ref())
-    {
+    let codex_workload_sources = if let (Some(sdk), Some(cli_before_staging)) = (
+        codex_workload_sdk.as_ref(),
+        codex_cli_before_staging.as_ref(),
+    ) {
         Some(codex_workload::from_metadata(
             app_dir,
             sdk,
@@ -779,7 +809,11 @@ fn build_one_target_to_mode(
     let declared_features = manifest_declared_features(&cargo_manifest_path)?;
     let has_trueos_dependency = manifest_has_dependency(&cargo_manifest_path, "trueos")?;
     let mut extra_features = required_features.to_vec();
-    native_tokio_features::add(&cargo_manifest_path, build_settings.flavor, &mut extra_features)?;
+    native_tokio_features::add(
+        &cargo_manifest_path,
+        build_settings.flavor,
+        &mut extra_features,
+    )?;
     for feature in &build_settings.features {
         push_app_or_trueos_feature(
             &mut extra_features,
@@ -868,7 +902,9 @@ fn build_one_target_to_mode(
     };
     if check_only {
         let receipt = work_dir.join("native-check.json");
-        if receipt.exists() { fs::remove_file(&receipt).map_err(io_string)?; }
+        if receipt.exists() {
+            fs::remove_file(&receipt).map_err(io_string)?;
+        }
         let mut check = check_only::command(&cargo)?;
         run_cargo_rustc_command(&mut check, "cargo check", &deps_dir)?;
         return check_only::receipt(&receipt, &check);
@@ -1110,11 +1146,17 @@ fn build_one_target_to_mode(
         .transpose()?;
     let entry_hint_hex = entry_hint_hex(&packaged_elf);
     write_blueprint(&out, &packaged_elf, &entry_hint_hex, capability_flags)?;
-    let codex_receipt = if let (Some(sdk), Some(sources), Some(verification)) =
-        (codex_workload_sdk.as_ref(), codex_workload_sources, codex_verification)
-    {
+    let codex_receipt = if let (Some(sdk), Some(sources), Some(verification)) = (
+        codex_workload_sdk.as_ref(),
+        codex_workload_sources,
+        codex_verification,
+    ) {
         Some(codex_workload::write_receipt(
-            &out, app_dir, sdk, sources, verification,
+            &out,
+            app_dir,
+            sdk,
+            sources,
+            verification,
         )?)
     } else {
         None
@@ -1159,7 +1201,8 @@ fn push_package_build_env(
         cargo.env(key, path);
     }
     let mut sqlite_flags = inherited_sqlite_flags.unwrap_or_default();
-    if let Some((_, Some(app_flags))) = cargo.get_envs().find(|(key, _)| *key == "LIBSQLITE3_FLAGS") {
+    if let Some((_, Some(app_flags))) = cargo.get_envs().find(|(key, _)| *key == "LIBSQLITE3_FLAGS")
+    {
         sqlite_flags.push(" ");
         sqlite_flags.push(app_flags);
     }
@@ -1910,6 +1953,13 @@ fn ensure_rust_src_replacement(
 fn ensure_rust_std_trueos_cfg_hooks(sysroot: &Path) -> Result<(), String> {
     ensure_rust_src_replacement(
         sysroot,
+        "std/src/sys/io/error/mod.rs",
+        "cfg_select! {\n    target_os = \"hermit\" => {",
+        "cfg_select! {\n    target_os = \"trueos\" => {\n        mod generic;\n        pub use generic::*;\n    }\n    target_os = \"hermit\" => {",
+        "errno-free TRUEOS I/O error backend",
+    )?;
+    ensure_rust_src_replacement(
+        sysroot,
         "std/src/sys/fs/unix.rs",
         r#"    let mut entries = Vec::new();
     for name in listing.split(|byte| *byte == b'\n') {
@@ -2058,7 +2108,12 @@ pub fn rename(old: &CStr, new: &CStr) -> io::Result<()> {
 
 fn patch_trueos_file_lock_methods(source: &str) -> Result<String, String> {
     const METHODS: [&str; 6] = [
-        "lock", "lock_shared", "try_lock", "try_lock_shared", "unlock", "truncate",
+        "lock",
+        "lock_shared",
+        "try_lock",
+        "try_lock_shared",
+        "unlock",
+        "truncate",
     ];
     let mut patched = source.to_owned();
     for pair in METHODS.windows(2) {
@@ -2459,7 +2514,10 @@ fn blueprint_vendor_path(root: &Path, name: &str) -> PathBuf {
 }
 
 fn find_blueprint_vendor_dir(app_dir: &Path, name: &str) -> Option<PathBuf> {
-    if SHARED_VENDOR_PATHS.iter().any(|(vendor, _)| *vendor == name) {
+    if SHARED_VENDOR_PATHS
+        .iter()
+        .any(|(vendor, _)| *vendor == name)
+    {
         let root = blueprint_root(app_dir)
             .or_else(current_blueprint_root)
             .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")));
@@ -2544,27 +2602,50 @@ fn source_overlay_patches(
     }
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
-        if !packages.iter().any(|package| package.name == "terminal_size" && package.version == "0.4.3") {
+        if !packages
+            .iter()
+            .any(|package| package.name == "terminal_size" && package.version == "0.4.3")
+        {
             return Err("Codex native terminal geometry requires terminal_size 0.4.3".into());
         }
         let source = find_cargo_registry_crate("terminal_size-0.4.3")
             .ok_or("missing pinned terminal_size 0.4.3 source for native geometry")?;
         out.retain(|patch| patch.name != "terminal_size");
-        out.push(CratePatch::new("terminal_size", codex_native_terminal_overlay::stage(work_dir, &source)?));
-        if !packages.iter().any(|package| package.name == "which" && package.version == "8.0.0") {
+        out.push(CratePatch::new(
+            "terminal_size",
+            codex_native_terminal_overlay::stage(work_dir, &source)?,
+        ));
+        if !packages
+            .iter()
+            .any(|package| package.name == "which" && package.version == "8.0.0")
+        {
             return Err("Codex native executable provider requires which 8.0.0".into());
         }
         let source = find_cargo_registry_crate("which-8.0.0")
             .ok_or("missing pinned which 8.0.0 source for native executable discovery")?;
         out.retain(|patch| patch.name != "which");
-        out.push(CratePatch::new("which", codex_native_executable_overlay::stage(work_dir, &source)?));
-        for (name, version) in [("tempfile", "3.27.0"), ("fd-lock", "4.0.4"), ("same-file", "1.0.6")] {
-            let selected: Vec<_> = packages.iter().filter(|package| package.name == name).collect();
+        out.push(CratePatch::new(
+            "which",
+            codex_native_executable_overlay::stage(work_dir, &source)?,
+        ));
+        for (name, version) in [
+            ("tempfile", "3.27.0"),
+            ("fd-lock", "4.0.4"),
+            ("same-file", "1.0.6"),
+        ] {
+            let selected: Vec<_> = packages
+                .iter()
+                .filter(|package| package.name == name)
+                .collect();
             if selected.len() != 1 || selected[0].version != version {
-                return Err(format!("Codex native file overlay requires exactly {name} {version} in Cargo.lock"));
+                return Err(format!(
+                    "Codex native file overlay requires exactly {name} {version} in Cargo.lock"
+                ));
             }
-            let source = find_cargo_registry_crate(&format!("{name}-{version}"))
-                .ok_or_else(|| format!("missing pinned {name} {version} source for Codex native files"))?;
+            let source =
+                find_cargo_registry_crate(&format!("{name}-{version}")).ok_or_else(|| {
+                    format!("missing pinned {name} {version} source for Codex native files")
+                })?;
             let staged = match name {
                 "tempfile" => native_file_overlays::stage_tempfile(work_dir, &source)?,
                 "fd-lock" => native_file_overlays::stage_fd_lock(work_dir, &source)?,
@@ -2578,15 +2659,24 @@ fn source_overlay_patches(
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
         for (name, version) in [("dirs-sys", "0.5.0"), ("gix-config-value", "0.21.0")] {
-            let selected: Vec<_> = packages.iter().filter(|package| package.name == name).collect();
+            let selected: Vec<_> = packages
+                .iter()
+                .filter(|package| package.name == name)
+                .collect();
             if selected.len() != 1 || selected[0].version != version {
-                return Err(format!("Codex native home provider requires exactly {name} {version} in Cargo.lock"));
+                return Err(format!(
+                    "Codex native home provider requires exactly {name} {version} in Cargo.lock"
+                ));
             }
-            let source = find_cargo_registry_crate(&format!("{name}-{version}"))
-                .ok_or_else(|| format!("missing pinned {name} {version} source for native home provider"))?;
+            let source =
+                find_cargo_registry_crate(&format!("{name}-{version}")).ok_or_else(|| {
+                    format!("missing pinned {name} {version} source for native home provider")
+                })?;
             let staged = match name {
                 "dirs-sys" => native_identity_overlay::stage_dirs_sys(work_dir, &source)?,
-                "gix-config-value" => native_identity_overlay::stage_gix_config_value(work_dir, &source)?,
+                "gix-config-value" => {
+                    native_identity_overlay::stage_gix_config_value(work_dir, &source)?
+                }
                 _ => unreachable!(),
             };
             out.retain(|patch| patch.name != name);
@@ -2599,21 +2689,46 @@ fn source_overlay_patches(
         let source = find_cargo_registry_crate("rama-tcp-0.3.0-alpha.4")
             .ok_or("missing pinned rama-tcp 0.3.0-alpha.4 source for Codex native networking")?;
         out.retain(|patch| patch.name != "rama-tcp");
-        out.push(CratePatch::new("rama-tcp", rama_tcp_overlay::stage(work_dir, &source)?));
+        out.push(CratePatch::new(
+            "rama-tcp",
+            rama_tcp_overlay::stage(work_dir, &source)?,
+        ));
     }
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
-        let ignore_packages: Vec<_> = packages.iter().filter(|package| package.name == "ignore").collect();
+        let ignore_packages: Vec<_> = packages
+            .iter()
+            .filter(|package| package.name == "ignore")
+            .collect();
         let [ignore] = ignore_packages.as_slice() else {
-            return Err("Codex native file search requires exactly one ignore package in Cargo.lock".into());
+            return Err(
+                "Codex native file search requires exactly one ignore package in Cargo.lock".into(),
+            );
         };
         let ignore_version = ignore.version.as_str();
         if !matches!(ignore_version, "0.4.25" | "0.4.30") {
-            return Err(format!("Codex native file search requires ignore 0.4.25 or 0.4.30, found {ignore_version}"));
+            return Err(format!(
+                "Codex native file search requires ignore 0.4.25 or 0.4.30, found {ignore_version}"
+            ));
         }
-        for (name, version, alias) in [("rand", "0.8.6", "rand_0_8"), ("memmap2", "0.9.11", "memmap2"), ("walkdir", "2.5.0", "walkdir"), ("gix-sec", "0.16.0", "gix-sec"), ("gix-fs", "0.24.0", "gix-fs"), ("ignore", ignore_version, "ignore"), ("file-id", "0.2.3", "file-id"), ("gix-discover", "0.57.0", "gix-discover"), ("supports-color", "2.1.0", "supports-color")] {
-            if !packages.iter().any(|package| package.name == name && package.version == version) {
-                return Err(format!("Codex native data provider requires {name} {version} in Cargo.lock"));
+        for (name, version, alias) in [
+            ("rand", "0.8.6", "rand_0_8"),
+            ("memmap2", "0.9.11", "memmap2"),
+            ("walkdir", "2.5.0", "walkdir"),
+            ("gix-sec", "0.16.0", "gix-sec"),
+            ("gix-fs", "0.24.0", "gix-fs"),
+            ("ignore", ignore_version, "ignore"),
+            ("file-id", "0.2.3", "file-id"),
+            ("gix-discover", "0.57.0", "gix-discover"),
+            ("supports-color", "2.1.0", "supports-color"),
+        ] {
+            if !packages
+                .iter()
+                .any(|package| package.name == name && package.version == version)
+            {
+                return Err(format!(
+                    "Codex native data provider requires {name} {version} in Cargo.lock"
+                ));
             }
             let source = find_cargo_registry_crate(&format!("{name}-{version}"))
                 .ok_or_else(|| format!("missing pinned native data source {name}-{version}"))?;
@@ -2621,12 +2736,20 @@ fn source_overlay_patches(
                 "rand" => codex_native_data_overlay::stage_rand(work_dir, &source)?,
                 "memmap2" => codex_native_data_overlay::stage_memmap(work_dir, &source)?,
                 "walkdir" => codex_native_data_overlay::stage_walkdir(work_dir, &source)?,
-                "gix-sec" => codex_native_data_overlay::stage_gix_sec(work_dir, &source, &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("api"))?,
+                "gix-sec" => codex_native_data_overlay::stage_gix_sec(
+                    work_dir,
+                    &source,
+                    &PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("api"),
+                )?,
                 "gix-fs" => codex_native_data_overlay::stage_gix_fs(work_dir, &source)?,
-                "ignore" => codex_native_data_overlay::stage_ignore_version(work_dir, &source, version)?,
+                "ignore" => {
+                    codex_native_data_overlay::stage_ignore_version(work_dir, &source, version)?
+                }
                 "file-id" => codex_native_data_overlay::stage_file_id(work_dir, &source)?,
                 "gix-discover" => codex_native_data_overlay::stage_gix_discover(work_dir, &source)?,
-                "supports-color" => codex_native_data_overlay::stage_supports_color(work_dir, &source)?,
+                "supports-color" => {
+                    codex_native_data_overlay::stage_supports_color(work_dir, &source)?
+                }
                 _ => unreachable!(),
             };
             out.retain(|patch| patch.name != name);
@@ -2636,8 +2759,13 @@ fn source_overlay_patches(
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
         for &(name, version) in codex_native_c_overlay::PROVIDERS {
-            if !packages.iter().any(|package| package.name == name && package.version == version) {
-                return Err(format!("Codex native C provider requires {name} {version} in Cargo.lock"));
+            if !packages
+                .iter()
+                .any(|package| package.name == name && package.version == version)
+            {
+                return Err(format!(
+                    "Codex native C provider requires {name} {version} in Cargo.lock"
+                ));
             }
             let source = find_cargo_registry_crate(&format!("{name}-{version}"))
                 .ok_or_else(|| format!("missing pinned native C source {name}-{version}"))?;
@@ -2649,8 +2777,13 @@ fn source_overlay_patches(
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
         for &(name, version) in codex_native_archive_overlay::PROVIDERS {
-            if !packages.iter().any(|package| package.name == name && package.version == version) {
-                return Err(format!("Codex native archive provider requires {name} {version} in Cargo.lock"));
+            if !packages
+                .iter()
+                .any(|package| package.name == name && package.version == version)
+            {
+                return Err(format!(
+                    "Codex native archive provider requires {name} {version} in Cargo.lock"
+                ));
             }
             let source = find_cargo_registry_crate(&format!("{name}-{version}"))
                 .ok_or_else(|| format!("missing pinned native archive source {name}-{version}"))?;
@@ -2661,17 +2794,26 @@ fn source_overlay_patches(
     }
     if package_name(manifest_path)? == "codex-cli" {
         let packages = lock_packages(&app_lockfile(app_dir))?;
-        if !packages.iter().any(|package| package.name == "tiny_http" && package.version == "0.12.0") {
+        if !packages
+            .iter()
+            .any(|package| package.name == "tiny_http" && package.version == "0.12.0")
+        {
             return Err("Codex native synchronous HTTP requires tiny_http 0.12.0".into());
         }
         let source = find_cargo_registry_crate("tiny_http-0.12.0")
             .ok_or("missing pinned tiny_http 0.12.0 source")?;
         out.retain(|patch| patch.name != "tiny_http");
-        out.push(CratePatch::new("tiny_http", codex_native_sync_http_overlay::stage(work_dir, &source)?));
+        out.push(CratePatch::new(
+            "tiny_http",
+            codex_native_sync_http_overlay::stage(work_dir, &source)?,
+        ));
     }
     if matches!(build_settings.flavor, BuildFlavor::TokioStd) {
         add_shared_native_file_overlays(app_dir, work_dir, &mut out)?;
-        if matches!(package_name(manifest_path)?.as_str(), "xerj-server" | "xerj-mcp") {
+        if matches!(
+            package_name(manifest_path)?.as_str(),
+            "xerj-server" | "xerj-mcp"
+        ) {
             for patch in xerj_native_dependency_overlays::patches(app_dir, work_dir, &out)? {
                 out.retain(|existing| existing.name != patch.name);
                 out.push(patch);
@@ -2707,14 +2849,19 @@ fn source_overlay_patches(
     if let Some(version) = std_openssl_registry_overlay_version(app_dir, build_settings.flavor)? {
         let source_name = format!("openssl-src-{version}");
         let source = find_crates_io_registry_crate(&source_name).ok_or_else(|| {
-            format!("missing crates.io source for {source_name}; run `cargo fetch` for the app once")
+            format!(
+                "missing crates.io source for {source_name}; run `cargo fetch` for the app once"
+            )
         })?;
         let path = openssl_overlay::stage(work_dir, &source)?;
         out.retain(|patch| patch.name != "openssl-src");
         out.push(CratePatch::new("openssl-src", path));
     }
     if matches!(build_settings.flavor, BuildFlavor::TokioStd)
-        && matches!(package_name(manifest_path)?.as_str(), "xerj-server" | "xerj-mcp" | "xerj-smoke")
+        && matches!(
+            package_name(manifest_path)?.as_str(),
+            "xerj-server" | "xerj-mcp" | "xerj-smoke"
+        )
     {
         // Extend the legacy source stage last: it resets the same directory.
         for patch in native_openssl_overlay::patches(app_dir, work_dir, &out)? {
@@ -2803,15 +2950,27 @@ fn source_overlay_patches(
     {
         if matches!(build_settings.flavor, BuildFlavor::TokioStd) {
             let codex = package_name(manifest_path)? == "codex-cli";
-            let packages = if codex { lock_packages(&app_lockfile(app_dir))? } else { Vec::new() };
+            let packages = if codex {
+                lock_packages(&app_lockfile(app_dir))?
+            } else {
+                Vec::new()
+            };
             for version in ["0.5.10", "0.6.3"] {
-                if codex && !packages.iter().any(|package| package.name == "socket2" && package.version == version) {
+                if codex
+                    && !packages
+                        .iter()
+                        .any(|package| package.name == "socket2" && package.version == version)
+                {
                     return Err(format!("Codex native Socket2 requires pinned {version}"));
                 }
                 let source = if version == "0.6.3" {
-                    blueprint_vendor_path(&current_blueprint_root().ok_or("missing Blueprint SDK root")?, "socket2-0.6.3")
+                    blueprint_vendor_path(
+                        &current_blueprint_root().ok_or("missing Blueprint SDK root")?,
+                        "socket2-0.6.3",
+                    )
                 } else {
-                    find_cargo_registry_crate("socket2-0.5.10").ok_or("missing pinned socket2 0.5.10")?
+                    find_cargo_registry_crate("socket2-0.5.10")
+                        .ok_or("missing pinned socket2 0.5.10")?
                 };
                 let staged = codex_native_socket_overlay::stage_socket2(work_dir, &source)?;
                 if version == "0.6.3" {
@@ -2826,11 +2985,17 @@ fn source_overlay_patches(
                 let source = find_cargo_registry_crate("rama-udp-0.3.0-alpha.4")
                     .ok_or("missing pinned rama-udp 0.3.0-alpha.4")?;
                 out.retain(|patch| patch.name != "rama-udp");
-                out.push(CratePatch::new("rama-udp", codex_native_socket_overlay::stage_rama_udp(work_dir, &source)?));
+                out.push(CratePatch::new(
+                    "rama-udp",
+                    codex_native_socket_overlay::stage_rama_udp(work_dir, &source)?,
+                ));
                 let source = find_cargo_registry_crate("rama-unix-0.3.0-alpha.4")
                     .ok_or("missing pinned rama-unix 0.3.0-alpha.4")?;
                 out.retain(|patch| patch.name != "rama-unix");
-                out.push(CratePatch::new("rama-unix", codex_native_socket_overlay::stage_rama_unix(work_dir, &source)?));
+                out.push(CratePatch::new(
+                    "rama-unix",
+                    codex_native_socket_overlay::stage_rama_unix(work_dir, &source)?,
+                ));
             }
         } else {
             let socket2_0_5 = stage_socket2_trueos_overlay(work_dir, "0.5.10")?;
@@ -2914,7 +3079,10 @@ fn add_shared_native_file_overlays(
             || !packages.iter().any(|package| {
                 package.name == name
                     && package.version == version
-                    && package.source.as_deref().is_some_and(|source| source.starts_with("registry+"))
+                    && package
+                        .source
+                        .as_deref()
+                        .is_some_and(|source| source.starts_with("registry+"))
             })
         {
             continue;
@@ -3078,13 +3246,19 @@ fn pinned_git_patch_path(
         .ok_or_else(|| format!("Git patch `{package}` has no checkout directory in cargo metadata"))
 }
 
-fn add_blueprint_vendor_patches(app_dir: &Path, patches: &mut Vec<CratePatch>) -> Result<(), String> {
+fn add_blueprint_vendor_patches(
+    app_dir: &Path,
+    patches: &mut Vec<CratePatch>,
+) -> Result<(), String> {
     for (name, vendor_dir) in BLUEPRINT_VENDOR_PATCHES {
         let Some(path) = find_blueprint_vendor_dir(app_dir, vendor_dir) else {
             continue;
         };
         if !path.join("Cargo.toml").is_file() {
-            return Err(format!("missing required vendor crate {name}: {}", path.display()));
+            return Err(format!(
+                "missing required vendor crate {name}: {}",
+                path.display()
+            ));
         }
         patches.retain(|patch| patch.name != *name && patch.key != *name);
         patches.push(CratePatch::new(*name, path));
@@ -3092,7 +3266,10 @@ fn add_blueprint_vendor_patches(app_dir: &Path, patches: &mut Vec<CratePatch>) -
     Ok(())
 }
 
-fn add_tracing_vendor_patches(_app_dir: &Path, patches: &mut Vec<CratePatch>) -> Result<(), String> {
+fn add_tracing_vendor_patches(
+    _app_dir: &Path,
+    patches: &mut Vec<CratePatch>,
+) -> Result<(), String> {
     for (name, vendor_dir) in TRACING_VENDOR_PATCHES {
         let path = current_blueprint_root()
             .or_else(|| blueprint_root_from_ancestors(Path::new(env!("CARGO_MANIFEST_DIR"))))
@@ -3130,7 +3307,10 @@ fn add_trueos_image_codec_vendor_patches(
     }
 }
 
-fn add_getrandom_source_overlays(app_dir: &Path, patches: &mut Vec<CratePatch>) -> Result<(), String> {
+fn add_getrandom_source_overlays(
+    app_dir: &Path,
+    patches: &mut Vec<CratePatch>,
+) -> Result<(), String> {
     patches.retain(|patch| patch.name != "getrandom");
     for (key, vendor_dir) in [
         ("getrandom", "getrandom-0.2.17"),
@@ -3141,7 +3321,10 @@ fn add_getrandom_source_overlays(app_dir: &Path, patches: &mut Vec<CratePatch>) 
             continue;
         };
         if !path.join("Cargo.toml").is_file() {
-            return Err(format!("missing required getrandom source: {}", path.display()));
+            return Err(format!(
+                "missing required getrandom source: {}",
+                path.display()
+            ));
         }
         patches.push(if key == "getrandom" {
             CratePatch::new("getrandom", path)
@@ -3270,7 +3453,8 @@ fn h2_registry_overlay_versions(app_dir: &Path) -> Result<Vec<String>, String> {
     let mut versions = BTreeSet::new();
     for package in lock_packages(&lock_path)? {
         if package.name == "h2"
-            && package.source.as_deref() == Some("registry+https://github.com/rust-lang/crates.io-index")
+            && package.source.as_deref()
+                == Some("registry+https://github.com/rust-lang/crates.io-index")
         {
             let version = SimpleVersion::parse(&package.version)?;
             if version.major == 0 && version.minor == 4 && version.patch > 14 {
@@ -3325,13 +3509,17 @@ fn legacy_std_http_versions(app_dir: &Path) -> Result<BTreeMap<String, String>, 
         ("reqwest", "0.12.28"),
         ("tonic", "0.12.3"),
     ] {
-        let candidates: Vec<_> = packages.iter().filter(|package| package.name == name).collect();
-        if let [package] = candidates.as_slice() {
-            if package.version == supported
-                && package.source.as_deref() == Some("registry+https://github.com/rust-lang/crates.io-index")
-            {
-                selected.insert(name.to_owned(), supported.to_owned());
-            }
+        let candidates: Vec<_> = packages
+            .iter()
+            .filter(|package| {
+                package.name == name
+                    && package.version == supported
+                    && package.source.as_deref()
+                        == Some("registry+https://github.com/rust-lang/crates.io-index")
+            })
+            .collect();
+        if candidates.len() == 1 {
+            selected.insert(name.to_owned(), supported.to_owned());
         }
     }
     Ok(selected)
@@ -3340,7 +3528,9 @@ fn legacy_std_http_versions(app_dir: &Path) -> Result<BTreeMap<String, String>, 
 fn stage_h2_trueos_overlay(work_dir: &Path, version: &str) -> Result<PathBuf, String> {
     let source_name = format!("h2-{version}");
     let source = find_cargo_registry_crate(&source_name).ok_or_else(|| {
-        format!("missing Cargo registry source for {source_name}; run `cargo fetch` for the app once")
+        format!(
+            "missing Cargo registry source for {source_name}; run `cargo fetch` for the app once"
+        )
     })?;
     let staged = work_dir.join("source-overlay-crates").join(source_name);
     reset_dir(&staged)?;
@@ -3351,7 +3541,9 @@ fn stage_h2_trueos_overlay(work_dir: &Path, version: &str) -> Result<PathBuf, St
 fn stage_rama_http_trueos_overlay(work_dir: &Path) -> Result<PathBuf, String> {
     let source_name = "rama-http-0.3.0-alpha.4";
     let source = find_cargo_registry_crate(source_name).ok_or_else(|| {
-        format!("missing Cargo registry source for {source_name}; run `cargo fetch` for the app once")
+        format!(
+            "missing Cargo registry source for {source_name}; run `cargo fetch` for the app once"
+        )
     })?;
     let staged = work_dir.join("source-overlay-crates").join(source_name);
     reset_dir(&staged)?;
@@ -3456,8 +3648,11 @@ fn stage_crossterm_0_28_overlay(work_dir: &Path) -> Result<PathBuf, String> {
     reset_dir(&staged)?;
     // Ratatui 0.29 still requests Crossterm 0.28. Use the same terminal
     // implementation and event state as direct Crossterm 0.29 callers.
-    fs::write(staged.join("Cargo.toml"), include_str!("crossterm_0_28_overlay.toml"))
-        .map_err(io_string)?;
+    fs::write(
+        staged.join("Cargo.toml"),
+        include_str!("crossterm_0_28_overlay.toml"),
+    )
+    .map_err(io_string)?;
     fs::write(staged.join("lib.rs"), "pub use crossterm_trueos::*;\n").map_err(io_string)?;
     Ok(staged)
 }
@@ -3585,7 +3780,11 @@ fn ensure_overlay_registry_sources(
                 || required_by_tonic
                 || manifest_or_lock_mentions_crate(app_dir, manifest_path, crate_name)?)
         {
-            missing.push((crate_name.to_owned(), version.to_owned(), source_dir.to_owned()));
+            missing.push((
+                crate_name.to_owned(),
+                version.to_owned(),
+                source_dir.to_owned(),
+            ));
         }
     }
     for version in h2_registry_overlay_versions(app_dir)? {
@@ -4059,7 +4258,9 @@ fn staged_manifest_for_overlay(
     );
 
     lock_overlay_batch::unlock_staged_lock_overlay_batch(
-        &staged_manifest, source_overlay, lock_mismatches,
+        &staged_manifest,
+        source_overlay,
+        lock_mismatches,
     )?;
     for mismatch in lock_mismatches {
         run_staged_lock_overlay_update(&staged_manifest, source_overlay, &mismatch)?;
@@ -4080,13 +4281,14 @@ fn seed_staged_lockfile(app_dir: &Path, staged_app_dir: &Path) -> Result<(), Str
     let staged = staged_app_dir.join("Cargo.lock");
     // copy_app_tree preserves source symlinks. Cargo must never update a lock
     // through a staged link into the upstream checkout.
-    if fs::symlink_metadata(&staged)
-        .is_ok_and(|metadata| metadata.file_type().is_symlink())
-    {
+    if fs::symlink_metadata(&staged).is_ok_and(|metadata| metadata.file_type().is_symlink()) {
         fs::remove_file(&staged).map_err(io_string)?;
     }
     fs::copy(&source, &staged).map_err(|error| {
-        format!("failed to seed staged lockfile from {}: {error}", source.display())
+        format!(
+            "failed to seed staged lockfile from {}: {error}",
+            source.display()
+        )
     })?;
     Ok(())
 }
@@ -4339,7 +4541,11 @@ fn rewrite_staged_source_for_target(
 
     // A staged app may retain an upstream source symlink. Replace that link
     // instead of following it and changing the checkout we are packaging.
-    if fs::symlink_metadata(&staged_source).map_err(io_string)?.file_type().is_symlink() {
+    if fs::symlink_metadata(&staged_source)
+        .map_err(io_string)?
+        .file_type()
+        .is_symlink()
+    {
         fs::remove_file(&staged_source).map_err(io_string)?;
     }
     fs::write(&staged_source, rewritten).map_err(io_string)
@@ -4450,9 +4656,10 @@ fn rewrite_trueos_collection_imports_in_dir(
 }
 
 fn rewrite_trueos_collection_imports_in_source(source: &str) -> String {
-    if source.lines().any(|line| {
-        line.trim() == "// trueos-blueprint: preserve-std-collections"
-    }) {
+    if source
+        .lines()
+        .any(|line| line.trim() == "// trueos-blueprint: preserve-std-collections")
+    {
         return source.to_owned();
     }
     let mut out = String::with_capacity(source.len());
@@ -4726,7 +4933,12 @@ fn preflight_source_overlay_version_alignment(
         return Ok(());
     }
 
-    let report = match source_overlay_version_alignment(app_dir, manifest_path, lock_mismatches, source_overlay) {
+    let report = match source_overlay_version_alignment(
+        app_dir,
+        manifest_path,
+        lock_mismatches,
+        source_overlay,
+    ) {
         Ok(report) => report,
         Err(err) => {
             println!("trueos-blueprint: version alignment skipped: {err}");
@@ -4774,7 +4986,12 @@ fn source_overlay_version_alignment(
     source_overlay: &[CratePatch],
 ) -> Result<VersionAlignmentReport, String> {
     let metadata = cargo_metadata(app_dir, manifest_path)?;
-    source_overlay_version_alignment_from_metadata(metadata, manifest_path, lock_mismatches, source_overlay)
+    source_overlay_version_alignment_from_metadata(
+        metadata,
+        manifest_path,
+        lock_mismatches,
+        source_overlay,
+    )
 }
 
 fn source_overlay_version_alignment_from_metadata(
@@ -4870,13 +5087,25 @@ fn source_overlay_version_alignment_from_metadata(
     // parent's requirements against a replaced child can falsely reject a pair
     // of compatible overlays (for example quinn + quinn-proto).
     let mut replacement_dependencies = HashMap::new();
-    for package in metadata.packages.iter().filter(|package| reachable.contains(&package.id)) {
-        for patch in source_overlay.iter().filter(|patch| patch.name == package.name) {
+    for package in metadata
+        .packages
+        .iter()
+        .filter(|package| reachable.contains(&package.id))
+    {
+        for patch in source_overlay
+            .iter()
+            .filter(|patch| patch.name == package.name)
+        {
             let manifest = patch.path.join("Cargo.toml");
-            let Some(version) = package_version(&manifest)? else { continue };
+            let Some(version) = package_version(&manifest)? else {
+                continue;
+            };
             if cargo_semver_same_line(&package.version, &version) {
                 let source = fs::read_to_string(&manifest).map_err(io_string)?;
-                replacement_dependencies.insert(package.id.clone(), (version, overlay_dependency_declarations(&source)));
+                replacement_dependencies.insert(
+                    package.id.clone(),
+                    (version, overlay_dependency_declarations(&source)),
+                );
                 break;
             }
         }
@@ -4905,13 +5134,17 @@ fn source_overlay_version_alignment_from_metadata(
             let replacement = replacement_dependencies.get(&node.id);
             let (parent_version, declarations) = replacement
                 .map(|(version, declarations)| (version, declarations.as_slice()))
-                .unwrap_or((&parent_package.version, parent_package.dependencies.as_slice()));
+                .unwrap_or((
+                    &parent_package.version,
+                    parent_package.dependencies.as_slice(),
+                ));
             for declaration in declarations.iter().filter(|declaration| {
                 dependency_display_name(declaration).replace('-', "_") == dep.name
                     && declaration.name == dep_package.name
-                    && (dep.dep_kinds.is_empty() || dep.dep_kinds.iter().any(|kind| {
-                        kind.kind == declaration.kind && kind.target == declaration.target
-                    }))
+                    && (dep.dep_kinds.is_empty()
+                        || dep.dep_kinds.iter().any(|kind| {
+                            kind.kind == declaration.kind && kind.target == declaration.target
+                        }))
             }) {
                 if declaration.req.is_empty() {
                     unparsed_requirements += 1;
@@ -4924,7 +5157,10 @@ fn source_overlay_version_alignment_from_metadata(
                 // new edge instead of forcing the old child's overlay on it.
                 if replacement.is_some()
                     && let Ok(current_version) = SimpleVersion::parse(&dep_package.version)
-                    && matches!(version_req_matches(&declaration.req, &current_version), Ok(false))
+                    && matches!(
+                        version_req_matches(&declaration.req, &current_version),
+                        Ok(false)
+                    )
                 {
                     unresolved_edges += 1;
                     continue;
@@ -4980,19 +5216,35 @@ fn source_overlay_version_alignment_from_metadata(
 /// graph after this diagnostic preflight.
 fn overlay_dependency_declarations(source: &str) -> Vec<MetadataDependency> {
     fn string(value: &str) -> Option<String> {
-        toml_string_value(value).or_else(|| value.trim().strip_prefix('\'')?.strip_suffix('\'').map(str::to_owned))
+        toml_string_value(value).or_else(|| {
+            value
+                .trim()
+                .strip_prefix('\'')?
+                .strip_suffix('\'')
+                .map(str::to_owned)
+        })
     }
     fn section(table: &str) -> Option<(Option<String>, Option<String>, Option<String>)> {
         let table = table.strip_prefix('[')?.strip_suffix(']')?;
-        for (name, kind) in [("dependencies", None), ("build-dependencies", Some("build")), ("dev-dependencies", Some("dev"))] {
+        for (name, kind) in [
+            ("dependencies", None),
+            ("build-dependencies", Some("build")),
+            ("dev-dependencies", Some("dev")),
+        ] {
             let (rest, target) = if let Some(rest) = table.strip_prefix(name) {
                 (rest, None)
             } else if let Some(target_table) = table.strip_prefix("target.") {
                 let marker = format!(".{name}");
-                let Some((target, rest)) = target_table.rsplit_once(&marker) else { continue };
+                let Some((target, rest)) = target_table.rsplit_once(&marker) else {
+                    continue;
+                };
                 (rest, Some(string(target)?))
-            } else { continue };
-            let alias = if rest.is_empty() { None } else {
+            } else {
+                continue;
+            };
+            let alias = if rest.is_empty() {
+                None
+            } else {
                 let alias = rest.strip_prefix('.')?;
                 Some(string(alias).unwrap_or_else(|| alias.to_owned()))
             };
@@ -5006,32 +5258,53 @@ fn overlay_dependency_declarations(source: &str) -> Vec<MetadataDependency> {
         if line.starts_with('[') && line.ends_with(']') {
             tables.push((line.to_owned(), BTreeMap::new()));
         } else if let Some((_, values)) = tables.last_mut()
-            && let Some((name, value)) = line.split_once('=') {
+            && let Some((name, value)) = line.split_once('=')
+        {
             values.insert(name.trim().to_owned(), value.trim().to_owned());
         }
     }
     let mut dependencies = Vec::new();
     for (table, values) in tables {
-        let Some((kind, target, alias)) = section(&table) else { continue };
+        let Some((kind, target, alias)) = section(&table) else {
+            continue;
+        };
         let entries = if let Some(alias) = alias {
-            vec![(alias, values.get("version").and_then(|value| string(value)),
+            vec![(
+                alias,
+                values.get("version").and_then(|value| string(value)),
                 values.get("package").and_then(|value| string(value)),
-                values.get("path").and_then(|value| string(value)).map(PathBuf::from))]
+                values
+                    .get("path")
+                    .and_then(|value| string(value))
+                    .map(PathBuf::from),
+            )]
         } else {
-            values.into_iter().map(|(alias, value)| {
-                let alias = string(&alias).unwrap_or(alias);
-                let version = string(&value).or_else(|| inline_table_string(&value, "version"));
-                let package = inline_table_string(&value, "package");
-                let path = inline_table_path(&value).map(PathBuf::from);
-                (alias, version, package, path)
-            }).collect()
+            values
+                .into_iter()
+                .map(|(alias, value)| {
+                    let alias = string(&alias).unwrap_or(alias);
+                    let version = string(&value).or_else(|| inline_table_string(&value, "version"));
+                    let package = inline_table_string(&value, "package");
+                    let path = inline_table_path(&value).map(PathBuf::from);
+                    (alias, version, package, path)
+                })
+                .collect()
         };
         for (alias, version, package, path) in entries {
             let name = package.unwrap_or_else(|| alias.clone());
             dependencies.push(MetadataDependency {
-                rename: (name != alias).then_some(alias), name,
-                req: version.unwrap_or_else(|| if path.is_some() { "*".into() } else { String::new() }),
-                path, kind: kind.clone(), target: target.clone(),
+                rename: (name != alias).then_some(alias),
+                name,
+                req: version.unwrap_or_else(|| {
+                    if path.is_some() {
+                        "*".into()
+                    } else {
+                        String::new()
+                    }
+                }),
+                path,
+                kind: kind.clone(),
+                target: target.clone(),
             });
         }
     }
@@ -5043,11 +5316,21 @@ mod selected_overlay_version_alignment_tests {
     use super::*;
 
     fn report(replacement_req: Option<&str>) -> VersionAlignmentReport {
-        let root = env::temp_dir().join(format!("trueos-overlay-alignment-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = env::temp_dir().join(format!(
+            "trueos-overlay-alignment-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(root.join("replacement")).unwrap();
         let manifest = root.join("Cargo.toml");
-        fs::write(&manifest, "[package]\nname=\"quinn\"\nversion=\"0.11.12\"\n").unwrap();
+        fs::write(
+            &manifest,
+            "[package]\nname=\"quinn\"\nversion=\"0.11.12\"\n",
+        )
+        .unwrap();
         let metadata: CargoMetadata = serde_json::from_value(serde_json::json!({
             "packages":[
                 {"id":"quinn", "name":"quinn", "version":"0.11.12", "manifest_path":manifest,
@@ -5067,9 +5350,17 @@ mod selected_overlay_version_alignment_tests {
             )).unwrap();
             CratePatch::new("quinn", root.join("replacement"))
         }).into_iter().collect::<Vec<_>>();
-        let result = source_overlay_version_alignment_from_metadata(metadata, &manifest, &[
-            LockMismatch { name:"quinn-proto".into(), locked_version:"0.11.19".into(), overlay_version:"0.11.14".into() }
-        ], &overlays).unwrap();
+        let result = source_overlay_version_alignment_from_metadata(
+            metadata,
+            &manifest,
+            &[LockMismatch {
+                name: "quinn-proto".into(),
+                locked_version: "0.11.19".into(),
+                overlay_version: "0.11.14".into(),
+            }],
+            &overlays,
+        )
+        .unwrap();
         fs::remove_dir_all(root).unwrap();
         result
     }
@@ -5086,14 +5377,27 @@ mod selected_overlay_version_alignment_tests {
         for replacement in [None, Some("0.11.18")] {
             let result = report(replacement);
             assert_eq!(result.incompatible.len(), 1);
-            assert_eq!(result.incompatible[0].parent_version, if replacement.is_some() { "0.11.9" } else { "0.11.12" });
+            assert_eq!(
+                result.incompatible[0].parent_version,
+                if replacement.is_some() {
+                    "0.11.9"
+                } else {
+                    "0.11.12"
+                }
+            );
         }
     }
 
     #[test]
     fn replaced_depender_can_move_to_another_existing_dependency_version_line() {
-        let root = env::temp_dir().join(format!("trueos-overlay-version-line-{}-{}", std::process::id(),
-            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let root = env::temp_dir().join(format!(
+            "trueos-overlay-version-line-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
         fs::create_dir_all(root.join("replacement")).unwrap();
         let manifest = root.join("Cargo.toml");
         fs::write(&manifest, "[package]\nname=\"app\"\nversion=\"0.1.0\"\n").unwrap();
@@ -5121,13 +5425,31 @@ mod selected_overlay_version_alignment_tests {
                 {"id":"proto", "deps":[{"name":"getrandom", "pkg":"random04", "dep_kinds":[]}]},
                 {"id":"random03", "deps":[]}, {"id":"random04", "deps":[]}
             ]}
-        })).unwrap();
-        let result = source_overlay_version_alignment_from_metadata(metadata, &manifest, &[
-            LockMismatch { name:"quinn-proto".into(), locked_version:"0.11.19".into(), overlay_version:"0.11.14".into() },
-            LockMismatch { name:"getrandom".into(), locked_version:"0.4.2".into(), overlay_version:"0.4.3".into() }
-        ], &[CratePatch::new("quinn-proto", root.join("replacement"))]).unwrap();
+        }))
+        .unwrap();
+        let result = source_overlay_version_alignment_from_metadata(
+            metadata,
+            &manifest,
+            &[
+                LockMismatch {
+                    name: "quinn-proto".into(),
+                    locked_version: "0.11.19".into(),
+                    overlay_version: "0.11.14".into(),
+                },
+                LockMismatch {
+                    name: "getrandom".into(),
+                    locked_version: "0.4.2".into(),
+                    overlay_version: "0.4.3".into(),
+                },
+            ],
+            &[CratePatch::new("quinn-proto", root.join("replacement"))],
+        )
+        .unwrap();
         fs::remove_dir_all(root).unwrap();
-        assert!(result.incompatible.is_empty(), "selected getrandom 0.3 must not be checked against the old 0.4 edge");
+        assert!(
+            result.incompatible.is_empty(),
+            "selected getrandom 0.3 must not be checked against the old 0.4 edge"
+        );
         assert_eq!(result.compatible_edges, 2);
         assert_eq!(result.unresolved_edges, 1);
     }
@@ -5137,7 +5459,7 @@ mod selected_overlay_version_alignment_tests {
         let declarations = overlay_dependency_declarations(
             "[dependencies]\nproto_alias={package=\"quinn-proto\",version=\"0.11.12\"}\n\
              [build-dependencies.proto]\npackage=\"quinn-proto\"\nversion=\"0.11.13\"\n\
-             [target.'cfg(unix)'.dev-dependencies.proto]\npackage=\"quinn-proto\"\nversion=\"0.11.14\"\n"
+             [target.'cfg(unix)'.dev-dependencies.proto]\npackage=\"quinn-proto\"\nversion=\"0.11.14\"\n",
         );
         assert_eq!(declarations.len(), 3);
         assert_eq!(declarations[0].rename.as_deref(), Some("proto_alias"));
@@ -5159,12 +5481,20 @@ fn ensure_app_lockfile(app_dir: &Path, manifest_path: &Path) -> Result<(), Strin
     match fs::metadata(&lock) {
         Ok(_) => return Ok(()),
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => return Err(format!("cannot inspect app lockfile {}: {error}", lock.display())),
+        Err(error) => {
+            return Err(format!(
+                "cannot inspect app lockfile {}: {error}",
+                lock.display()
+            ));
+        }
     }
     cargo_metadata_with_lock_policy(app_dir, manifest_path, false)
         .map_err(|error| format!("cannot prepare app lockfile {}: {error}", lock.display()))?;
     if !lock.is_file() {
-        return Err(format!("cargo metadata did not create app lockfile {}", lock.display()));
+        return Err(format!(
+            "cargo metadata did not create app lockfile {}",
+            lock.display()
+        ));
     }
     Ok(())
 }
@@ -5212,14 +5542,29 @@ mod app_lock_bootstrap_tests {
     use super::*;
 
     fn fixture(name: &str, workspace_member: bool) -> (PathBuf, PathBuf) {
-        let root = env::temp_dir().join(format!("blueprint-lock-bootstrap-{name}-{}", std::process::id()));
+        let root = env::temp_dir().join(format!(
+            "blueprint-lock-bootstrap-{name}-{}",
+            std::process::id()
+        ));
         reset_dir(&root).unwrap();
-        let app = if workspace_member { root.join("app") } else { root.clone() };
+        let app = if workspace_member {
+            root.join("app")
+        } else {
+            root.clone()
+        };
         fs::create_dir_all(app.join("src")).unwrap();
         fs::write(app.join("src/main.rs"), "fn main() {}\n").unwrap();
-        fs::write(app.join("Cargo.toml"), "[package]\nname=\"bootstrap-app\"\nversion=\"0.1.0\"\nedition=\"2024\"\n").unwrap();
+        fs::write(
+            app.join("Cargo.toml"),
+            "[package]\nname=\"bootstrap-app\"\nversion=\"0.1.0\"\nedition=\"2024\"\n",
+        )
+        .unwrap();
         if workspace_member {
-            fs::write(root.join("Cargo.toml"), "[workspace]\nmembers=[\"app\"]\nresolver=\"3\"\n").unwrap();
+            fs::write(
+                root.join("Cargo.toml"),
+                "[workspace]\nmembers=[\"app\"]\nresolver=\"3\"\n",
+            )
+            .unwrap();
         }
         (root, app)
     }
@@ -5231,7 +5576,11 @@ mod app_lock_bootstrap_tests {
         assert!(!app_lockfile(&app).exists());
         ensure_app_lockfile(&app, &manifest).unwrap();
         let packages = lock_packages(&app_lockfile(&app)).unwrap();
-        assert!(packages.iter().any(|package| package.name == "bootstrap-app" && package.version == "0.1.0"));
+        assert!(
+            packages
+                .iter()
+                .any(|package| package.name == "bootstrap-app" && package.version == "0.1.0")
+        );
         assert!(!cargo_metadata(&app, &manifest).unwrap().packages.is_empty());
         fs::remove_dir_all(root).unwrap();
     }
@@ -5253,10 +5602,16 @@ mod app_lock_bootstrap_tests {
         let manifest = app.join("Cargo.toml");
         ensure_app_lockfile(&app, &manifest).unwrap();
         let lock = fs::read(app_lockfile(&app)).unwrap();
-        fs::write(&manifest, "[package]\nname=\"bootstrap-app\"\nversion=\"0.2.0\"\nedition=\"2024\"\n").unwrap();
+        fs::write(
+            &manifest,
+            "[package]\nname=\"bootstrap-app\"\nversion=\"0.2.0\"\nedition=\"2024\"\n",
+        )
+        .unwrap();
         ensure_app_lockfile(&app, &manifest).unwrap();
         assert_eq!(fs::read(app_lockfile(&app)).unwrap(), lock);
-        let error = cargo_metadata(&app, &manifest).err().expect("locked metadata must reject stale pins");
+        let error = cargo_metadata(&app, &manifest)
+            .err()
+            .expect("locked metadata must reject stale pins");
         assert!(error.contains("lock"), "{error}");
         assert_eq!(fs::read(app_lockfile(&app)).unwrap(), lock);
         fs::remove_dir_all(root).unwrap();
@@ -5269,7 +5624,10 @@ mod app_lock_bootstrap_tests {
         fs::write(&manifest, "[package]\nname=\"bootstrap-app\"\nversion=\"0.1.0\"\n[dependencies]\nmissing={path=\"absent\"}\n").unwrap();
         let error = ensure_app_lockfile(&app, &manifest).unwrap_err();
         assert!(error.contains("cannot prepare app lockfile"), "{error}");
-        assert!(error.contains(app_lockfile(&app).to_str().unwrap()), "{error}");
+        assert!(
+            error.contains(app_lockfile(&app).to_str().unwrap()),
+            "{error}"
+        );
         assert!(error.contains("absent"), "{error}");
         assert!(!app_lockfile(&app).exists());
         fs::remove_dir_all(root).unwrap();
@@ -5406,9 +5764,13 @@ fn build_isolated_rustc_payload(
     cargo.env("CARGO_TARGET_DIR", &payload_target_dir);
     toolchain::configure_rustc_bootstrap_env(&mut cargo, target_name)?;
     match cargo_profile {
-        CargoProfile::Dev => {},
-        CargoProfile::Release => { cargo.arg("--release"); },
-        CargoProfile::Bringup => { cargo.arg("--profile").arg("bringup"); },
+        CargoProfile::Dev => {}
+        CargoProfile::Release => {
+            cargo.arg("--release");
+        }
+        CargoProfile::Bringup => {
+            cargo.arg("--profile").arg("bringup");
+        }
     }
     cargo.arg("--").arg("-Zno-link").arg("--emit=metadata");
 
@@ -6303,17 +6665,23 @@ fn merge_staged_patches(staged: &mut String, patches: &[String]) {
             }
         }
     }
-    let missing: Vec<_> = patches.iter().filter(|patch| {
-        let name = patch.split('=').next().unwrap().trim();
-        !existing.iter().any(|entry| entry == name)
-    }).cloned().collect();
+    let missing: Vec<_> = patches
+        .iter()
+        .filter(|patch| {
+            let name = patch.split('=').next().unwrap().trim();
+            !existing.iter().any(|entry| entry == name)
+        })
+        .cloned()
+        .collect();
     if missing.is_empty() {
         return;
     }
     let payload = format!("{}\n", missing.join("\n"));
     if let Some(header) = staged.find("[patch.crates-io]\n") {
         let start = header + "[patch.crates-io]\n".len();
-        let end = staged[start..].find("\n[").map_or(staged.len(), |offset| start + offset + 1);
+        let end = staged[start..]
+            .find("\n[")
+            .map_or(staged.len(), |offset| start + offset + 1);
         staged.insert_str(end, &payload);
     } else {
         staged.push_str("\n[patch.crates-io]\n");
@@ -6329,9 +6697,15 @@ mod staged_patch_tests {
     fn standalone_workspace_keeps_one_patch_table() {
         let mut manifest = "[patch.crates-io]\nraw-window-handle = { path = \"original\" }\n[profile.release]\nopt-level = 1\n".to_owned();
         let original = manifest.clone();
-        merge_staged_patches(&mut manifest, &["raw-window-handle = { path = \"duplicate\" }".to_owned()]);
+        merge_staged_patches(
+            &mut manifest,
+            &["raw-window-handle = { path = \"duplicate\" }".to_owned()],
+        );
         assert_eq!(manifest, original);
-        merge_staged_patches(&mut manifest, &["glutin = { path = \"native\" }".to_owned()]);
+        merge_staged_patches(
+            &mut manifest,
+            &["glutin = { path = \"native\" }".to_owned()],
+        );
         assert_eq!(manifest.matches("[patch.crates-io]").count(), 1);
         assert!(manifest.contains("glutin = { path = \"native\" }\n[profile.release]"));
     }
@@ -6339,7 +6713,10 @@ mod staged_patch_tests {
     #[test]
     fn dependency_is_not_an_existing_patch() {
         let mut manifest = "[dependencies]\nraw-window-handle = \"0.6\"\n".to_owned();
-        merge_staged_patches(&mut manifest, &["raw-window-handle = { path = \"native\" }".to_owned()]);
+        merge_staged_patches(
+            &mut manifest,
+            &["raw-window-handle = { path = \"native\" }".to_owned()],
+        );
         assert!(manifest.contains("[patch.crates-io]\nraw-window-handle = { path = \"native\" }"));
     }
 }
@@ -7364,50 +7741,95 @@ fn reset_dir(path: &Path) -> Result<(), String> {
 #[cfg(test)]
 #[test]
 fn package_build_env_forwards_literals_and_keeps_sqlite_worker_constraint_last() {
-    let root = env::temp_dir().join(format!("blueprint-package-build-env-{}", std::process::id()));
+    let root = env::temp_dir().join(format!(
+        "blueprint-package-build-env-{}",
+        std::process::id()
+    ));
     reset_dir(&root).unwrap();
     fs::create_dir(root.join("assets")).unwrap();
     let manifest = root.join("Cargo.toml");
-    fs::write(&manifest, r#"
+    fs::write(
+        &manifest,
+        r#"
 [package.metadata.trueos-blueprint.build-env]
 LIBSQLITE3_FLAGS = "-DSQLITE_OS_OTHER=1 -DSQLITE_MAX_WORKER_THREADS=8"
 APP_VALUE = "literal #1 with spaces"
 [package.metadata.trueos-blueprint.build-env-paths]
 ASSET_DIR = "assets"
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     let mut cargo = Command::new("cargo");
     cargo.env("APP_VALUE", "inherited value");
-    push_package_build_env(&mut cargo, &manifest, Some("-DINHERITED=1 -DSQLITE_MAX_WORKER_THREADS=4".into())).unwrap();
-    let forwarded: BTreeMap<_, _> = cargo.get_envs().map(|(key, value)| {
-        (key.to_owned(), value.unwrap().to_owned())
-    }).collect();
-    assert_eq!(forwarded.get(std::ffi::OsStr::new("APP_VALUE")).unwrap(), "literal #1 with spaces");
-    assert_eq!(forwarded.get(std::ffi::OsStr::new("ASSET_DIR")).unwrap(), fs::canonicalize(root.join("assets")).unwrap().as_os_str());
-    assert_eq!(forwarded.get(std::ffi::OsStr::new("LIBSQLITE3_FLAGS")).unwrap(), "-DINHERITED=1 -DSQLITE_MAX_WORKER_THREADS=4 -DSQLITE_OS_OTHER=1 -DSQLITE_MAX_WORKER_THREADS=8 -USQLITE_MAX_WORKER_THREADS -DSQLITE_MAX_WORKER_THREADS=0");
+    push_package_build_env(
+        &mut cargo,
+        &manifest,
+        Some("-DINHERITED=1 -DSQLITE_MAX_WORKER_THREADS=4".into()),
+    )
+    .unwrap();
+    let forwarded: BTreeMap<_, _> = cargo
+        .get_envs()
+        .map(|(key, value)| (key.to_owned(), value.unwrap().to_owned()))
+        .collect();
+    assert_eq!(
+        forwarded.get(std::ffi::OsStr::new("APP_VALUE")).unwrap(),
+        "literal #1 with spaces"
+    );
+    assert_eq!(
+        forwarded.get(std::ffi::OsStr::new("ASSET_DIR")).unwrap(),
+        fs::canonicalize(root.join("assets")).unwrap().as_os_str()
+    );
+    assert_eq!(
+        forwarded
+            .get(std::ffi::OsStr::new("LIBSQLITE3_FLAGS"))
+            .unwrap(),
+        "-DINHERITED=1 -DSQLITE_MAX_WORKER_THREADS=4 -DSQLITE_OS_OTHER=1 -DSQLITE_MAX_WORKER_THREADS=8 -USQLITE_MAX_WORKER_THREADS -DSQLITE_MAX_WORKER_THREADS=0"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(test)]
 #[test]
 fn package_build_env_preserves_inherited_sqlite_flags_without_app_metadata() {
-    let root = env::temp_dir().join(format!("blueprint-inherited-build-env-{}", std::process::id()));
+    let root = env::temp_dir().join(format!(
+        "blueprint-inherited-build-env-{}",
+        std::process::id()
+    ));
     reset_dir(&root).unwrap();
     let manifest = root.join("Cargo.toml");
     fs::write(&manifest, "[package]\nname = \"probe\"\n").unwrap();
     let mut cargo = Command::new("cargo");
     push_package_build_env(&mut cargo, &manifest, Some("-DKEEP_ME=1".into())).unwrap();
-    let flags = cargo.get_envs().find(|(key, _)| *key == "LIBSQLITE3_FLAGS").unwrap().1.unwrap();
-    assert_eq!(flags, "-DKEEP_ME=1 -USQLITE_MAX_WORKER_THREADS -DSQLITE_MAX_WORKER_THREADS=0");
+    let flags = cargo
+        .get_envs()
+        .find(|(key, _)| *key == "LIBSQLITE3_FLAGS")
+        .unwrap()
+        .1
+        .unwrap();
+    assert_eq!(
+        flags,
+        "-DKEEP_ME=1 -USQLITE_MAX_WORKER_THREADS -DSQLITE_MAX_WORKER_THREADS=0"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
 #[cfg(test)]
 #[test]
 fn openssl_overlay_selection_preserves_flavor_version_and_source_boundaries() {
-    let root = env::temp_dir().join(format!("blueprint-openssl-selection-{}", std::process::id()));
+    let root = env::temp_dir().join(format!(
+        "blueprint-openssl-selection-{}",
+        std::process::id()
+    ));
     reset_dir(&root).unwrap();
-    fs::write(root.join("Cargo.toml"), "[package]\nname = \"server\"\nversion = \"0.1.0\"\n").unwrap();
-    assert_eq!(std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap(), None);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"server\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap(),
+        None
+    );
     let official = "registry+https://github.com/rust-lang/crates.io-index";
     let package = |name: &str, version: &str, source: Option<&str>| {
         let mut text = format!("[[package]]\nname = {name:?}\nversion = {version:?}\n");
@@ -7417,42 +7839,105 @@ fn openssl_overlay_selection_preserves_flavor_version_and_source_boundaries() {
         text
     };
     for (name, version, source, expected) in [
-        ("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, Some(official), true),
-        ("other-app", TRUEOS_OPENSSL_SRC_VERSION, Some(official), false),
+        (
+            "openssl-src",
+            TRUEOS_OPENSSL_SRC_VERSION,
+            Some(official),
+            true,
+        ),
+        (
+            "other-app",
+            TRUEOS_OPENSSL_SRC_VERSION,
+            Some(official),
+            false,
+        ),
         ("openssl-src", "300.5.4+3.5.4", Some(official), false),
         ("openssl-src", "300.6.2+3.6.4", Some(official), false),
         ("openssl-src", "300.6.1+3.6.2", Some(official), false),
-        ("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, Some("git+https://example.invalid/fork#1234"), false),
-        ("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, Some("registry+https://example.invalid/index"), false),
+        (
+            "openssl-src",
+            TRUEOS_OPENSSL_SRC_VERSION,
+            Some("git+https://example.invalid/fork#1234"),
+            false,
+        ),
+        (
+            "openssl-src",
+            TRUEOS_OPENSSL_SRC_VERSION,
+            Some("registry+https://example.invalid/index"),
+            false,
+        ),
         ("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, None, false),
     ] {
         fs::write(root.join("Cargo.lock"), package(name, version, source)).unwrap();
         assert_eq!(
-            std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap().is_some(),
+            std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd)
+                .unwrap()
+                .is_some(),
             expected,
             "{name} {version} {source:?}",
         );
-        assert_eq!(std_openssl_registry_overlay_version(&root, BuildFlavor::ThinNoStd).unwrap(), None);
+        assert_eq!(
+            std_openssl_registry_overlay_version(&root, BuildFlavor::ThinNoStd).unwrap(),
+            None
+        );
     }
     let upstream = package("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, Some(official));
     for other in [
         package("openssl-src", "300.5.4+3.5.4", Some(official)),
-        package("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, Some("git+https://example.invalid/fork#1234")),
+        package(
+            "openssl-src",
+            TRUEOS_OPENSSL_SRC_VERSION,
+            Some("git+https://example.invalid/fork#1234"),
+        ),
         package("openssl-src", TRUEOS_OPENSSL_SRC_VERSION, None),
     ] {
         fs::write(root.join("Cargo.lock"), format!("{upstream}{other}")).unwrap();
-        assert_eq!(std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap(), None);
+        assert_eq!(
+            std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap(),
+            None
+        );
     }
-    fs::write(root.join("Cargo.lock"), format!("{upstream}\n[[patch.unused]]\nname = \"openssl-src\"\nversion = \"300.5.4+3.5.4\"\n")).unwrap();
-    assert_eq!(std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap(), Some(TRUEOS_OPENSSL_SRC_VERSION));
+    fs::write(
+        root.join("Cargo.lock"),
+        format!(
+            "{upstream}\n[[patch.unused]]\nname = \"openssl-src\"\nversion = \"300.5.4+3.5.4\"\n"
+        ),
+    )
+    .unwrap();
+    assert_eq!(
+        std_openssl_registry_overlay_version(&root, BuildFlavor::TokioStd).unwrap(),
+        Some(TRUEOS_OPENSSL_SRC_VERSION)
+    );
     let member = root.join("server");
     fs::create_dir(&member).unwrap();
-    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"server\"]\n").unwrap();
-    fs::write(member.join("Cargo.toml"), "[package]\nname = \"member\"\nversion = \"0.1.0\"\n").unwrap();
-    assert_eq!(std_openssl_registry_overlay_version(&member, BuildFlavor::TokioStd).unwrap(), Some(TRUEOS_OPENSSL_SRC_VERSION));
-    fs::write(member.join("Cargo.toml"), "[package]\nname = \"member\"\nversion = \"0.1.0\"\n[workspace]\n").unwrap();
-    fs::write(member.join("Cargo.lock"), package("other-app", "1.0.0", None)).unwrap();
-    assert_eq!(std_openssl_registry_overlay_version(&member, BuildFlavor::TokioStd).unwrap(), None);
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"server\"]\n",
+    )
+    .unwrap();
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        std_openssl_registry_overlay_version(&member, BuildFlavor::TokioStd).unwrap(),
+        Some(TRUEOS_OPENSSL_SRC_VERSION)
+    );
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"member\"\nversion = \"0.1.0\"\n[workspace]\n",
+    )
+    .unwrap();
+    fs::write(
+        member.join("Cargo.lock"),
+        package("other-app", "1.0.0", None),
+    )
+    .unwrap();
+    assert_eq!(
+        std_openssl_registry_overlay_version(&member, BuildFlavor::TokioStd).unwrap(),
+        None
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -7462,15 +7947,23 @@ fn openssl_overlay_registry_source_does_not_use_private_cache_copies() {
     let root = env::temp_dir().join(format!("blueprint-openssl-registry-{}", std::process::id()));
     reset_dir(&root).unwrap();
     let source = format!("openssl-src-{TRUEOS_OPENSSL_SRC_VERSION}");
-    let private = root.join("registry/src/private.example-deadbeef").join(&source);
+    let private = root
+        .join("registry/src/private.example-deadbeef")
+        .join(&source);
     fs::create_dir_all(&private).unwrap();
     fs::write(private.join("Cargo.toml"), "private copy").unwrap();
     assert_eq!(find_crates_io_registry_crate_in(&root, &source), None);
-    for registry in ["index.crates.io-1949cf8c6b5b557f", "github.com-1ecc6299db9ec823"] {
+    for registry in [
+        "index.crates.io-1949cf8c6b5b557f",
+        "github.com-1ecc6299db9ec823",
+    ] {
         let official = root.join("registry/src").join(registry).join(&source);
         fs::create_dir_all(&official).unwrap();
         fs::write(official.join("Cargo.toml"), "upstream copy").unwrap();
-        assert_eq!(find_crates_io_registry_crate_in(&root, &source), Some(official.clone()));
+        assert_eq!(
+            find_crates_io_registry_crate_in(&root, &source),
+            Some(official.clone())
+        );
         fs::remove_dir_all(official.parent().unwrap()).unwrap();
     }
     fs::remove_dir_all(root).unwrap();
@@ -7481,12 +7974,18 @@ fn openssl_overlay_registry_source_does_not_use_private_cache_copies() {
 fn h2_overlay_keeps_resident_pin_and_preserves_newer_locked_releases() {
     let root = env::temp_dir().join(format!("blueprint-h2-selection-{}", std::process::id()));
     reset_dir(&root).expect("create workspace fixture");
-    fs::write(root.join("Cargo.toml"), "[workspace]\nmembers = [\"server\"]\n")
-        .expect("write workspace manifest");
+    fs::write(
+        root.join("Cargo.toml"),
+        "[workspace]\nmembers = [\"server\"]\n",
+    )
+    .expect("write workspace manifest");
     let member = root.join("server");
     fs::create_dir(&member).expect("create workspace member");
-    fs::write(member.join("Cargo.toml"), "[package]\nname = \"server\"\nversion = \"0.1.0\"\n")
-        .expect("write member manifest");
+    fs::write(
+        member.join("Cargo.toml"),
+        "[package]\nname = \"server\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write member manifest");
     assert!(h2_registry_overlay_versions(&member).unwrap().is_empty());
     for (locked, expected) in [
         ("0.4.14", Vec::<String>::new()),
@@ -7508,24 +8007,47 @@ fn h2_overlay_keeps_resident_pin_and_preserves_newer_locked_releases() {
 fn legacy_http_selection_preserves_registry_versions_and_respects_source_forks() {
     let root = env::temp_dir().join(format!("blueprint-http-selection-{}", std::process::id()));
     reset_dir(&root).unwrap();
-    fs::write(root.join("Cargo.toml"), "[package]\nname = \"server\"\nversion = \"0.1.0\"\n").unwrap();
+    fs::write(
+        root.join("Cargo.toml"),
+        "[package]\nname = \"server\"\nversion = \"0.1.0\"\n",
+    )
+    .unwrap();
     for (name, version) in [
-        ("axum", "0.7.9"), ("axum-core", "0.4.5"),
-        ("reqwest", "0.12.28"), ("tonic", "0.12.3"),
+        ("axum", "0.7.9"),
+        ("axum-core", "0.4.5"),
+        ("reqwest", "0.12.28"),
+        ("tonic", "0.12.3"),
     ] {
         for (source, selected) in [
-            (Some("registry+https://github.com/rust-lang/crates.io-index"), true),
+            (
+                Some("registry+https://github.com/rust-lang/crates.io-index"),
+                true,
+            ),
             (Some("git+https://example.invalid/fork#1234"), false),
             (None, false),
         ] {
             let mut locked = format!("[[package]]\nname = {name:?}\nversion = {version:?}\n");
-            if let Some(source) = source { locked.push_str(&format!("source = {source:?}\n")); }
+            if let Some(source) = source {
+                locked.push_str(&format!("source = {source:?}\n"));
+            }
             fs::write(root.join("Cargo.lock"), locked).unwrap();
-            assert_eq!(legacy_std_http_versions(&root).unwrap().contains_key(name), selected);
+            assert_eq!(
+                legacy_std_http_versions(&root).unwrap().contains_key(name),
+                selected
+            );
         }
     }
     fs::write(root.join("Cargo.lock"), "[[package]]\nname = \"axum\"\nversion = \"0.8.9\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n").unwrap();
     assert!(legacy_std_http_versions(&root).unwrap().is_empty());
+    fs::write(
+        root.join("Cargo.lock"),
+        "[[package]]\nname = \"reqwest\"\nversion = \"0.12.28\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[[package]]\nname = \"reqwest\"\nversion = \"0.13.3\"\n",
+    )
+    .unwrap();
+    assert_eq!(
+        legacy_std_http_versions(&root).unwrap().get("reqwest"),
+        Some(&"0.12.28".to_owned())
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -7537,13 +8059,22 @@ fn workspace_member_overlay_detection_uses_nearest_lockfile() {
     let member = root.join("cli");
     fs::create_dir(&member).expect("create member");
     let manifest = member.join("Cargo.toml");
-    fs::write(&manifest, "[package]\nname = \"cli\"\nversion = \"0.1.0\"\n")
-        .expect("write member manifest");
-    fs::write(root.join("Cargo.lock"), "[[package]]\nname = \"rama-http\"\nversion = \"0.3.0-alpha.4\"\n")
-        .expect("write workspace lock");
+    fs::write(
+        &manifest,
+        "[package]\nname = \"cli\"\nversion = \"0.1.0\"\n",
+    )
+    .expect("write member manifest");
+    fs::write(
+        root.join("Cargo.lock"),
+        "[[package]]\nname = \"rama-http\"\nversion = \"0.3.0-alpha.4\"\n",
+    )
+    .expect("write workspace lock");
     assert!(manifest_or_lock_mentions_crate(&member, &manifest, "rama-http").unwrap());
-    fs::write(member.join("Cargo.lock"), "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\n")
-        .expect("write standalone lock");
+    fs::write(
+        member.join("Cargo.lock"),
+        "[[package]]\nname = \"other\"\nversion = \"1.0.0\"\n",
+    )
+    .expect("write standalone lock");
     assert!(!manifest_or_lock_mentions_crate(&member, &manifest, "rama-http").unwrap());
     fs::remove_dir_all(root).expect("remove workspace fixture");
 }
@@ -7551,8 +8082,11 @@ fn workspace_member_overlay_detection_uses_nearest_lockfile() {
 #[cfg(test)]
 #[test]
 fn lock_parser_ignores_unused_patches() {
-    let path = std::env::temp_dir().join(format!("blueprint-lock-parser-{}.lock", std::process::id()));
-    fs::write(&path, r#"version = 4
+    let path =
+        std::env::temp_dir().join(format!("blueprint-lock-parser-{}.lock", std::process::id()));
+    fs::write(
+        &path,
+        r#"version = 4
 [[package]]
 name = "actual"
 version = "1.0.0"
@@ -7560,7 +8094,9 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 [[patch.unused]]
 name = "rustix"
 version = "0.38.44"
-"#).expect("write lock fixture");
+"#,
+    )
+    .expect("write lock fixture");
     let packages = lock_packages(&path).expect("parse lock fixture");
     fs::remove_file(path).expect("remove lock fixture");
     assert_eq!(packages.len(), 1);

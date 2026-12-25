@@ -979,11 +979,18 @@ mod tests {
         let preferred = directory.join("preferred.bp");
         let raw = b"\x7fELF-test-module";
         fs::write(&module, raw).unwrap();
-        let other_capabilities = BLUEPRINT_CAP_REPLICATABLE | BLUEPRINT_CAP_ARGV_ENTRY_V1
-            | BLUEPRINT_CAP_FILESYSTEM_INDEPENDENT | BLUEPRINT_CAP_TRUEOSFS_SCOPE;
+        let other_capabilities = BLUEPRINT_CAP_REPLICATABLE
+            | BLUEPRINT_CAP_ARGV_ENTRY_V1
+            | BLUEPRINT_CAP_FILESYSTEM_INDEPENDENT
+            | BLUEPRINT_CAP_TRUEOSFS_SCOPE;
         write_blueprint(&ordinary, &module, "12345678", other_capabilities).unwrap();
-        write_blueprint(&preferred, &module, "12345678", other_capabilities
-            | BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE).unwrap();
+        write_blueprint(
+            &preferred,
+            &module,
+            "12345678",
+            other_capabilities | BLUEPRINT_CAP_PREFER_PERFORMANCE_CORE,
+        )
+        .unwrap();
         let ordinary = fs::read(ordinary).unwrap();
         let preferred = fs::read(preferred).unwrap();
         assert_eq!(&preferred[..4], b"TRBP");

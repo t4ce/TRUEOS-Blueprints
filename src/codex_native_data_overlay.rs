@@ -258,7 +258,9 @@ pub(crate) fn stage_ignore_version(
     version: &str,
 ) -> Result<PathBuf, String> {
     if !matches!(version, "0.4.25" | "0.4.30" | "0.4.32") {
-        return Err(format!("native ignore provider requires audited version, got {version}"));
+        return Err(format!(
+            "native ignore provider requires audited version, got {version}"
+        ));
     }
     validate(source, "ignore", version)?;
     let staged = prepare(work, source, &format!("ignore-{version}-trueos"))?;
@@ -353,7 +355,12 @@ pub(crate) fn stage_gix_discover(work: &Path, source: &Path) -> Result<PathBuf, 
     let staged = prepare(work, source, "gix-discover-0.57.0-trueos")?;
     let path = staged.join("src/upwards/util.rs");
     let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    replace(&mut text, "#[cfg(target_os = \"linux\")]", "#[cfg(all(target_os = \"linux\", not(target_os = \"trueos\")))]", 1)?;
+    replace(
+        &mut text,
+        "#[cfg(target_os = \"linux\")]",
+        "#[cfg(all(target_os = \"linux\", not(target_os = \"trueos\")))]",
+        1,
+    )?;
     replace(
         &mut text,
         "#[cfg(all(unix, not(target_os = \"linux\")))]",
@@ -378,7 +385,12 @@ pub(crate) fn stage_supports_color(work: &Path, source: &Path) -> Result<PathBuf
     let staged = prepare(work, source, "supports-color-2.1.0-trueos")?;
     let path = staged.join("src/lib.rs");
     let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-    replace(&mut text, "    use is_terminal::*;", "    #[cfg(not(target_os = \"trueos\"))]\n    use is_terminal::*;\n    #[cfg(target_os = \"trueos\")]\n    use std::io::IsTerminal;", 1)?;
+    replace(
+        &mut text,
+        "    use is_terminal::*;",
+        "    #[cfg(not(target_os = \"trueos\"))]\n    use is_terminal::*;\n    #[cfg(target_os = \"trueos\")]\n    use std::io::IsTerminal;",
+        1,
+    )?;
     std::fs::write(path, text).map_err(|e| e.to_string())?;
     Ok(staged)
 }

@@ -88,9 +88,7 @@ pub(crate) fn resolve_build_settings(
             declares_panic_handler: source.contains("#[panic_handler]"),
             uses_tokio_net: needs_tokio_net,
         },
-        shims: SourceShims {
-            add_entrypoint,
-        },
+        shims: SourceShims { add_entrypoint },
         features: extra_features,
     })
 }
@@ -217,10 +215,11 @@ fn source_group_import_mentions(source: &str, prefix: &str, names: &[&str]) -> b
 }
 
 fn source_disables_main_on_trueos(source: &str) -> bool {
-    source.contains("#![no_main]") || source.lines().any(|line| {
-        let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
-        compact == "#![cfg_attr(target_os=\"trueos\",no_main)]"
-    })
+    source.contains("#![no_main]")
+        || source.lines().any(|line| {
+            let compact: String = line.chars().filter(|ch| !ch.is_whitespace()).collect();
+            compact == "#![cfg_attr(target_os=\"trueos\",no_main)]"
+        })
 }
 
 fn source_is_explicit_no_std(source: &str) -> bool {

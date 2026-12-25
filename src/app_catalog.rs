@@ -354,16 +354,25 @@ fn package_blueprint_build_env_table(
         };
         let parse_string = |value: &str| {
             toml_string_value(value).or_else(|| {
-                value.strip_prefix('\'')?.strip_suffix('\'').map(str::to_owned)
+                value
+                    .strip_prefix('\'')?
+                    .strip_suffix('\'')
+                    .map(str::to_owned)
             })
         };
         let key = key.trim();
         let key = parse_string(key).unwrap_or_else(|| key.to_owned());
         let Some(value) = parse_string(value.trim()) else {
-            return Err(format!("bad {table} value for `{key}` in {}", manifest_path.display()));
+            return Err(format!(
+                "bad {table} value for `{key}` in {}",
+                manifest_path.display()
+            ));
         };
         if key.is_empty() || key.contains(['=', '\0']) || value.contains('\0') {
-            return Err(format!("invalid {table} environment entry in {}", manifest_path.display()));
+            return Err(format!(
+                "invalid {table} environment entry in {}",
+                manifest_path.display()
+            ));
         }
         entries.push((key, value));
     }
@@ -385,7 +394,10 @@ pub(crate) fn package_blueprint_build_env_paths(
             manifest_path.parent().unwrap_or(Path::new(".")).join(path)
         };
         let path = fs::canonicalize(&path).map_err(|err| {
-            format!("failed to resolve build environment path {}: {err}", path.display())
+            format!(
+                "failed to resolve build environment path {}: {err}",
+                path.display()
+            )
         })?;
         paths.push((key, path));
     }
@@ -442,8 +454,9 @@ pub(crate) fn package_blueprint_rustc_embed_sysroot(manifest_path: &Path) -> Res
         if !in_metadata {
             continue;
         }
-        if let Some(("rustc-embed-sysroot", value)) =
-            trimmed.split_once('=').map(|(key, value)| (key.trim(), value.trim()))
+        if let Some(("rustc-embed-sysroot", value)) = trimmed
+            .split_once('=')
+            .map(|(key, value)| (key.trim(), value.trim()))
         {
             return match value {
                 "true" => Ok(true),
@@ -822,50 +835,102 @@ mod tests {
 
     #[test]
     fn build_env_preserves_quoted_comments_and_resolves_manifest_relative_paths() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = env::temp_dir().join(format!("trueos-blueprint-build-env-{nonce}"));
         fs::create_dir_all(root.join("assets#1")).unwrap();
         let manifest = root.join("Cargo.toml");
-        fs::write(&manifest, r#"
+        fs::write(
+            &manifest,
+            r#"
 [package.metadata.trueos-blueprint.build-env]
 "FLAGS" = "-DNAME=\"hello#world\" -DCOUNT=2" # actual comment
 'LITERAL' = 'C:\native#data' # backslash stays literal
 EMPTY = ""
 [package.metadata.trueos-blueprint.build-env-paths] # actual comment
 "ASSET_DIR" = "assets#1"
-"#).unwrap();
-        assert_eq!(package_blueprint_build_env(&manifest).unwrap(), vec![
-            ("FLAGS".to_owned(), "-DNAME=\"hello#world\" -DCOUNT=2".to_owned()),
-            ("LITERAL".to_owned(), "C:\\native#data".to_owned()),
-            ("EMPTY".to_owned(), String::new()),
-        ]);
-        assert_eq!(package_blueprint_build_env_paths(&manifest).unwrap(), vec![
-            ("ASSET_DIR".to_owned(), fs::canonicalize(root.join("assets#1")).unwrap()),
-        ]);
+"#,
+        )
+        .unwrap();
+        assert_eq!(
+            package_blueprint_build_env(&manifest).unwrap(),
+            vec![
+                (
+                    "FLAGS".to_owned(),
+                    "-DNAME=\"hello#world\" -DCOUNT=2".to_owned()
+                ),
+                ("LITERAL".to_owned(), "C:\\native#data".to_owned()),
+                ("EMPTY".to_owned(), String::new()),
+            ]
+        );
+        assert_eq!(
+            package_blueprint_build_env_paths(&manifest).unwrap(),
+            vec![(
+                "ASSET_DIR".to_owned(),
+                fs::canonicalize(root.join("assets#1")).unwrap()
+            ),]
+        );
         fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
     fn build_env_rejects_non_string_values() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
-        let manifest = env::temp_dir().join(format!("trueos-blueprint-build-env-invalid-{nonce}.toml"));
-        fs::write(&manifest, "[package.metadata.trueos-blueprint.build-env]\nFLAGS = 42\n").unwrap();
-        assert!(package_blueprint_build_env(&manifest).unwrap_err().contains("bad build-env value"));
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let manifest =
+            env::temp_dir().join(format!("trueos-blueprint-build-env-invalid-{nonce}.toml"));
+        fs::write(
+            &manifest,
+            "[package.metadata.trueos-blueprint.build-env]\nFLAGS = 42\n",
+        )
+        .unwrap();
+        assert!(
+            package_blueprint_build_env(&manifest)
+                .unwrap_err()
+                .contains("bad build-env value")
+        );
         fs::remove_file(manifest).unwrap();
     }
 
     #[test]
     fn optional_apps_are_skipped_by_default_but_can_be_selected() {
-        let nonce = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let nonce = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
         let root = env::temp_dir().join(format!("trueos-blueprint-optional-{nonce}"));
         fs::create_dir_all(root.join("apps/cubes")).unwrap();
-        fs::write(root.join("apps.json"), r#"{"apps":[{"name":"cubes","optional":true}]}"#).unwrap();
-        fs::write(root.join("apps/cubes/Cargo.toml"), "[package]\nname = \"cubes\"\nversion = \"0.1.0\"\n").unwrap();
+        fs::write(
+            root.join("apps.json"),
+            r#"{"apps":[{"name":"cubes","optional":true}]}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("apps/cubes/Cargo.toml"),
+            "[package]\nname = \"cubes\"\nversion = \"0.1.0\"\n",
+        )
+        .unwrap();
 
-        assert!(package_app_specs(&root, PackageCatalog::Apps).unwrap().is_empty());
-        assert!(package_app_spec(&root, "cubes", PackageCatalog::Apps).unwrap().is_some());
+        assert!(
+            package_app_specs(&root, PackageCatalog::Apps)
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            package_app_spec(&root, "cubes", PackageCatalog::Apps)
+                .unwrap()
+                .is_some()
+        );
         fs::remove_file(root.join("apps/cubes/Cargo.toml")).unwrap();
-        assert!(package_app_specs(&root, PackageCatalog::Apps).unwrap().is_empty());
+        assert!(
+            package_app_specs(&root, PackageCatalog::Apps)
+                .unwrap()
+                .is_empty()
+        );
         assert!(package_app_spec(&root, "cubes", PackageCatalog::Apps).is_err());
         fs::remove_dir_all(root).unwrap();
     }
@@ -925,7 +990,10 @@ EMPTY = ""
         }))
         .unwrap();
         let inputs = crate::cache_inputs::Dependencies::from_metadata(
-            &metadata, &staged, &selected.dir, &work,
+            &metadata,
+            &staged,
+            &selected.dir,
+            &work,
         )
         .unwrap();
         assert!(inputs.roots().contains(&fs::canonicalize(app).unwrap()));
@@ -1021,14 +1089,28 @@ filesystem-independent = true
         for (metadata, expected) in [
             ("", false),
             ("[package.metadata.other]\nstack-capture = true\n", false),
-            ("[package.metadata.trueos-blueprint]\nstack-capture = false\n", false),
-            ("[package.metadata.trueos-blueprint]\nstack-capture = true # diagnostic\n", true),
+            (
+                "[package.metadata.trueos-blueprint]\nstack-capture = false\n",
+                false,
+            ),
+            (
+                "[package.metadata.trueos-blueprint]\nstack-capture = true # diagnostic\n",
+                true,
+            ),
         ] {
             fs::write(&path, format!("[package]\nname = \"probe\"\n{metadata}")).unwrap();
             assert_eq!(package_blueprint_stack_capture(&path).unwrap(), expected);
         }
-        fs::write(&path, "[package.metadata.trueos-blueprint]\nstack-capture = \"true\"\n").unwrap();
-        assert!(package_blueprint_stack_capture(&path).unwrap_err().contains("stack-capture value"));
+        fs::write(
+            &path,
+            "[package.metadata.trueos-blueprint]\nstack-capture = \"true\"\n",
+        )
+        .unwrap();
+        assert!(
+            package_blueprint_stack_capture(&path)
+                .unwrap_err()
+                .contains("stack-capture value")
+        );
         fs::remove_file(path).unwrap();
     }
 
@@ -1044,13 +1126,28 @@ filesystem-independent = true
         let path = temporary_manifest("vm-core-preference", "performance");
         for (metadata, expected) in [
             ("", false),
-            ("[package.metadata.other]\nvm-core-preference = \"performance\"\n", false),
-            ("[package.metadata.trueos-blueprint.build-env]\nvm-core-preference = \"performance\"\n", false),
-            ("[package.metadata.trueos-blueprint]\nvm-core-preference = \"any\"\n", false),
-            ("[package.metadata.trueos-blueprint]\nvm-core-preference = \"performance\" # soft placement\n", true),
+            (
+                "[package.metadata.other]\nvm-core-preference = \"performance\"\n",
+                false,
+            ),
+            (
+                "[package.metadata.trueos-blueprint.build-env]\nvm-core-preference = \"performance\"\n",
+                false,
+            ),
+            (
+                "[package.metadata.trueos-blueprint]\nvm-core-preference = \"any\"\n",
+                false,
+            ),
+            (
+                "[package.metadata.trueos-blueprint]\nvm-core-preference = \"performance\" # soft placement\n",
+                true,
+            ),
         ] {
             fs::write(&path, format!("[package]\nname = \"probe\"\n{metadata}")).unwrap();
-            assert_eq!(package_blueprint_prefer_performance_core(&path).unwrap(), expected);
+            assert_eq!(
+                package_blueprint_prefer_performance_core(&path).unwrap(),
+                expected
+            );
         }
         fs::remove_file(path).unwrap();
         let ptts = Path::new(env!("CARGO_MANIFEST_DIR")).join("apps/ptts/Cargo.toml");
@@ -1061,9 +1158,11 @@ filesystem-independent = true
     fn vm_core_preference_rejects_unknown_or_non_string_values() {
         let path = temporary_manifest("vm-core-preference", "invalid");
         for value in ["\"efficiency\"", "\"Performance\"", "true", "1", "[]"] {
-            fs::write(&path, format!(
-                "[package.metadata.trueos-blueprint]\nvm-core-preference = {value}\n"
-            )).unwrap();
+            fs::write(
+                &path,
+                format!("[package.metadata.trueos-blueprint]\nvm-core-preference = {value}\n"),
+            )
+            .unwrap();
             let error = package_blueprint_prefer_performance_core(&path).unwrap_err();
             assert!(error.contains("vm-core-preference"), "{error}");
             assert!(error.contains("any or performance"), "{error}");
@@ -1084,14 +1183,30 @@ filesystem-independent = true
         let path = temporary_manifest("rustc-embed-sysroot", "invalid");
         for (metadata, expected) in [
             ("", true),
-            ("[package.metadata.other]\nrustc-embed-sysroot = false\n", true),
-            ("[package.metadata.trueos-blueprint]\nrustc-embed-sysroot = true\n", true),
-            ("[package.metadata.trueos-blueprint]\nrustc-embed-sysroot = false # external inputs\n", false),
+            (
+                "[package.metadata.other]\nrustc-embed-sysroot = false\n",
+                true,
+            ),
+            (
+                "[package.metadata.trueos-blueprint]\nrustc-embed-sysroot = true\n",
+                true,
+            ),
+            (
+                "[package.metadata.trueos-blueprint]\nrustc-embed-sysroot = false # external inputs\n",
+                false,
+            ),
         ] {
             fs::write(&path, format!("[package]\nname = \"probe\"\n{metadata}")).unwrap();
-            assert_eq!(package_blueprint_rustc_embed_sysroot(&path).unwrap(), expected);
+            assert_eq!(
+                package_blueprint_rustc_embed_sysroot(&path).unwrap(),
+                expected
+            );
         }
-        fs::write(&path, "[package.metadata.trueos-blueprint]\nrustc-embed-sysroot = \"false\"\n").unwrap();
+        fs::write(
+            &path,
+            "[package.metadata.trueos-blueprint]\nrustc-embed-sysroot = \"false\"\n",
+        )
+        .unwrap();
         assert!(package_blueprint_rustc_embed_sysroot(&path).is_err());
         fs::remove_file(path).unwrap();
     }

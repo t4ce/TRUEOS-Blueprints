@@ -24,31 +24,56 @@ pub(crate) fn stage(work: &Path, source: &Path) -> Result<PathBuf, String> {
         ("src/tokio/read_dir.rs", 1),
     ] {
         edit(&staged, relative, |s| {
-            replace(s, "#[cfg(unix)]", "#[cfg(all(unix, not(target_os = \"trueos\")))]", count)
+            replace(
+                s,
+                "#[cfg(unix)]",
+                "#[cfg(all(unix, not(target_os = \"trueos\")))]",
+                count,
+            )
         })?;
     }
     for relative in ["src/tokio/file.rs", "src/tokio/mod.rs"] {
-        edit(&staged, relative, |s| replace(
-            s,
-            "use std::fs::{Metadata, Permissions};",
-            "#[cfg(not(target_os = \"trueos\"))]\nuse std::fs::{Metadata, Permissions};\n#[cfg(target_os = \"trueos\")]\nuse tokio::fs::{Metadata, Permissions};",
-            1,
-        ))?;
+        edit(&staged, relative, |s| {
+            replace(
+                s,
+                "use std::fs::{Metadata, Permissions};",
+                "#[cfg(not(target_os = \"trueos\"))]\nuse std::fs::{Metadata, Permissions};\n#[cfg(target_os = \"trueos\")]\nuse tokio::fs::{Metadata, Permissions};",
+                1,
+            )
+        })?;
     }
-    edit(&staged, "src/tokio/read_dir.rs", |s| replace(
-        s,
-        "use std::fs::{FileType, Metadata};",
-        "#[cfg(not(target_os = \"trueos\"))]\nuse std::fs::{FileType, Metadata};\n#[cfg(target_os = \"trueos\")]\nuse tokio::fs::{FileType, Metadata};",
-        1,
-    ))?;
+    edit(&staged, "src/tokio/read_dir.rs", |s| {
+        replace(
+            s,
+            "use std::fs::{FileType, Metadata};",
+            "#[cfg(not(target_os = \"trueos\"))]\nuse std::fs::{FileType, Metadata};\n#[cfg(target_os = \"trueos\")]\nuse tokio::fs::{FileType, Metadata};",
+            1,
+        )
+    })?;
     edit(&staged, "src/tokio/file.rs", |s| {
         // A native Tokio file can own a different backend than std::fs::File.
         // Transfer that actual capability and its path instead of reopening a
         // pathname, inventing a Unix descriptor or claiming std type identity.
-        replace(s, "    pub async fn into_std(self) -> crate::File {", "    #[cfg(not(target_os = \"trueos\"))]\n    pub async fn into_std(self) -> crate::File {", 1)?;
-        replace(s, "    pub fn try_into_std(self) -> Result<crate::File, File> {", "    #[cfg(not(target_os = \"trueos\"))]\n    pub fn try_into_std(self) -> Result<crate::File, File> {", 1)?;
-        replace(s, "impl From<crate::File> for File {", "#[cfg(not(target_os = \"trueos\"))]\nimpl From<crate::File> for File {", 1)?;
-        s.push_str(r#"
+        replace(
+            s,
+            "    pub async fn into_std(self) -> crate::File {",
+            "    #[cfg(not(target_os = \"trueos\"))]\n    pub async fn into_std(self) -> crate::File {",
+            1,
+        )?;
+        replace(
+            s,
+            "    pub fn try_into_std(self) -> Result<crate::File, File> {",
+            "    #[cfg(not(target_os = \"trueos\"))]\n    pub fn try_into_std(self) -> Result<crate::File, File> {",
+            1,
+        )?;
+        replace(
+            s,
+            "impl From<crate::File> for File {",
+            "#[cfg(not(target_os = \"trueos\"))]\nimpl From<crate::File> for File {",
+            1,
+        )?;
+        s.push_str(
+            r#"
 #[cfg(target_os = "trueos")]
 impl File {
     /// Transfer the actual native file capability and its associated path.
@@ -70,11 +95,17 @@ impl File {
 impl From<crate::File> for File {
     fn from(file: crate::File) -> Self { File::from_std(file) }
 }
-"#);
+"#,
+        );
         Ok(())
     })?;
     edit(&staged, "src/tokio/open_options.rs", |s| {
-        replace(s, "impl From<std::fs::OpenOptions> for OpenOptions {", "#[cfg(not(target_os = \"trueos\"))]\nimpl From<std::fs::OpenOptions> for OpenOptions {", 1)?;
+        replace(
+            s,
+            "impl From<std::fs::OpenOptions> for OpenOptions {",
+            "#[cfg(not(target_os = \"trueos\"))]\nimpl From<std::fs::OpenOptions> for OpenOptions {",
+            1,
+        )?;
         s.push_str(r#"
 #[cfg(target_os = "trueos")]
 impl std::convert::TryFrom<std::fs::OpenOptions> for OpenOptions {
@@ -90,9 +121,15 @@ impl std::convert::TryFrom<std::fs::OpenOptions> for OpenOptions {
     Ok(staged)
 }
 
-fn edit(root: &Path, relative: &str, f: impl FnOnce(&mut String) -> Result<(), String>) -> Result<(), String> {
+fn edit(
+    root: &Path,
+    relative: &str,
+    f: impl FnOnce(&mut String) -> Result<(), String>,
+) -> Result<(), String> {
     let path = root.join(relative);
-    let mut text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?.replace("\r\n", "\n");
+    let mut text = std::fs::read_to_string(&path)
+        .map_err(|e| e.to_string())?
+        .replace("\r\n", "\n");
     f(&mut text)?;
     std::fs::write(path, text).map_err(|e| e.to_string())
 }

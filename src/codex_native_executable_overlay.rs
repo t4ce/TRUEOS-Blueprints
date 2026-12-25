@@ -14,7 +14,9 @@ pub(crate) fn stage(work: &Path, source: &Path) -> Result<PathBuf, String> {
     if text.matches(selector).count() != 1 {
         return Err("pinned which executable-provider selector drifted".into());
     }
-    let text = text.replace(selector, r#"    #[cfg(target_os = "trueos")]
+    let text = text.replace(
+        selector,
+        r#"    #[cfg(target_os = "trueos")]
     fn is_valid_executable(&self, _path: &Path) -> io::Result<bool> {
         // Native command sessions are resolved by Shell3; generic std process
         // execution has no file-executable capability. Record existence and
@@ -23,7 +25,8 @@ pub(crate) fn stage(work: &Path, source: &Path) -> Result<PathBuf, String> {
             "native file executable classification is unavailable; use Shell3 command sessions"))
     }
 
-    #[cfg(all(not(target_os = "trueos"), any(unix, target_os = "wasi", target_os = "redox")))]"#);
+    #[cfg(all(not(target_os = "trueos"), any(unix, target_os = "wasi", target_os = "redox")))]"#,
+    );
     let staged = work.join("source-overlay-crates/which-8.0.0-trueos");
     crate::reset_dir(&staged)?;
     crate::copy_app_tree(source, &staged)?;
