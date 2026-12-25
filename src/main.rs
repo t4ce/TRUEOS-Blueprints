@@ -1883,6 +1883,34 @@ pub fn fill_bytes(bytes: &mut [u8]) {
 }
 "#;
 
+const TRUEOS_STD_IO_ERRNO_BACKEND: &str = r#"#[cfg(target_os = "trueos")]
+#[thread_local]
+static mut TRUEOS_ERRNO: i32 = 0;
+
+#[cfg(target_os = "trueos")]
+pub fn errno_location() -> *mut i32 {
+    &raw mut TRUEOS_ERRNO
+}
+
+#[cfg(target_os = "trueos")]
+pub fn set_errno(error: i32) {
+    unsafe {
+        *errno_location() = error;
+    }
+}
+
+pub fn errno() -> i32 {
+    #[cfg(target_os = "trueos")]
+    {
+        return unsafe { *errno_location() };
+    }
+    #[cfg(not(target_os = "trueos"))]
+    {
+        0
+    }
+}
+"#;
+
 fn ensure_rust_src_file(
     sysroot: &Path,
     relative: &str,
@@ -1957,6 +1985,13 @@ fn ensure_rust_std_trueos_cfg_hooks(sysroot: &Path) -> Result<(), String> {
         "cfg_select! {\n    target_os = \"hermit\" => {",
         "cfg_select! {\n    target_os = \"trueos\" => {\n        mod generic;\n        pub use generic::*;\n    }\n    target_os = \"hermit\" => {",
         "errno-free TRUEOS I/O error backend",
+    )?;
+    ensure_rust_src_replacement(
+        sysroot,
+        "std/src/sys/io/error/generic.rs",
+        "pub fn errno() -> i32 {\n    0\n}",
+        TRUEOS_STD_IO_ERRNO_BACKEND,
+        "thread-local TRUEOS I/O errno backend",
     )?;
     ensure_rust_src_replacement(
         sysroot,
