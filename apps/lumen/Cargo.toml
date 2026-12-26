@@ -10,7 +10,11 @@ memory-profile = "universe-ram"
 
 [dependencies]
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
-trueos = { workspace = true, features = ["tokio-runtime", "lumen"] }
+libm = { workspace = true }
+sha2 = { version = "=0.10.9", default-features = false }
+trueos-lfm25-model = { path = "../../../TRUEOS/crates/trueos-lfm25-model" }
+trueos-lfm25-cpu = { path = "../../../TRUEOS/crates/trueos-lfm25-cpu" }
+trueos = { workspace = true, features = ["tokio-runtime", "spirit"] }
 
 [target.'cfg(any(target_os = "trueos", target_os = "zkvm"))'.dependencies]
 # Crossterm uses Mio directly, without Tokio networking to forward this opt-in.

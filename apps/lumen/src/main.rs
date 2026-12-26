@@ -1,6 +1,7 @@
-// trueos-blueprint: features = ["tokio-runtime", "lumen"]
+// trueos-blueprint: features = ["tokio-runtime", "spirit"]
 
 mod engine;
+mod gguf;
 
 extern crate alloc;
 
@@ -22,14 +23,14 @@ use crossterm::{
 use trueos::{
     clock,
     logl::{self, level},
-    lumen, platform, replication, spirit, vshell,
+    platform, replication, spirit, vshell,
 };
 
 const LOG_TARGET: &str = "lumen";
 const CHECKPOINT_VERSION: u64 = 1;
 const POLL_MS: u64 = 10;
 const EVENT_POLL_MS: u64 = 50;
-const MAX_WAIT_POLLS: usize = 18_000;
+const MAX_WAIT_POLLS: usize = 30_000;
 const SPINNER_CADENCE_POLLS: usize = 4;
 const SPINNER_MAX_SHIFT_CELLS: usize = 5;
 const SPINNER_FRAMES: &[&str] = &["⢈", "⡈", "⡐", "⡠", "⣀", "⢄", "⢂", "⢁", "⡁"];
@@ -77,6 +78,12 @@ impl LogicalState {
     }
 }
 
+impl Drop for LogicalState {
+    fn drop(&mut self) {
+        self.close_worker();
+    }
+}
+
 fn main() {
     let lease = match vshell::terminal_initial_lease() {
         Ok(lease) => lease,
@@ -96,7 +103,6 @@ fn main() {
             level::ERROR,
             format_args!("terminal session failed: {error}"),
         );
-        let _ = lumen::close();
         let _ = vshell::report_exit_reason("lumen terminal session failed");
         let _ = vshell::shutdown_current_blueprint("lumen terminal session failed");
     }
@@ -311,14 +317,18 @@ fn initialize_lumen(state: &mut LogicalState) -> Result<(), String> {
             system_prompt: String::from(system_prompt),
         })
         .map_err(|error| format!("template open failed: {error}"))?;
-    let position = match wait_for_worker_event_with_spinner(worker, &mut spinner)? {
-        engine::WorkerEvent::Ready { position } => position,
+    let (position, backend, workers) = match wait_for_worker_event_with_spinner(worker, &mut spinner)? {
+        engine::WorkerEvent::Ready {
+            position,
+            backend,
+            workers,
+        } => (position, backend, workers),
         other => return Err(format!("unexpected worker event during open: {other:?}")),
     };
     clear_prompt_for_output().map_err(|error| format!("template status clear failed: {error}"))?;
     vshell::linef(format_args!(
-        "lumen-bp: template ready prefix_tokens={} system_prefill={} ownership=blueprint-userspace-worker",
-        position, SYSTEM_PROMPT_PREFILL_ENABLED as u8,
+        "lumen-bp: template ready model=LFM2.5-350M-Q8_0 prefix_tokens={} system_prefill={} backend={} workers={} ownership=blueprint-userspace-worker",
+        position, SYSTEM_PROMPT_PREFILL_ENABLED as u8, backend, workers,
     ));
     vshell::line(
         "lumen-bp: type a prompt · Esc/F10 returns to Shell2 · vmx_tui resumes this session",
@@ -764,9 +774,13 @@ fn prepare_pause(prepare: replication::PreparePause, state: &mut LogicalState) -
         return false;
     }
     match wait_for_worker_event(worker) {
-        Ok(engine::WorkerEvent::Ready { position }) => {
+        Ok(engine::WorkerEvent::Ready {
+            position,
+            backend,
+            workers,
+        }) => {
             vshell::linef(format_args!(
-                "lumen-bp: private session ready position={position} baseline_replayed=0"
+                "lumen-bp: private session ready position={position} backend={backend} workers={workers} baseline_replayed=0"
             ));
             true
         }
@@ -890,7 +904,7 @@ fn log_raw_reply(turn: u64, raw: &[u8]) {
 }
 
 fn emit_text_reply(turn: u64, text: &str) {
-    if let Err(error) = lumen::present_reply(turn, text) {
+    if let Err(error) = spirit::present_text_silent(turn, text) {
         vshell::linef(format_args!(
             "lumen-bp: Spirit response handoff failed error={error:?}"
         ));
