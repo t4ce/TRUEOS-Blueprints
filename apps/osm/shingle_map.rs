@@ -6,7 +6,7 @@
 //! green once a wanted key completes. Pixel texturing is deliberately deferred
 //! to the next pass.
 
-use crate::{camera::Map, viewport::TileKey};
+use crate::{camera::Map, tile_key::TileKey};
 use o1ui5::{
     rgba, Cmd, FramePush, Handle, Shingle, ShingleFloorSubmitV1, SlabRing, NO_PARENT,
     SHINGLE_WGSL_FNV1A64,

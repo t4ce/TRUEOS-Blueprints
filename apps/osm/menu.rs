@@ -1,9 +1,11 @@
-//! Map-specific menu action; standard collapse/restore belongs to UI4.
+//! Map-specific dynamic context menu; standard collapse/restore belongs to UI4.
 use trueos::ui4_scene::{Error, Frame, MenuEntry};
+
 #[derive(Default)]
 pub struct MapMenu {
     invocation: Option<(u64, Option<(f64, f64)>, String)>,
 }
+
 fn entries(label: &str, enabled: bool) -> [MenuEntry<'_, bool>; 1] {
     [if enabled {
         MenuEntry::new(label, |open| *open = true)
@@ -11,11 +13,13 @@ fn entries(label: &str, enabled: bool) -> [MenuEntry<'_, bool>; 1] {
         MenuEntry::disabled(label)
     }]
 }
+
 impl MapMenu {
     pub fn new(frame: &mut Frame) -> Result<Self, Error> {
         frame.register_dynamic_context_menu()?;
         Ok(Self::default())
     }
+
     pub fn tick(
         &mut self,
         frame: &mut Frame,

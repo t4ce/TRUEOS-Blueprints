@@ -77,6 +77,32 @@ impl Map {
         self.y = y;
         changed
     }
+
+    pub(crate) fn coordinates_at(
+        self,
+        width: u32,
+        map_height: u32,
+        x: i32,
+        y: i32,
+    ) -> Option<(f64, f64)> {
+        if !(0..width as i32).contains(&x) || !(0..map_height as i32).contains(&y) {
+            return None;
+        }
+        let left = self.x - f64::from(width) * 0.5;
+        let top = self.y - f64::from(map_height) * 0.5;
+        let world = self.world_size();
+        let px = (left + f64::from(x)).rem_euclid(world);
+        let py = top + f64::from(y);
+        if !(0.0..=world).contains(&py) {
+            return None;
+        }
+        let lon = px / world * 360.0 - 180.0;
+        let lat = (std::f64::consts::PI * (1.0 - 2.0 * py / world))
+            .sinh()
+            .atan()
+            .to_degrees();
+        Some((lon, lat))
+    }
 }
 
 fn scale_about(value: f64, offset: f64, scale: f64) -> f64 {
