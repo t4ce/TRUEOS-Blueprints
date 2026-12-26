@@ -142,9 +142,9 @@ pub fn configured_port() -> u16 {
 
 fn tool_prompt_style() -> &'static str {
     match std::env::var("LUMEN_TOOL_PROMPT_STYLE") {
-        Ok(value) if value.trim() == TOOL_PROMPT_STYLE_NAME_DESC => TOOL_PROMPT_STYLE_NAME_DESC,
+        Ok(value) if value.trim() == TOOL_PROMPT_STYLE_NAMES => TOOL_PROMPT_STYLE_NAMES,
         Ok(value) if value.trim() == TOOL_PROMPT_STYLE_JSON => TOOL_PROMPT_STYLE_JSON,
-        _ => TOOL_PROMPT_STYLE_NAMES,
+        _ => TOOL_PROMPT_STYLE_NAME_DESC,
     }
 }
 
