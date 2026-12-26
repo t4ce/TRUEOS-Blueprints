@@ -534,6 +534,7 @@ struct KvCache {
 
 struct Lfm25Session {
     position: u32,
+    stepped_tokens: Vec<u32>,
     shortconv: Vec<Vec<[f32; 2]>>,
     kv: Vec<KvCache>,
 }
@@ -555,6 +556,7 @@ impl Lfm25Session {
         }
         Ok(Self {
             position: 0,
+            stepped_tokens: Vec::new(),
             shortconv,
             kv,
         })
@@ -886,6 +888,7 @@ impl Lfm25Session {
             .position
             .checked_add(1)
             .ok_or_else(|| String::from("position overflow"))?;
+        self.stepped_tokens.push(token);
 
         if !compute_logits {
             return Ok(None);
@@ -1129,6 +1132,319 @@ fn run_generation(
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChatRole {
+    System,
+    User,
+    Assistant,
+    Tool,
+}
+
+impl ChatRole {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::User => "user",
+            Self::Assistant => "assistant",
+            Self::Tool => "tool",
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ChatMessage {
+    pub role: ChatRole,
+    pub content: String,
+}
+
+pub struct ResponsesTurnRequest {
+    pub messages: Vec<ChatMessage>,
+    pub max_output_tokens: usize,
+    pub stream_tx: Sender<ResponsesStreamEvent>,
+}
+
+impl core::fmt::Debug for ResponsesTurnRequest {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ResponsesTurnRequest")
+            .field("messages_len", &self.messages.len())
+            .field("max_output_tokens", &self.max_output_tokens)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum ResponsesStreamEvent {
+    Started {
+        input_tokens: usize,
+        cached_tokens: usize,
+    },
+    TextDelta(String),
+    Completed {
+        full_text: String,
+        is_tool_call: bool,
+        input_tokens: usize,
+        cached_tokens: usize,
+        output_tokens: usize,
+    },
+    Error(String),
+}
+
+fn encode_text_with_tool_markers(
+    model: &LoadedLfm25,
+    text: &str,
+    out: &mut Vec<u32>,
+) -> Result<(), String> {
+    const START: &str = "<|tool_call_start|>";
+    const END: &str = "<|tool_call_end|>";
+    let tok = model.tokenizer();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let next_start = rest.find(START);
+        let next_end = rest.find(END);
+        match (next_start, next_end) {
+            (Some(s), Some(e)) if s < e => {
+                if s > 0 {
+                    out.extend(
+                        tok.encode(&rest[..s])
+                            .map_err(|err| format!("encode text: {err:?}"))?,
+                    );
+                }
+                out.push(model.tool_call_start_id());
+                rest = &rest[s + START.len()..];
+            }
+            (_, Some(e)) => {
+                if e > 0 {
+                    out.extend(
+                        tok.encode(&rest[..e])
+                            .map_err(|err| format!("encode text: {err:?}"))?,
+                    );
+                }
+                out.push(model.tool_call_end_id());
+                rest = &rest[e + END.len()..];
+            }
+            (Some(s), None) => {
+                if s > 0 {
+                    out.extend(
+                        tok.encode(&rest[..s])
+                            .map_err(|err| format!("encode text: {err:?}"))?,
+                    );
+                }
+                out.push(model.tool_call_start_id());
+                rest = &rest[s + START.len()..];
+            }
+            (None, None) => {
+                out.extend(
+                    tok.encode(rest)
+                        .map_err(|err| format!("encode text: {err:?}"))?,
+                );
+                break;
+            }
+        }
+    }
+    Ok(())
+}
+
+fn encode_single_message(model: &LoadedLfm25, msg: &ChatMessage) -> Result<Vec<u32>, String> {
+    let tok = model.tokenizer();
+    let mut out = Vec::new();
+    out.push(tok.im_start_id());
+    out.extend(
+        tok.encode(msg.role.as_str())
+            .map_err(|err| format!("encode role: {err:?}"))?,
+    );
+    out.extend(
+        tok.encode("\n")
+            .map_err(|err| format!("encode nl: {err:?}"))?,
+    );
+    if msg.role == ChatRole::Assistant {
+        encode_text_with_tool_markers(model, &msg.content, &mut out)?;
+    } else {
+        out.extend(
+            tok.encode(&msg.content)
+                .map_err(|err| format!("encode content: {err:?}"))?,
+        );
+    }
+    out.push(tok.im_end_id());
+    out.extend(
+        tok.encode("\n")
+            .map_err(|err| format!("encode nl: {err:?}"))?,
+    );
+    Ok(out)
+}
+
+fn encode_chat_messages(
+    model: &LoadedLfm25,
+    messages: &[ChatMessage],
+    max_prompt_tokens: usize,
+) -> Result<Vec<u32>, String> {
+    let tok = model.tokenizer();
+    let assistant_open = {
+        let mut t = Vec::new();
+        t.push(tok.im_start_id());
+        t.extend(
+            tok.encode("assistant\n")
+                .map_err(|err| format!("encode assistant open: {err:?}"))?,
+        );
+        t
+    };
+
+    let mut encoded: Vec<(ChatRole, Vec<u32>)> = Vec::with_capacity(messages.len());
+    for msg in messages {
+        encoded.push((msg.role, encode_single_message(model, msg)?));
+    }
+
+    // Keep the leading system message (if any) and drop oldest middle messages if needed.
+    let fixed_overhead = 1 + assistant_open.len();
+    let budget = max_prompt_tokens.saturating_sub(fixed_overhead);
+    let total_len = |items: &[(ChatRole, Vec<u32>)]| -> usize {
+        items.iter().map(|(_, toks)| toks.len()).sum()
+    };
+
+    if total_len(&encoded) > budget {
+        let keep_head = usize::from(
+            encoded
+                .first()
+                .is_some_and(|(role, _)| *role == ChatRole::System),
+        );
+        while encoded.len() > keep_head + 1 && total_len(&encoded) > budget {
+            encoded.remove(keep_head);
+        }
+    }
+
+    let mut tokens = Vec::with_capacity(fixed_overhead + total_len(&encoded).min(budget));
+    tokens.push(tok.bos_id());
+    for (_, msg_toks) in encoded {
+        if tokens.len() + msg_toks.len() + assistant_open.len() <= max_prompt_tokens {
+            tokens.extend(msg_toks);
+        } else {
+            // Truncate this final oversized message tail cleanly so context never overflows.
+            let remaining = max_prompt_tokens.saturating_sub(tokens.len() + assistant_open.len() + 2);
+            if remaining > 0 {
+                let take = remaining.min(msg_toks.len());
+                tokens.extend_from_slice(&msg_toks[..take]);
+                tokens.push(tok.im_end_id());
+                tokens.extend(
+                    tok.encode("\n")
+                        .map_err(|err| format!("encode nl: {err:?}"))?,
+                );
+            }
+        }
+    }
+    tokens.extend(assistant_open);
+    Ok(tokens)
+}
+
+fn run_responses_turn(
+    model: &Arc<LoadedLfm25>,
+    pool: &mut RowWorkerPool,
+    projector: Option<Q8VnniProjector>,
+    http_session: &mut Option<Lfm25Session>,
+    req: &ResponsesTurnRequest,
+) -> Result<(), String> {
+    let max_output = req.max_output_tokens.clamp(1, 1_024);
+    let max_prompt = (MAX_CONTEXT as usize).saturating_sub(max_output + 16);
+    let prompt_tokens = encode_chat_messages(model, &req.messages, max_prompt)?;
+    if prompt_tokens.is_empty() {
+        return Err(String::from("empty chat prompt"));
+    }
+
+    let can_reuse = http_session.as_ref().is_some_and(|session| {
+        !session.stepped_tokens.is_empty()
+            && session.stepped_tokens.len() < prompt_tokens.len()
+            && prompt_tokens.starts_with(&session.stepped_tokens)
+    });
+
+    let cached_tokens = if can_reuse {
+        http_session.as_ref().unwrap().stepped_tokens.len()
+    } else {
+        *http_session = Some(Lfm25Session::new()?);
+        0
+    };
+
+    let input_tokens = prompt_tokens.len();
+    let _ = req.stream_tx.send(ResponsesStreamEvent::Started {
+        input_tokens,
+        cached_tokens,
+    });
+
+    let session = http_session.as_mut().unwrap();
+    let uncached = &prompt_tokens[cached_tokens..];
+    let mut next_token = None;
+    for (idx, &token) in uncached.iter().enumerate() {
+        if idx + 1 == uncached.len() {
+            next_token = session.step_token(model, pool, projector, token, true)?;
+        } else {
+            let _ = session.step_token(model, pool, projector, token, false)?;
+        }
+    }
+
+    let tokenizer = model.tokenizer();
+    let tool_start_id = model.tool_call_start_id();
+    let tool_end_id = model.tool_call_end_id();
+    let mut generated = Vec::new();
+    let mut is_tool_call = false;
+    let mut emitted_utf8_len = 0usize;
+
+    for idx in 0..max_output {
+        let token = next_token.ok_or_else(|| String::from("missing next token"))?;
+        if tokenizer.is_stop(token) {
+            break;
+        }
+        if idx == 0 && token == tool_start_id {
+            is_tool_call = true;
+        }
+        generated.push(token);
+
+        if is_tool_call {
+            if token == tool_end_id {
+                break;
+            }
+        } else if let Ok(bytes) = tokenizer.decode(&generated, false) {
+            if idx == 0 && bytes.starts_with(b"<|tool_call_start|>") {
+                is_tool_call = true;
+            } else if bytes.len() > emitted_utf8_len {
+                let tail = &bytes[emitted_utf8_len..];
+                let valid_len = match core::str::from_utf8(tail) {
+                    Ok(_) => tail.len(),
+                    Err(err) => err.valid_up_to(),
+                };
+                if valid_len > 0 {
+                    let delta = String::from_utf8_lossy(&tail[..valid_len]).into_owned();
+                    emitted_utf8_len += valid_len;
+                    let _ = req.stream_tx.send(ResponsesStreamEvent::TextDelta(delta));
+                }
+            }
+        }
+
+        if idx + 1 == max_output {
+            break;
+        }
+        next_token = session.step_token(model, pool, projector, token, true)?;
+    }
+
+    let full_bytes = tokenizer
+        .decode(&generated, false)
+        .map_err(|err| format!("decode failed: {err:?}"))?;
+    let full_text = String::from_utf8_lossy(&full_bytes).into_owned();
+
+    // Flush any remaining UTF-8 tail if not a tool call.
+    if !is_tool_call && full_bytes.len() > emitted_utf8_len {
+        let tail = String::from_utf8_lossy(&full_bytes[emitted_utf8_len..]).into_owned();
+        if !tail.is_empty() {
+            let _ = req.stream_tx.send(ResponsesStreamEvent::TextDelta(tail));
+        }
+    }
+
+    let _ = req.stream_tx.send(ResponsesStreamEvent::Completed {
+        full_text,
+        is_tool_call,
+        input_tokens,
+        cached_tokens,
+        output_tokens: generated.len(),
+    });
+    Ok(())
+}
+
 #[derive(Debug, Clone)]
 pub struct WorkerReply {
     pub text: Vec<u8>,
@@ -1152,6 +1468,7 @@ pub enum WorkerCommand {
         reply_tail: Vec<u32>,
         result: String,
     },
+    RunResponses(ResponsesTurnRequest),
     RequestCheckpoint,
     Restore {
         checkpoint: Vec<u8>,
@@ -1200,6 +1517,10 @@ impl LumenWorker {
             .map_err(|_| String::from("lumen worker channel closed"))
     }
 
+    pub fn clone_sender(&self) -> Sender<WorkerCommand> {
+        self.tx.clone()
+    }
+
     pub fn try_recv(&self) -> Result<Option<WorkerEvent>, String> {
         match self.rx.try_recv() {
             Ok(event) => Ok(Some(event)),
@@ -1244,6 +1565,7 @@ fn worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>) {
     let mut pool: Option<RowWorkerPool> = None;
     let mut projector: Option<Q8VnniProjector> = None;
     let mut session: Option<Lfm25Session> = None;
+    let mut http_session: Option<Lfm25Session> = None;
 
     while let Ok(cmd) = cmd_rx.recv() {
         match cmd {
@@ -1357,6 +1679,17 @@ fn worker_loop(cmd_rx: Receiver<WorkerCommand>, evt_tx: Sender<WorkerEvent>) {
                     Err(error) => {
                         let _ = evt_tx.send(WorkerEvent::Error(error));
                     }
+                }
+            }
+            WorkerCommand::RunResponses(req) => {
+                let outcome = (|| -> Result<(), String> {
+                    let (loaded, _backend, _workers) =
+                        ensure_runtime(&mut model, &mut pool, &mut projector)?;
+                    let active_pool = pool.as_mut().unwrap();
+                    run_responses_turn(&loaded, active_pool, projector, &mut http_session, &req)
+                })();
+                if let Err(error) = outcome {
+                    let _ = req.stream_tx.send(ResponsesStreamEvent::Error(error));
                 }
             }
             WorkerCommand::RequestCheckpoint => {

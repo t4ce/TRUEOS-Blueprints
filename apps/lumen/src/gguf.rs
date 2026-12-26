@@ -46,6 +46,8 @@ pub struct LoadedLfm25 {
     q8_ranges: Vec<Option<(usize, usize)>>,
     f32_tensors: Vec<Option<Vec<f32>>>,
     tokenizer: Lfm25Tokenizer,
+    tool_call_start_id: u32,
+    tool_call_end_id: u32,
 }
 
 impl LoadedLfm25 {
@@ -104,7 +106,8 @@ impl LoadedLfm25 {
         }
 
         let parsed = parse_gguf(&gguf)?;
-        let tokenizer_artifact = build_tokenizer_artifact(parsed.metadata)?;
+        let (tokenizer_artifact, tool_call_start_id, tool_call_end_id) =
+            build_tokenizer_artifact(parsed.metadata)?;
         let tokenizer = Lfm25Tokenizer::from_artifact(&tokenizer_artifact)
             .map_err(|error| format!("tokenizer artifact rejected: {error:?}"))?;
 
@@ -223,6 +226,8 @@ impl LoadedLfm25 {
             q8_ranges,
             f32_tensors,
             tokenizer,
+            tool_call_start_id,
+            tool_call_end_id,
         })
     }
 
@@ -249,6 +254,14 @@ impl LoadedLfm25 {
 
     pub const fn tokenizer(&self) -> &Lfm25Tokenizer {
         &self.tokenizer
+    }
+
+    pub const fn tool_call_start_id(&self) -> u32 {
+        self.tool_call_start_id
+    }
+
+    pub const fn tool_call_end_id(&self) -> u32 {
+        self.tool_call_end_id
     }
 }
 
@@ -510,7 +523,7 @@ fn parse_gguf(bytes: &[u8]) -> Result<ParsedGguf, String> {
     })
 }
 
-fn build_tokenizer_artifact(metadata: TokenizerMetadata) -> Result<Vec<u8>, String> {
+fn build_tokenizer_artifact(metadata: TokenizerMetadata) -> Result<(Vec<u8>, u32, u32), String> {
     if metadata.model.as_deref() != Some("gpt2")
         || metadata.pre.as_deref() != Some("lfm2")
         || metadata.add_bos != Some(true)
@@ -557,6 +570,12 @@ fn build_tokenizer_artifact(metadata: TokenizerMetadata) -> Result<Vec<u8>, Stri
     let im_end = *encoded_to_id
         .get("<|im_end|>")
         .ok_or_else(|| String::from("missing <|im_end|>"))?;
+    let tool_call_start = *encoded_to_id
+        .get("<|tool_call_start|>")
+        .ok_or_else(|| String::from("missing <|tool_call_start|>"))?;
+    let tool_call_end = *encoded_to_id
+        .get("<|tool_call_end|>")
+        .ok_or_else(|| String::from("missing <|tool_call_end|>"))?;
     let decoder = gpt2_byte_decoder()?;
 
     let mut raw_tokens = Vec::with_capacity(encoded_tokens.len());
@@ -625,7 +644,7 @@ fn build_tokenizer_artifact(metadata: TokenizerMetadata) -> Result<Vec<u8>, Stri
         artifact.extend_from_slice(&right.to_le_bytes());
         artifact.extend_from_slice(&merged.to_le_bytes());
     }
-    Ok(artifact)
+    Ok((artifact, tool_call_start, tool_call_end))
 }
 
 fn gpt2_byte_decoder() -> Result<BTreeMap<char, u8>, String> {

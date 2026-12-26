@@ -1,7 +1,8 @@
-// trueos-blueprint: features = ["tokio-runtime", "spirit"]
+// trueos-blueprint: features = ["lifecycle-net", "spirit"]
 
 mod engine;
 mod gguf;
+mod http_server;
 
 extern crate alloc;
 
@@ -54,6 +55,7 @@ struct LogicalState {
     reply_tail_len: usize,
     model_checkpoint: Vec<u8>,
     worker: Option<engine::LumenWorker>,
+    http_server: Option<http_server::LumenHttpServer>,
 }
 
 impl LogicalState {
@@ -64,6 +66,7 @@ impl LogicalState {
             reply_tail_len: 0,
             model_checkpoint: Vec::new(),
             worker: None,
+            http_server: None,
         }
     }
 
@@ -71,7 +74,39 @@ impl LogicalState {
         self.worker.get_or_insert_with(engine::LumenWorker::spawn)
     }
 
+    fn start_http_server(&mut self) -> Option<u16> {
+        if let Some(server) = self.http_server.as_ref() {
+            return Some(server.port());
+        }
+        let sender = self.worker().clone_sender();
+        let port = http_server::configured_port();
+        match http_server::LumenHttpServer::start(sender, port) {
+            Ok(server) => {
+                let bound = server.port();
+                self.http_server = Some(server);
+                Some(bound)
+            }
+            Err(error) => {
+                diag(
+                    level::ERROR,
+                    format_args!("local responses api bind failed port={port}: {error}"),
+                );
+                vshell::linef(format_args!(
+                    "lumen-bp: LocalBrain API unavailable port={port}: {error}"
+                ));
+                None
+            }
+        }
+    }
+
+    fn stop_http_server(&mut self) {
+        if let Some(server) = self.http_server.take() {
+            server.shutdown();
+        }
+    }
+
     fn close_worker(&mut self) {
+        self.stop_http_server();
         if let Some(worker) = self.worker.take() {
             worker.close();
         }
@@ -326,9 +361,13 @@ fn initialize_lumen(state: &mut LogicalState) -> Result<(), String> {
         other => return Err(format!("unexpected worker event during open: {other:?}")),
     };
     clear_prompt_for_output().map_err(|error| format!("template status clear failed: {error}"))?;
+    let api_line = match state.start_http_server() {
+        Some(port) => format!("http://127.0.0.1:{port}/v1"),
+        None => String::from("unavailable"),
+    };
     vshell::linef(format_args!(
-        "lumen-bp: template ready model=LFM2.5-350M-Q8_0 prefix_tokens={} system_prefill={} backend={} workers={} ownership=blueprint-userspace-worker",
-        position, SYSTEM_PROMPT_PREFILL_ENABLED as u8, backend, workers,
+        "lumen-bp: template ready model=LFM2.5-350M-Q8_0 prefix_tokens={} system_prefill={} backend={} workers={} api={} ownership=blueprint-userspace-worker",
+        position, SYSTEM_PROMPT_PREFILL_ENABLED as u8, backend, workers, api_line,
     ));
     vshell::line(
         "lumen-bp: type a prompt · Esc/F10 returns to Shell2 · vmx_tui resumes this session",
@@ -779,8 +818,12 @@ fn prepare_pause(prepare: replication::PreparePause, state: &mut LogicalState) -
             backend,
             workers,
         }) => {
+            let api_line = match state.start_http_server() {
+                Some(port) => format!("http://127.0.0.1:{port}/v1"),
+                None => String::from("unavailable"),
+            };
             vshell::linef(format_args!(
-                "lumen-bp: private session ready position={position} backend={backend} workers={workers} baseline_replayed=0"
+                "lumen-bp: private session ready position={position} backend={backend} workers={workers} api={api_line} baseline_replayed=0"
             ));
             true
         }
@@ -905,9 +948,10 @@ fn log_raw_reply(turn: u64, raw: &[u8]) {
 
 fn emit_text_reply(turn: u64, text: &str) {
     if let Err(error) = spirit::present_text_silent(turn, text) {
-        vshell::linef(format_args!(
-            "lumen-bp: Spirit response handoff failed error={error:?}"
-        ));
+        diag(
+            level::DEBUG,
+            format_args!("Spirit response handoff skipped error={error:?}"),
+        );
     }
     vshell::linef(format_args!("lumen: {text}"));
 }
