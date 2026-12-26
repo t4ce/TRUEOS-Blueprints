@@ -6,7 +6,7 @@
 //! relying on a kernel inference service.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
@@ -1161,6 +1161,7 @@ pub struct ResponsesTurnRequest {
     pub messages: Vec<ChatMessage>,
     pub max_output_tokens: usize,
     pub stream_tx: Sender<ResponsesStreamEvent>,
+    pub cancel: Arc<AtomicBool>,
 }
 
 impl core::fmt::Debug for ResponsesTurnRequest {
@@ -1177,6 +1178,12 @@ pub enum ResponsesStreamEvent {
     Started {
         input_tokens: usize,
         cached_tokens: usize,
+        raw_tokens: usize,
+    },
+    PrefillProgress {
+        done: usize,
+        total: usize,
+        elapsed_ms: u64,
     },
     TextDelta(String),
     Completed {
@@ -1276,7 +1283,7 @@ fn encode_chat_messages(
     model: &LoadedLfm25,
     messages: &[ChatMessage],
     max_prompt_tokens: usize,
-) -> Result<Vec<u32>, String> {
+) -> Result<(Vec<u32>, usize), String> {
     let tok = model.tokenizer();
     let assistant_open = {
         let mut t = Vec::new();
@@ -1299,6 +1306,7 @@ fn encode_chat_messages(
     let total_len = |items: &[(ChatRole, Vec<u32>)]| -> usize {
         items.iter().map(|(_, toks)| toks.len()).sum()
     };
+    let raw_tokens = fixed_overhead + total_len(&encoded);
 
     if total_len(&encoded) > budget {
         let keep_head = usize::from(
@@ -1331,7 +1339,7 @@ fn encode_chat_messages(
         }
     }
     tokens.extend(assistant_open);
-    Ok(tokens)
+    Ok((tokens, raw_tokens))
 }
 
 fn run_responses_turn(
@@ -1341,9 +1349,13 @@ fn run_responses_turn(
     http_session: &mut Option<Lfm25Session>,
     req: &ResponsesTurnRequest,
 ) -> Result<(), String> {
+    if req.cancel.load(Ordering::Acquire) {
+        return Err(String::from("client cancelled"));
+    }
+    let start = Instant::now();
     let max_output = req.max_output_tokens.clamp(1, 1_024);
     let max_prompt = (MAX_CONTEXT as usize).saturating_sub(max_output + 16);
-    let prompt_tokens = encode_chat_messages(model, &req.messages, max_prompt)?;
+    let (prompt_tokens, raw_tokens) = encode_chat_messages(model, &req.messages, max_prompt)?;
     if prompt_tokens.is_empty() {
         return Err(String::from("empty chat prompt"));
     }
@@ -1365,16 +1377,35 @@ fn run_responses_turn(
     let _ = req.stream_tx.send(ResponsesStreamEvent::Started {
         input_tokens,
         cached_tokens,
+        raw_tokens,
     });
 
     let session = http_session.as_mut().unwrap();
     let uncached = &prompt_tokens[cached_tokens..];
+    let total_uncached = uncached.len();
+    let mut last_progress = Instant::now();
     let mut next_token = None;
     for (idx, &token) in uncached.iter().enumerate() {
-        if idx + 1 == uncached.len() {
+        if req.cancel.load(Ordering::Acquire) {
+            return Err(String::from("client cancelled"));
+        }
+        if idx + 1 == total_uncached {
             next_token = session.step_token(model, pool, projector, token, true)?;
         } else {
             let _ = session.step_token(model, pool, projector, token, false)?;
+        }
+        let done = idx + 1;
+        if done == total_uncached
+            || done % 32 == 0
+            || last_progress.elapsed() >= Duration::from_secs(2)
+        {
+            last_progress = Instant::now();
+            let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let _ = req.stream_tx.send(ResponsesStreamEvent::PrefillProgress {
+                done,
+                total: total_uncached,
+                elapsed_ms,
+            });
         }
     }
 
@@ -1386,6 +1417,9 @@ fn run_responses_turn(
     let mut emitted_utf8_len = 0usize;
 
     for idx in 0..max_output {
+        if req.cancel.load(Ordering::Acquire) {
+            return Err(String::from("client cancelled"));
+        }
         let token = next_token.ok_or_else(|| String::from("missing next token"))?;
         if tokenizer.is_stop(token) {
             break;

@@ -71,7 +71,6 @@ fn run() -> Result<(), i32> {
     let mut last_frame_ns = clock::monotonic_nanos();
     let mut last_log_ns = last_frame_ns;
     let mut failures = 0u64;
-    let mut space_down = false;
 
     logl::log(
         level::IMPORTANT,
@@ -94,7 +93,6 @@ fn run() -> Result<(), i32> {
             match frame.take_keyboard_event() {
                 Ok(Some(event)) => {
                     if event.kind == KEYBOARD_OUTPUT_KIND_DEVICE_LOST {
-                        space_down = false;
                         continue;
                     }
                     if event.kind != KEYBOARD_OUTPUT_KIND_KEY
@@ -103,13 +101,8 @@ fn run() -> Result<(), i32> {
                         continue;
                     }
                     if event.flags & KEYBOARD_OUTPUT_FLAG_PRESS == 0 {
-                        space_down = false;
                         continue;
                     }
-                    if space_down {
-                        continue;
-                    }
-                    space_down = true;
                     let mode = demo.toggle_mode();
                     let _ = frame.set_title(mode.title());
                     logl::log(

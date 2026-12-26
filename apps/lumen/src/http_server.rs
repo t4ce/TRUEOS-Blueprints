@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::sync::Arc;
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
@@ -22,7 +22,62 @@ const MAX_TOOL_OUTPUT_CHARS: usize = 6_000;
 const DEFAULT_MAX_OUTPUT_TOKENS: usize = 512;
 const MODEL_ID: &str = "lfm2.5-350m";
 
+const SSE_HEARTBEAT_INTERVAL: Duration = Duration::from_secs(5);
+const PROMPT_PREVIEW_CHARS: usize = 60;
+
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+
+fn emit_api_log(log_tx: &Sender<String>, line: String) {
+    #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+    {
+        let _ = trueos::logl::log_record(trueos::logl::level::INFO, "lumen-api", line.as_str());
+    }
+    let _ = log_tx.send(line);
+}
+
+fn in_progress_sse(resp_id: &str) -> String {
+    sse_event(
+        "response.in_progress",
+        &json!({
+            "type": "response.in_progress",
+            "response": {"id": resp_id, "status": "in_progress"}
+        }),
+    )
+}
+
+fn sanitize_preview(text: &str, max_chars: usize) -> String {
+    let mut out = String::new();
+    let mut count = 0usize;
+    let mut truncated = false;
+    let mut last_space = false;
+    for ch in text.chars() {
+        let normalized = if ch.is_control() || ch == '\r' || ch == '\n' || ch == '\t' {
+            ' '
+        } else {
+            ch
+        };
+        if normalized == ' ' {
+            if out.is_empty() || last_space {
+                continue;
+            }
+            last_space = true;
+        } else {
+            last_space = false;
+        }
+        if count >= max_chars {
+            truncated = true;
+            break;
+        }
+        out.push(normalized);
+        count += 1;
+    }
+    let trimmed = out.trim_end();
+    if truncated {
+        format!("{trimmed}...")
+    } else {
+        trimmed.to_string()
+    }
+}
 
 pub fn configured_port() -> u16 {
     std::env::var("LUMEN_HTTP_PORT")
@@ -39,7 +94,11 @@ pub struct LumenHttpServer {
 }
 
 impl LumenHttpServer {
-    pub fn start(worker_tx: Sender<WorkerCommand>, port: u16) -> Result<Self, String> {
+    pub fn start(
+        worker_tx: Sender<WorkerCommand>,
+        log_tx: Sender<String>,
+        port: u16,
+    ) -> Result<Self, String> {
         let shutdown = Arc::new(AtomicBool::new(false));
         let (ready_tx, ready_rx) = mpsc::channel::<Result<u16, String>>();
         let thread_shutdown = Arc::clone(&shutdown);
@@ -48,9 +107,9 @@ impl LumenHttpServer {
             .name(String::from("lumen-http"))
             .spawn(move || {
                 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
-                run_trueos_server(worker_tx, port, thread_shutdown, ready_tx);
+                run_trueos_server(worker_tx, log_tx, port, thread_shutdown, ready_tx);
                 #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
-                run_host_server(worker_tx, port, thread_shutdown, ready_tx);
+                run_host_server(worker_tx, log_tx, port, thread_shutdown, ready_tx);
             })
             .map_err(|error| format!("spawn lumen-http thread: {error}"))?;
 
@@ -89,6 +148,7 @@ impl Drop for LumenHttpServer {
 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
 fn run_trueos_server(
     worker_tx: Sender<WorkerCommand>,
+    log_tx: Sender<String>,
     port: u16,
     shutdown: Arc<AtomicBool>,
     ready_tx: Sender<Result<u16, String>>,
@@ -126,7 +186,12 @@ fn run_trueos_server(
                 Err(_) => continue,
             };
             let tx = worker_tx.clone();
-            let _ = handle_trueos_connection(stream, tx).await;
+            let ltx = log_tx.clone();
+            let _ = trueos::tokio::spawn(async move {
+                if let Err(error) = handle_trueos_connection(stream, tx, ltx.clone()).await {
+                    emit_api_log(&ltx, format!("lumen-api: connection error: {error}"));
+                }
+            });
         }
     });
 }
@@ -135,21 +200,27 @@ fn run_trueos_server(
 async fn handle_trueos_connection(
     mut stream: trueos::tokio::net::TcpStream,
     worker_tx: Sender<WorkerCommand>,
+    log_tx: Sender<String>,
 ) -> Result<(), String> {
     use trueos::tokio::io::{AsyncReadExt, AsyncWriteExt};
 
+    let req_seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     let header_end = loop {
         let n = stream
             .read(&mut buf)
             .await
-            .map_err(|error| format!("read header: {error}"))?;
+            .map_err(|error| format!("req#{req_seq} read header: {error}"))?;
         if n == 0 {
             return Ok(());
         }
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > MAX_REQUEST_BYTES {
+            emit_api_log(
+                &log_tx,
+                format!("lumen-api: req#{req_seq} 413 header too large bytes={}", raw.len()),
+            );
             let _ = write_trueos_simple(&mut stream, "413 Payload Too Large", "application/json", r#"{"error":"request too large"}"#).await;
             return Ok(());
         }
@@ -164,12 +235,16 @@ async fn handle_trueos_connection(
         let n = stream
             .read(&mut buf)
             .await
-            .map_err(|error| format!("read body: {error}"))?;
+            .map_err(|error| format!("req#{req_seq} read body: {error}"))?;
         if n == 0 {
             break;
         }
         raw.extend_from_slice(&buf[..n]);
         if raw.len() > MAX_REQUEST_BYTES {
+            emit_api_log(
+                &log_tx,
+                format!("lumen-api: req#{req_seq} 413 body too large bytes={}", raw.len()),
+            );
             let _ = write_trueos_simple(&mut stream, "413 Payload Too Large", "application/json", r#"{"error":"request too large"}"#).await;
             return Ok(());
         }
@@ -179,12 +254,16 @@ async fn handle_trueos_connection(
             let n = stream
                 .read(&mut buf)
                 .await
-                .map_err(|error| format!("read chunked body: {error}"))?;
+                .map_err(|error| format!("req#{req_seq} read chunked body: {error}"))?;
             if n == 0 {
                 break;
             }
             raw.extend_from_slice(&buf[..n]);
             if raw.len() > MAX_REQUEST_BYTES {
+                emit_api_log(
+                    &log_tx,
+                    format!("lumen-api: req#{req_seq} 413 chunked body too large bytes={}", raw.len()),
+                );
                 let _ = write_trueos_simple(&mut stream, "413 Payload Too Large", "application/json", r#"{"error":"request too large"}"#).await;
                 return Ok(());
             }
@@ -200,54 +279,158 @@ async fn handle_trueos_connection(
     let clean_path = path.split('?').next().unwrap_or(path.as_str());
     match (method.as_str(), clean_path) {
         ("GET", "/healthz") => {
+            emit_api_log(&log_tx, format!("lumen-api: req#{req_seq} GET {clean_path}"));
             let payload = json!({"status": "ok", "model": MODEL_ID}).to_string();
             write_trueos_simple(&mut stream, "200 OK", "application/json", &payload).await?;
         }
         ("GET", "/v1/models") | ("GET", "/models") => {
+            emit_api_log(&log_tx, format!("lumen-api: req#{req_seq} GET {clean_path}"));
             let payload = models_list_json();
             write_trueos_simple(&mut stream, "200 OK", "application/json", &payload).await?;
         }
         ("POST", "/v1/responses") | ("POST", "/responses") => {
-            let (parsed_req, declared_tools, want_stream) = match parse_responses_request(&body) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    let payload = json!({"error": {"message": error}}).to_string();
-                    write_trueos_simple(&mut stream, "400 Bad Request", "application/json", &payload).await?;
-                    return Ok(());
-                }
-            };
+            let (parsed_req, declared_tools, want_stream, summary) =
+                match parse_responses_request(&body) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        emit_api_log(
+                            &log_tx,
+                            format!("lumen-api: req#{req_seq} 400 POST {clean_path}: {error}"),
+                        );
+                        let payload = json!({"error": {"message": error}}).to_string();
+                        write_trueos_simple(&mut stream, "400 Bad Request", "application/json", &payload).await?;
+                        return Ok(());
+                    }
+                };
+            emit_api_log(
+                &log_tx,
+                format!(
+                    "lumen-api: req#{req_seq} POST {clean_path} body={}B msgs={} (inst={}B dev={}B usr={}B asst={}B tool={}B) tools={}({}B) stream={} prompt=\"{}\"",
+                    summary.body_bytes,
+                    summary.msg_count,
+                    summary.inst_bytes,
+                    summary.dev_bytes,
+                    summary.user_bytes,
+                    summary.asst_bytes,
+                    summary.tool_msg_bytes,
+                    summary.tool_count,
+                    summary.tools_bytes,
+                    u8::from(want_stream),
+                    summary.prompt_preview,
+                ),
+            );
+            let cancel = Arc::new(AtomicBool::new(false));
             let (stream_tx, stream_rx) = mpsc::channel();
             if worker_tx
                 .send(WorkerCommand::RunResponses(ResponsesTurnRequest {
                     messages: parsed_req.messages,
                     max_output_tokens: parsed_req.max_output_tokens,
                     stream_tx,
+                    cancel: Arc::clone(&cancel),
                 }))
                 .is_err()
             {
+                emit_api_log(
+                    &log_tx,
+                    format!("lumen-api: req#{req_seq} 503 lumen worker unavailable"),
+                );
                 let payload = json!({"error": {"message": "lumen worker unavailable"}}).to_string();
                 write_trueos_simple(&mut stream, "503 Service Unavailable", "application/json", &payload).await?;
                 return Ok(());
             }
+            let turn_start = Instant::now();
+            let mut last_heartbeat = Instant::now();
             let resp_id = next_id("resp");
             if want_stream {
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-                stream.write_all(header.as_bytes()).await.map_err(|e| format!("write sse hdr: {e}"))?;
-                stream.flush().await.map_err(|e| format!("flush sse hdr: {e}"))?;
-                write_trueos_chunk(
+                if let Err(error) = stream.write_all(header.as_bytes()).await {
+                    cancel.store(true, Ordering::Release);
+                    emit_api_log(
+                        &log_tx,
+                        format!("lumen-api: req#{req_seq} client disconnected writing headers: {error}"),
+                    );
+                    return Ok(());
+                }
+                if let Err(error) = stream.flush().await {
+                    cancel.store(true, Ordering::Release);
+                    emit_api_log(
+                        &log_tx,
+                        format!("lumen-api: req#{req_seq} client disconnected flushing headers: {error}"),
+                    );
+                    return Ok(());
+                }
+                if write_trueos_chunk(
                     &mut stream,
                     &sse_event("response.created", &json!({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})),
                 )
-                .await?;
+                .await
+                .is_err()
+                {
+                    cancel.store(true, Ordering::Release);
+                    emit_api_log(
+                        &log_tx,
+                        format!("lumen-api: req#{req_seq} client disconnected on response.created"),
+                    );
+                    return Ok(());
+                }
+                last_heartbeat = Instant::now();
                 loop {
                     match stream_rx.try_recv() {
-                        Ok(ResponsesStreamEvent::Started { .. }) => {}
+                        Ok(ResponsesStreamEvent::Started {
+                            input_tokens,
+                            cached_tokens,
+                            raw_tokens,
+                        }) => {
+                            let uncached = input_tokens.saturating_sub(cached_tokens);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill 0/{uncached} (in={input_tokens} cached={cached_tokens} raw={raw_tokens})"
+                                ),
+                            );
+                        }
+                        Ok(ResponsesStreamEvent::PrefillProgress {
+                            done,
+                            total,
+                            elapsed_ms,
+                        }) => {
+                            let elapsed_s = elapsed_ms as f64 / 1000.0;
+                            let tps = done as f64 / (elapsed_ms.max(1) as f64 / 1000.0);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill {done}/{total} ({tps:.1} tok/s, {elapsed_s:.1}s)"
+                                ),
+                            );
+                            if write_trueos_chunk(&mut stream, &in_progress_sse(&resp_id))
+                                .await
+                                .is_err()
+                            {
+                                cancel.store(true, Ordering::Release);
+                                emit_api_log(
+                                    &log_tx,
+                                    format!("lumen-api: req#{req_seq} client disconnected during prefill"),
+                                );
+                                return Ok(());
+                            }
+                            last_heartbeat = Instant::now();
+                        }
                         Ok(ResponsesStreamEvent::TextDelta(delta)) => {
-                            write_trueos_chunk(
+                            if write_trueos_chunk(
                                 &mut stream,
                                 &sse_event("response.output_text.delta", &json!({"type": "response.output_text.delta", "delta": delta})),
                             )
-                            .await?;
+                            .await
+                            .is_err()
+                            {
+                                cancel.store(true, Ordering::Release);
+                                emit_api_log(
+                                    &log_tx,
+                                    format!("lumen-api: req#{req_seq} client disconnected during stream"),
+                                );
+                                return Ok(());
+                            }
+                            last_heartbeat = Instant::now();
                         }
                         Ok(ResponsesStreamEvent::Completed {
                             full_text,
@@ -256,6 +439,14 @@ async fn handle_trueos_connection(
                             cached_tokens,
                             output_tokens,
                         }) => {
+                            let total_ms = u64::try_from(turn_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} done in={input_tokens} cached={cached_tokens} out={output_tokens} total={total_ms}ms tool={}",
+                                    u8::from(is_tool_call)
+                                ),
+                            );
                             let item = build_output_item(&full_text, is_tool_call, &declared_tools);
                             write_trueos_chunk(
                                 &mut stream,
@@ -270,22 +461,44 @@ async fn handle_trueos_connection(
                             break;
                         }
                         Ok(ResponsesStreamEvent::Error(error)) => {
-                            write_trueos_chunk(
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: {error}"),
+                            );
+                            let _ = write_trueos_chunk(
                                 &mut stream,
                                 &sse_event("error", &json!({"type": "error", "error": {"message": error}})),
                             )
-                            .await?;
+                            .await;
                             break;
                         }
                         Err(mpsc::TryRecvError::Empty) => {
+                            if last_heartbeat.elapsed() >= SSE_HEARTBEAT_INTERVAL {
+                                last_heartbeat = Instant::now();
+                                if write_trueos_chunk(&mut stream, &in_progress_sse(&resp_id))
+                                    .await
+                                    .is_err()
+                                {
+                                    cancel.store(true, Ordering::Release);
+                                    emit_api_log(
+                                        &log_tx,
+                                        format!("lumen-api: req#{req_seq} client disconnected while waiting"),
+                                    );
+                                    return Ok(());
+                                }
+                            }
                             trueos::tokio::time::sleep(Duration::from_millis(5)).await;
                         }
                         Err(mpsc::TryRecvError::Disconnected) => {
-                            write_trueos_chunk(
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: worker stream closed"),
+                            );
+                            let _ = write_trueos_chunk(
                                 &mut stream,
                                 &sse_event("error", &json!({"type": "error", "error": {"message": "worker stream closed"}})),
                             )
-                            .await?;
+                            .await;
                             break;
                         }
                     }
@@ -297,6 +510,33 @@ async fn handle_trueos_connection(
                 let mut done = None;
                 loop {
                     match stream_rx.try_recv() {
+                        Ok(ResponsesStreamEvent::Started {
+                            input_tokens,
+                            cached_tokens,
+                            raw_tokens,
+                        }) => {
+                            let uncached = input_tokens.saturating_sub(cached_tokens);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill 0/{uncached} (in={input_tokens} cached={cached_tokens} raw={raw_tokens})"
+                                ),
+                            );
+                        }
+                        Ok(ResponsesStreamEvent::PrefillProgress {
+                            done,
+                            total,
+                            elapsed_ms,
+                        }) => {
+                            let elapsed_s = elapsed_ms as f64 / 1000.0;
+                            let tps = done as f64 / (elapsed_ms.max(1) as f64 / 1000.0);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill {done}/{total} ({tps:.1} tok/s, {elapsed_s:.1}s)"
+                                ),
+                            );
+                        }
                         Ok(ResponsesStreamEvent::Completed {
                             full_text,
                             is_tool_call,
@@ -304,10 +544,22 @@ async fn handle_trueos_connection(
                             cached_tokens,
                             output_tokens,
                         }) => {
+                            let total_ms = u64::try_from(turn_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} done in={input_tokens} cached={cached_tokens} out={output_tokens} total={total_ms}ms tool={}",
+                                    u8::from(is_tool_call)
+                                ),
+                            );
                             done = Some((full_text, is_tool_call, input_tokens, cached_tokens, output_tokens));
                             break;
                         }
                         Ok(ResponsesStreamEvent::Error(error)) => {
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: {error}"),
+                            );
                             err_msg = Some(error);
                             break;
                         }
@@ -316,6 +568,10 @@ async fn handle_trueos_connection(
                             trueos::tokio::time::sleep(Duration::from_millis(5)).await;
                         }
                         Err(mpsc::TryRecvError::Disconnected) => {
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: worker stream closed"),
+                            );
                             err_msg = Some(String::from("worker stream closed"));
                             break;
                         }
@@ -331,6 +587,10 @@ async fn handle_trueos_connection(
             }
         }
         _ => {
+            emit_api_log(
+                &log_tx,
+                format!("lumen-api: req#{req_seq} 404 {method} {clean_path}"),
+            );
             write_trueos_simple(&mut stream, "404 Not Found", "application/json", r#"{"error":"not found"}"#).await?;
         }
     }
@@ -367,6 +627,7 @@ async fn write_trueos_chunk(
 #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
 fn run_host_server(
     worker_tx: Sender<WorkerCommand>,
+    log_tx: Sender<String>,
     port: u16,
     shutdown: Arc<AtomicBool>,
     ready_tx: Sender<Result<u16, String>>,
@@ -392,7 +653,12 @@ fn run_host_server(
         match listener.accept() {
             Ok((stream, _)) => {
                 let tx = worker_tx.clone();
-                let _ = handle_host_connection(stream, tx);
+                let ltx = log_tx.clone();
+                let _ = thread::spawn(move || {
+                    if let Err(error) = handle_host_connection(stream, tx, ltx.clone()) {
+                        emit_api_log(&ltx, format!("lumen-api: connection error: {error}"));
+                    }
+                });
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(Duration::from_millis(20));
@@ -408,16 +674,18 @@ fn run_host_server(
 fn handle_host_connection(
     mut stream: std::net::TcpStream,
     worker_tx: Sender<WorkerCommand>,
+    log_tx: Sender<String>,
 ) -> Result<(), String> {
     use std::io::{Read, Write};
 
     let _ = stream.set_nonblocking(false);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
 
+    let req_seq = NEXT_ID.fetch_add(1, Ordering::Relaxed);
     let mut raw = Vec::new();
     let mut buf = [0u8; 4096];
     let header_end = loop {
-        let n = stream.read(&mut buf).map_err(|e| format!("read header: {e}"))?;
+        let n = stream.read(&mut buf).map_err(|e| format!("req#{req_seq} read header: {e}"))?;
         if n == 0 {
             return Ok(());
         }
@@ -429,7 +697,7 @@ fn handle_host_connection(
     let headers_str = String::from_utf8_lossy(&raw[..header_end]).into_owned();
     let (method, path, content_length, is_chunked) = parse_request_headers(&headers_str);
     while !is_chunked && raw.len() < header_end + content_length {
-        let n = stream.read(&mut buf).map_err(|e| format!("read body: {e}"))?;
+        let n = stream.read(&mut buf).map_err(|e| format!("req#{req_seq} read body: {e}"))?;
         if n == 0 {
             break;
         }
@@ -437,7 +705,7 @@ fn handle_host_connection(
     }
     if is_chunked {
         while !chunked_complete(&raw[header_end..]) {
-            let n = stream.read(&mut buf).map_err(|e| format!("read chunked: {e}"))?;
+            let n = stream.read(&mut buf).map_err(|e| format!("req#{req_seq} read chunked: {e}"))?;
             if n == 0 {
                 break;
             }
@@ -453,60 +721,157 @@ fn handle_host_connection(
     let clean_path = path.split('?').next().unwrap_or(path.as_str());
     match (method.as_str(), clean_path) {
         ("GET", "/healthz") => {
+            emit_api_log(&log_tx, format!("lumen-api: req#{req_seq} GET {clean_path}"));
             let payload = json!({"status": "ok", "model": MODEL_ID}).to_string();
             write_host_simple(&mut stream, "200 OK", "application/json", &payload)?;
         }
         ("GET", "/v1/models") | ("GET", "/models") => {
+            emit_api_log(&log_tx, format!("lumen-api: req#{req_seq} GET {clean_path}"));
             let payload = models_list_json();
             write_host_simple(&mut stream, "200 OK", "application/json", &payload)?;
         }
         ("POST", "/v1/responses") | ("POST", "/responses") => {
-            let (parsed_req, declared_tools, want_stream) = match parse_responses_request(&body) {
-                Ok(parsed) => parsed,
-                Err(error) => {
-                    let payload = json!({"error": {"message": error}}).to_string();
-                    write_host_simple(&mut stream, "400 Bad Request", "application/json", &payload)?;
-                    return Ok(());
-                }
-            };
+            let (parsed_req, declared_tools, want_stream, summary) =
+                match parse_responses_request(&body) {
+                    Ok(parsed) => parsed,
+                    Err(error) => {
+                        emit_api_log(
+                            &log_tx,
+                            format!("lumen-api: req#{req_seq} 400 POST {clean_path}: {error}"),
+                        );
+                        let payload = json!({"error": {"message": error}}).to_string();
+                        write_host_simple(&mut stream, "400 Bad Request", "application/json", &payload)?;
+                        return Ok(());
+                    }
+                };
+            emit_api_log(
+                &log_tx,
+                format!(
+                    "lumen-api: req#{req_seq} POST {clean_path} body={}B msgs={} (inst={}B dev={}B usr={}B asst={}B tool={}B) tools={}({}B) stream={} prompt=\"{}\"",
+                    summary.body_bytes,
+                    summary.msg_count,
+                    summary.inst_bytes,
+                    summary.dev_bytes,
+                    summary.user_bytes,
+                    summary.asst_bytes,
+                    summary.tool_msg_bytes,
+                    summary.tool_count,
+                    summary.tools_bytes,
+                    u8::from(want_stream),
+                    summary.prompt_preview,
+                ),
+            );
+            let cancel = Arc::new(AtomicBool::new(false));
             let (stream_tx, stream_rx) = mpsc::channel();
             if worker_tx
                 .send(WorkerCommand::RunResponses(ResponsesTurnRequest {
                     messages: parsed_req.messages,
                     max_output_tokens: parsed_req.max_output_tokens,
                     stream_tx,
+                    cancel: Arc::clone(&cancel),
                 }))
                 .is_err()
             {
+                emit_api_log(
+                    &log_tx,
+                    format!("lumen-api: req#{req_seq} 503 lumen worker unavailable"),
+                );
                 let payload = json!({"error": {"message": "lumen worker unavailable"}}).to_string();
                 write_host_simple(&mut stream, "503 Service Unavailable", "application/json", &payload)?;
                 return Ok(());
             }
+            let turn_start = Instant::now();
             let resp_id = next_id("resp");
             if want_stream {
                 let header = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n";
-                stream.write_all(header.as_bytes()).map_err(|e| format!("write sse hdr: {e}"))?;
-                stream.flush().map_err(|e| format!("flush sse hdr: {e}"))?;
-                write_host_chunk(
+                if let Err(error) = stream.write_all(header.as_bytes()).and_then(|()| stream.flush()) {
+                    cancel.store(true, Ordering::Release);
+                    emit_api_log(
+                        &log_tx,
+                        format!("lumen-api: req#{req_seq} client disconnected writing headers: {error}"),
+                    );
+                    return Ok(());
+                }
+                if write_host_chunk(
                     &mut stream,
                     &sse_event("response.created", &json!({"type": "response.created", "response": {"id": resp_id, "status": "in_progress"}})),
-                )?;
-                while let Ok(evt) = stream_rx.recv() {
-                    match evt {
-                        ResponsesStreamEvent::Started { .. } => {}
-                        ResponsesStreamEvent::TextDelta(delta) => {
-                            write_host_chunk(
+                )
+                .is_err()
+                {
+                    cancel.store(true, Ordering::Release);
+                    emit_api_log(
+                        &log_tx,
+                        format!("lumen-api: req#{req_seq} client disconnected on response.created"),
+                    );
+                    return Ok(());
+                }
+                loop {
+                    match stream_rx.recv_timeout(SSE_HEARTBEAT_INTERVAL) {
+                        Ok(ResponsesStreamEvent::Started {
+                            input_tokens,
+                            cached_tokens,
+                            raw_tokens,
+                        }) => {
+                            let uncached = input_tokens.saturating_sub(cached_tokens);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill 0/{uncached} (in={input_tokens} cached={cached_tokens} raw={raw_tokens})"
+                                ),
+                            );
+                        }
+                        Ok(ResponsesStreamEvent::PrefillProgress {
+                            done,
+                            total,
+                            elapsed_ms,
+                        }) => {
+                            let elapsed_s = elapsed_ms as f64 / 1000.0;
+                            let tps = done as f64 / (elapsed_ms.max(1) as f64 / 1000.0);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill {done}/{total} ({tps:.1} tok/s, {elapsed_s:.1}s)"
+                                ),
+                            );
+                            if write_host_chunk(&mut stream, &in_progress_sse(&resp_id)).is_err() {
+                                cancel.store(true, Ordering::Release);
+                                emit_api_log(
+                                    &log_tx,
+                                    format!("lumen-api: req#{req_seq} client disconnected during prefill"),
+                                );
+                                return Ok(());
+                            }
+                        }
+                        Ok(ResponsesStreamEvent::TextDelta(delta)) => {
+                            if write_host_chunk(
                                 &mut stream,
                                 &sse_event("response.output_text.delta", &json!({"type": "response.output_text.delta", "delta": delta})),
-                            )?;
+                            )
+                            .is_err()
+                            {
+                                cancel.store(true, Ordering::Release);
+                                emit_api_log(
+                                    &log_tx,
+                                    format!("lumen-api: req#{req_seq} client disconnected during stream"),
+                                );
+                                return Ok(());
+                            }
                         }
-                        ResponsesStreamEvent::Completed {
+                        Ok(ResponsesStreamEvent::Completed {
                             full_text,
                             is_tool_call,
                             input_tokens,
                             cached_tokens,
                             output_tokens,
-                        } => {
+                        }) => {
+                            let total_ms = u64::try_from(turn_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} done in={input_tokens} cached={cached_tokens} out={output_tokens} total={total_ms}ms tool={}",
+                                    u8::from(is_tool_call)
+                                ),
+                            );
                             let item = build_output_item(&full_text, is_tool_call, &declared_tools);
                             write_host_chunk(
                                 &mut stream,
@@ -518,11 +883,36 @@ fn handle_host_connection(
                             )?;
                             break;
                         }
-                        ResponsesStreamEvent::Error(error) => {
-                            write_host_chunk(
+                        Ok(ResponsesStreamEvent::Error(error)) => {
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: {error}"),
+                            );
+                            let _ = write_host_chunk(
                                 &mut stream,
                                 &sse_event("error", &json!({"type": "error", "error": {"message": error}})),
-                            )?;
+                            );
+                            break;
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if write_host_chunk(&mut stream, &in_progress_sse(&resp_id)).is_err() {
+                                cancel.store(true, Ordering::Release);
+                                emit_api_log(
+                                    &log_tx,
+                                    format!("lumen-api: req#{req_seq} client disconnected while waiting"),
+                                );
+                                return Ok(());
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: worker stream closed"),
+                            );
+                            let _ = write_host_chunk(
+                                &mut stream,
+                                &sse_event("error", &json!({"type": "error", "error": {"message": "worker stream closed"}})),
+                            );
                             break;
                         }
                     }
@@ -534,6 +924,33 @@ fn handle_host_connection(
                 let mut done = None;
                 while let Ok(evt) = stream_rx.recv() {
                     match evt {
+                        ResponsesStreamEvent::Started {
+                            input_tokens,
+                            cached_tokens,
+                            raw_tokens,
+                        } => {
+                            let uncached = input_tokens.saturating_sub(cached_tokens);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill 0/{uncached} (in={input_tokens} cached={cached_tokens} raw={raw_tokens})"
+                                ),
+                            );
+                        }
+                        ResponsesStreamEvent::PrefillProgress {
+                            done,
+                            total,
+                            elapsed_ms,
+                        } => {
+                            let elapsed_s = elapsed_ms as f64 / 1000.0;
+                            let tps = done as f64 / (elapsed_ms.max(1) as f64 / 1000.0);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} prefill {done}/{total} ({tps:.1} tok/s, {elapsed_s:.1}s)"
+                                ),
+                            );
+                        }
                         ResponsesStreamEvent::Completed {
                             full_text,
                             is_tool_call,
@@ -541,10 +958,22 @@ fn handle_host_connection(
                             cached_tokens,
                             output_tokens,
                         } => {
+                            let total_ms = u64::try_from(turn_start.elapsed().as_millis()).unwrap_or(u64::MAX);
+                            emit_api_log(
+                                &log_tx,
+                                format!(
+                                    "lumen-api: req#{req_seq} done in={input_tokens} cached={cached_tokens} out={output_tokens} total={total_ms}ms tool={}",
+                                    u8::from(is_tool_call)
+                                ),
+                            );
                             done = Some((full_text, is_tool_call, input_tokens, cached_tokens, output_tokens));
                             break;
                         }
                         ResponsesStreamEvent::Error(error) => {
+                            emit_api_log(
+                                &log_tx,
+                                format!("lumen-api: req#{req_seq} error: {error}"),
+                            );
                             err_msg = Some(error);
                             break;
                         }
@@ -561,6 +990,10 @@ fn handle_host_connection(
             }
         }
         _ => {
+            emit_api_log(
+                &log_tx,
+                format!("lumen-api: req#{req_seq} 404 {method} {clean_path}"),
+            );
             write_host_simple(&mut stream, "404 Not Found", "application/json", r#"{"error":"not found"}"#)?;
         }
     }
@@ -759,7 +1192,22 @@ fn extract_content_text(value: Option<&Value>) -> String {
     }
 }
 
-fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>, bool), String> {
+struct RequestSummary {
+    body_bytes: usize,
+    msg_count: usize,
+    inst_bytes: usize,
+    dev_bytes: usize,
+    user_bytes: usize,
+    asst_bytes: usize,
+    tool_msg_bytes: usize,
+    tool_count: usize,
+    tools_bytes: usize,
+    prompt_preview: String,
+}
+
+fn parse_responses_request(
+    body: &[u8],
+) -> Result<(ParsedResponses, Vec<String>, bool, RequestSummary), String> {
     let root: Value =
         serde_json::from_slice(body).map_err(|error| format!("invalid JSON: {error}"))?;
     let want_stream = root.get("stream").and_then(Value::as_bool).unwrap_or(true);
@@ -770,11 +1218,20 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
         .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS)
         .clamp(1, 1_024);
 
+    let mut inst_bytes = 0usize;
+    let mut dev_bytes = 0usize;
+    let mut user_bytes = 0usize;
+    let mut asst_bytes = 0usize;
+    let mut tool_msg_bytes = 0usize;
+    let mut last_user_prompt = String::new();
+
     let mut system_parts = Vec::new();
     if let Some(inst) = root.get("instructions").and_then(Value::as_str)
         && !inst.trim().is_empty()
     {
-        system_parts.push(inst.trim().to_string());
+        let trimmed = inst.trim();
+        inst_bytes = trimmed.len();
+        system_parts.push(trimmed.to_string());
     }
 
     let mut declared_tools = Vec::new();
@@ -811,6 +1268,8 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
 
     let mut convo = Vec::new();
     if let Some(input_str) = root.get("input").and_then(Value::as_str) {
+        user_bytes += input_str.len();
+        last_user_prompt = input_str.to_string();
         convo.push(ChatMessage {
             role: ChatRole::User,
             content: input_str.to_string(),
@@ -826,23 +1285,39 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
                         continue;
                     }
                     match role {
-                        "system" | "developer" => system_parts.push(text),
-                        "assistant" => convo.push(ChatMessage {
-                            role: ChatRole::Assistant,
-                            content: text,
-                        }),
-                        _ => convo.push(ChatMessage {
-                            role: ChatRole::User,
-                            content: text,
-                        }),
+                        "system" => {
+                            inst_bytes += text.len();
+                            system_parts.push(text);
+                        }
+                        "developer" => {
+                            dev_bytes += text.len();
+                            system_parts.push(text);
+                        }
+                        "assistant" => {
+                            asst_bytes += text.len();
+                            convo.push(ChatMessage {
+                                role: ChatRole::Assistant,
+                                content: text,
+                            });
+                        }
+                        _ => {
+                            user_bytes += text.len();
+                            last_user_prompt = text.clone();
+                            convo.push(ChatMessage {
+                                role: ChatRole::User,
+                                content: text,
+                            });
+                        }
                     }
                 }
                 "function_call" => {
                     let name = item.get("name").and_then(Value::as_str).unwrap_or("tool");
                     let args = item.get("arguments").and_then(Value::as_str).unwrap_or("{}");
+                    let formatted = format!("<|tool_call_start|>[{name}({args})]<|tool_call_end|>");
+                    asst_bytes += formatted.len();
                     convo.push(ChatMessage {
                         role: ChatRole::Assistant,
-                        content: format!("<|tool_call_start|>[{name}({args})]<|tool_call_end|>"),
+                        content: formatted,
                     });
                 }
                 "function_call_output" | "custom_tool_call_output" => {
@@ -850,6 +1325,7 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
                         &extract_content_text(item.get("output")),
                         MAX_TOOL_OUTPUT_CHARS,
                     );
+                    tool_msg_bytes += out_text.len();
                     convo.push(ChatMessage {
                         role: ChatRole::Tool,
                         content: out_text,
@@ -858,9 +1334,11 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
                 "custom_tool_call" => {
                     let name = item.get("name").and_then(Value::as_str).unwrap_or("tool");
                     let input = item.get("input").and_then(Value::as_str).unwrap_or("");
+                    let formatted = format!("<|tool_call_start|>[{name}({input})]<|tool_call_end|>");
+                    asst_bytes += formatted.len();
                     convo.push(ChatMessage {
                         role: ChatRole::Assistant,
-                        content: format!("<|tool_call_start|>[{name}({input})]<|tool_call_end|>"),
+                        content: formatted,
                     });
                 }
                 _ => {}
@@ -868,8 +1346,11 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
         }
     }
 
+    let tool_count = compact_tools_json.len();
+    let mut tools_bytes = 0usize;
     if !compact_tools_json.is_empty() {
         let tools_json = format!("[{}]", compact_tools_json.join(","));
+        tools_bytes = tools_json.len();
         system_parts.push(format!(
             "Only call tools using exactly <|tool_call_start|>[name(arguments)]<|tool_call_end|>, with no surrounding text. List of tools: {tools_json}\n"
         ));
@@ -884,6 +1365,19 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
     }
     messages.extend(convo);
 
+    let summary = RequestSummary {
+        body_bytes: body.len(),
+        msg_count: messages.len(),
+        inst_bytes,
+        dev_bytes,
+        user_bytes,
+        asst_bytes,
+        tool_msg_bytes,
+        tool_count,
+        tools_bytes,
+        prompt_preview: sanitize_preview(&last_user_prompt, PROMPT_PREVIEW_CHARS),
+    };
+
     Ok((
         ParsedResponses {
             messages,
@@ -891,6 +1385,7 @@ fn parse_responses_request(body: &[u8]) -> Result<(ParsedResponses, Vec<String>,
         },
         declared_tools,
         want_stream,
+        summary,
     ))
 }
 

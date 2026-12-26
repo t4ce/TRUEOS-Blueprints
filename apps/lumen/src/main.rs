@@ -56,10 +56,13 @@ struct LogicalState {
     model_checkpoint: Vec<u8>,
     worker: Option<engine::LumenWorker>,
     http_server: Option<http_server::LumenHttpServer>,
+    api_log_tx: std::sync::mpsc::Sender<String>,
+    api_log_rx: std::sync::mpsc::Receiver<String>,
 }
 
 impl LogicalState {
-    const fn new() -> Self {
+    fn new() -> Self {
+        let (api_log_tx, api_log_rx) = std::sync::mpsc::channel();
         Self {
             turns: 0,
             reply_tail: [0; 2],
@@ -67,6 +70,8 @@ impl LogicalState {
             model_checkpoint: Vec::new(),
             worker: None,
             http_server: None,
+            api_log_tx,
+            api_log_rx,
         }
     }
 
@@ -79,8 +84,9 @@ impl LogicalState {
             return Some(server.port());
         }
         let sender = self.worker().clone_sender();
+        let log_tx = self.api_log_tx.clone();
         let port = http_server::configured_port();
-        match http_server::LumenHttpServer::start(sender, port) {
+        match http_server::LumenHttpServer::start(sender, log_tx, port) {
             Ok(server) => {
                 let bound = server.port();
                 self.http_server = Some(server);
@@ -202,6 +208,9 @@ fn run_terminal_session(
     redraw_prompt(editor).map_err(|error| format!("prompt render failed: {error}"))?;
 
     loop {
+        drain_api_logs(state, editor)
+            .map_err(|error| format!("api log render failed: {error}"))?;
+
         if let Some(prepare) = replication::poll_prepare_pause() {
             clear_prompt_for_output().map_err(|error| format!("prompt clear failed: {error}"))?;
             if !prepare_pause(prepare, state) {
@@ -673,6 +682,21 @@ fn redraw_prompt(editor: &InputEditor) -> io::Result<()> {
         MoveToColumn(column)
     )?;
     out.flush()
+}
+
+fn drain_api_logs(state: &LogicalState, editor: &InputEditor) -> io::Result<()> {
+    let mut lines = Vec::new();
+    while let Ok(line) = state.api_log_rx.try_recv() {
+        lines.push(line);
+    }
+    if lines.is_empty() {
+        return Ok(());
+    }
+    clear_prompt_for_output()?;
+    for line in lines {
+        vshell::line(line.as_str());
+    }
+    redraw_prompt(editor)
 }
 
 fn clear_prompt_for_output() -> io::Result<()> {
