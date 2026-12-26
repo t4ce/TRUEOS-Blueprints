@@ -22,6 +22,7 @@ trueos-redb = { path = "../../crates/trueos-redb", features = ["std"] }
 # Keep std-facing I/O types while selecting native socket IDs and readiness.
 tokio = { version = "=1.54.1", default-features = false, features = ["native-net"] }
 trueos = { path = "../../api", features = ["tokio-net-probe", "ui4-scene"] }
+o1ui5 = { path = "../../../TRUEOS/crates/o1ui5" }
 
 [lints.rust]
 unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos", "zkvm"))'] }

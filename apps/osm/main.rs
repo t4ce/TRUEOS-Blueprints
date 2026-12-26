@@ -9,6 +9,8 @@ mod loader;
 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
 mod presenter;
 mod ram_cache;
+#[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+mod shingle_map;
 mod viewport;
 
 use anyhow::{Context, Result, ensure};
@@ -155,7 +157,7 @@ fn main() -> Result<()> {
 }
 
 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
-async fn run_ui() -> Result<()> {
+async fn run_ui_legacy() -> Result<()> {
     use tokio::time::{Instant, sleep_until};
     use trueos::ui4_scene::{
         Error as UiError, Frame, POINTER_BUTTON_MIDDLE, POINTER_BUTTON_PRIMARY,
@@ -376,6 +378,283 @@ fn apply_completions(
             Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
                 return Err(anyhow::anyhow!("tile loader stopped"));
             }
+        }
+    }
+}
+
+#[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+async fn run_ui() -> Result<()> {
+    use core::mem::size_of;
+    use tokio::time::{Instant, sleep_until};
+    use trueos::ui4_scene::{
+        CursorSource, Damage, Error as UiError, Frame, POINTER_BUTTON_MIDDLE, POINTER_BUTTON_PRIMARY,
+    };
+    use trueos::vsys;
+    use trueos::vgpu::{
+        self, BUFFER_USAGE_MAP_READ, BUFFER_USAGE_MAP_WRITE, BUFFER_USAGE_STORAGE, Capabilities,
+        Device, QueueClass,
+    };
+    use crate::shingle_map::{self, ShingleMap};
+
+    const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+    const DRAG_BUTTONS: u32 = POINTER_BUTTON_PRIMARY | POINTER_BUTTON_MIDDLE;
+    const GENERATION_BYTES: usize = shingle_map::SLAB_CAPACITY * size_of::<o1ui5::Shingle>();
+    const FRAME_BYTES: usize = size_of::<o1ui5::FramePush>();
+    const BUFFER_BYTES: usize = GENERATION_BYTES * 2 + FRAME_BYTES;
+    const FRAME_OFFSET: usize = GENERATION_BYTES * 2;
+    const UI4_IMPORT_BUSY: i32 = -7;
+
+    let tiles = Tiles::new()?;
+    let mut loader = loader::Loader::start(tiles);
+    let mut map = Map::new(51.471336, 13.827807, 17);
+    let mut frame = Frame::open_visual(80, 80, WIDTH, HEIGHT + FOOTER, 60)
+        .map_err(|e| anyhow::anyhow!("open map: {e:?}"))?;
+    frame
+        .set_primary_activation(true)
+        .map_err(|e| anyhow::anyhow!("map pointer setup: {e:?}"))?;
+    let window = frame.window_id();
+    let device = Device::open(Capabilities::DEFAULT.union(Capabilities::PRESENT))
+        .map_err(|code| anyhow::anyhow!("open vgpu device: {code}"))?;
+    let queue = device
+        .create_queue(QueueClass::Render)
+        .map_err(|code| anyhow::anyhow!("create render queue: {code}"))?;
+    let slab = device
+        .create_buffer(
+            BUFFER_BYTES,
+            BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
+        )
+        .map_err(|code| anyhow::anyhow!("create shingle slab: {code}"))?;
+    let mut shingle = ShingleMap::new(map, frame.width(), frame.height());
+    loader.request(shingle.wanted_keys())?;
+
+    let mut pending_resize = None;
+    let mut drag: Option<(CursorSource, i32, i32)> = None;
+    let mut presentations = 0u64;
+    let mut discarded = 0u64;
+    let mut last_frame = Instant::now();
+
+    trueos::logl::log_record(
+        trueos::logl::level::IMPORTANT,
+        "osm",
+        format_args!(
+            "o1ui5-baseline online window={window} extent={}x{} slab_capacity={} loader=cooperative",
+            frame.width(),
+            frame.height(),
+            shingle_map::SLAB_CAPACITY,
+        ),
+    );
+
+    loop {
+        let frame_deadline = Instant::now() + FRAME_INTERVAL;
+        trueos::vsys::poll_once();
+        let width = frame.width();
+        let height = frame.height();
+        let map_height = height.saturating_sub(FOOTER);
+
+        let mut navigated = false;
+        while let Some(event) = frame
+            .take_resize_event()
+            .map_err(|e| anyhow::anyhow!("map resize event: {e:?}"))?
+        {
+            pending_resize = Some((event.width, event.height));
+        }
+        while frame
+            .take_pan_event()
+            .map_err(|e| anyhow::anyhow!("map pan event: {e:?}"))?
+            .is_some()
+        {}
+        while let Some(event) = frame
+            .take_pointer_event()
+            .map_err(|e| anyhow::anyhow!("map pointer event: {e:?}"))?
+        {
+            let over_map = (0..width as i32).contains(&event.local_x)
+                && (0..map_height as i32).contains(&event.local_y);
+            if let Some((source, x, y)) = drag
+                && source == event.source
+            {
+                let held = event.buttons_down & DRAG_BUTTONS != 0;
+                if held || event.buttons_released & DRAG_BUTTONS != 0 {
+                    navigated |= map.pan(event.x as i32 - x, event.y as i32 - y);
+                }
+                drag = held.then_some((source, event.x as i32, event.y as i32));
+            }
+            if drag.is_none() && over_map && event.buttons_pressed & DRAG_BUTTONS != 0 {
+                drag = Some((event.source, event.x as i32, event.y as i32));
+            }
+            if over_map && event.wheel != 0 {
+                navigated |= map.zoom_at(
+                    i32::from(event.wheel),
+                    f64::from(event.local_x) - f64::from(width / 2),
+                    f64::from(event.local_y) - f64::from(map_height / 2),
+                );
+            }
+        }
+
+        if let Some((new_width, new_height)) = pending_resize {
+            if (new_width, new_height) == (width, height) {
+                pending_resize = None;
+            } else {
+                match frame.resize(new_width, new_height) {
+                    Ok(()) => {
+                        pending_resize = None;
+                        navigated = true;
+                        trueos::logl::log_record(
+                            trueos::logl::level::IMPORTANT,
+                            "osm",
+                            format_args!(
+                                "o1ui5-baseline resize window={window} extent={new_width}x{new_height}"
+                            ),
+                        );
+                    }
+                    Err(UiError::Busy) => {}
+                    Err(error) => {
+                        return Err(anyhow::anyhow!(
+                            "map resize {new_width}x{new_height}: {error:?}"
+                        ));
+                    }
+                }
+            }
+        }
+
+        if let Err(error) = frame.begin_visual_gpu_frame() {
+            if error == UiError::Busy {
+                vsys::sleep_ms(1);
+                continue;
+            }
+            return Err(anyhow::anyhow!("begin visual frame: {error:?}"));
+        }
+        let surface = loop {
+            match device.acquire_ui4_surface(window) {
+                Ok(surface) => break surface,
+                Err(vgpu::ERR_BUSY | UI4_IMPORT_BUSY) => vsys::sleep_ms(1),
+                Err(code) => {
+                    return Err(anyhow::anyhow!("acquire ui4 surface: {code}"));
+                }
+            }
+        };
+
+        let now = Instant::now();
+        let dt = now.duration_since(last_frame).as_secs_f32().min(0.1);
+        last_frame = now;
+        let retired = device
+            .timeline(queue)
+            .map_err(|code| anyhow::anyhow!("queue timeline: {code}"))?
+            .completed;
+        if shingle.begin_write(retired).is_err() {
+            let _ = surface.discard();
+            vsys::sleep_ms(1);
+            continue;
+        }
+        if navigated {
+            shingle.apply_navigation(map, frame.width(), frame.height());
+            loader.request(shingle.wanted_keys())?;
+        }
+
+        loop {
+            match loader.completions.try_recv() {
+                Ok(completion) => match completion.image {
+                    Ok(_tile) => {
+                        if !shingle.mark_loaded(completion.key) {
+                            discarded += 1;
+                        }
+                    }
+                    Err(error) => {
+                        trueos::logl::log(
+                            trueos::logl::level::ERROR,
+                            format_args!(
+                                "osm: tile {}/{}/{} failed retry_ms={} error={error:#}",
+                                completion.key.z,
+                                completion.key.x,
+                                completion.key.y,
+                                completion.retry_after.unwrap_or_default().as_millis(),
+                            ),
+                        );
+                    }
+                },
+                Err(tokio::sync::mpsc::error::TryRecvError::Empty) => break,
+                Err(tokio::sync::mpsc::error::TryRecvError::Disconnected) => {
+                    return Err(anyhow::anyhow!("tile loader stopped"));
+                }
+            }
+        }
+
+        let generation = shingle.generation_index();
+        let generation_bytes = ShingleMap::generation_byte_len();
+        if let Some((offset, bytes)) = shingle.take_dirty_span() {
+            let source = shingle.generation_bytes(generation);
+            let end = offset.saturating_add(bytes);
+            if end > source.len() {
+                let _ = surface.discard();
+                return Err(anyhow::anyhow!("dirty span exceeds slab"));
+            }
+            match device.write_buffer(
+                slab,
+                generation * generation_bytes + offset,
+                &source[offset..end],
+            ) {
+                Ok(written) if written == bytes => {}
+                Ok(_) => {
+                    let _ = surface.discard();
+                    return Err(anyhow::anyhow!("partial slab upload"));
+                }
+                Err(code) => {
+                    let _ = surface.discard();
+                    return Err(anyhow::anyhow!("slab upload: {code}"));
+                }
+            }
+        }
+
+        let submit = shingle.build_submit_v1();
+        match device.write_buffer(slab, FRAME_OFFSET, submit.push.as_bytes()) {
+            Ok(written) if written == FRAME_BYTES => {}
+            Ok(_) => {
+                let _ = surface.discard();
+                return Err(anyhow::anyhow!("partial frame upload"));
+            }
+            Err(code) => {
+                let _ = surface.discard();
+                return Err(anyhow::anyhow!("frame upload: {code}"));
+            }
+        }
+        let point = match device.submit_ui4_shingle_floor_v1(queue, surface, slab, &submit) {
+            Ok(point) => point,
+            Err(vgpu::ERR_BUSY) => {
+                vsys::sleep_ms(1);
+                continue;
+            }
+            Err(code) => {
+                return Err(anyhow::anyhow!("shingle submit: {code}"));
+            }
+        };
+        shingle.commit_submitted(point.value);
+
+        loop {
+            match frame.publish(Damage::full(width, height)) {
+                Ok(()) => break,
+                Err(UiError::Busy) => vsys::sleep_ms(1),
+                Err(error) => {
+                    return Err(anyhow::anyhow!("map publish: {error:?}"));
+                }
+            }
+        }
+
+        presentations += 1;
+        if presentations <= 4 || presentations % 120 == 0 {
+            trueos::logl::log_record(
+                trueos::logl::level::IMPORTANT,
+                "osm",
+                format_args!(
+                    "o1ui5-baseline frame={presentations} zoom={:.2} extent={width}x{height} stale-skipped={discarded} dt={dt:.3}",
+                    map.display_zoom(),
+                ),
+            );
+        }
+
+        let now = Instant::now();
+        if frame_deadline <= now {
+            tokio::task::yield_now().await;
+        } else {
+            sleep_until(frame_deadline).await;
         }
     }
 }
