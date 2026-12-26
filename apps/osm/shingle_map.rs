@@ -11,6 +11,7 @@ use o1ui5::{
     rgba, Cmd, FramePush, Handle, Shingle, ShingleFloorSubmitV1, SlabRing, NO_PARENT,
     SHINGLE_WGSL_FNV1A64,
 };
+use std::collections::HashSet;
 
 pub const FOOTER: u32 = 24;
 pub const TILE_PIXELS: f64 = 256.0;
@@ -28,13 +29,11 @@ const FOOTER_COLOR: u32 = rgba(24, 28, 38, 255);
 struct TileSlot {
     key: TileKey,
     active: bool,
-    loaded: bool,
 }
 
 const EMPTY_SLOT: TileSlot = TileSlot {
     key: TileKey { z: 0, x: 0, y: 0 },
     active: false,
-    loaded: false,
 };
 
 struct VisibleTile {
@@ -50,6 +49,7 @@ pub struct ShingleMap {
     visible: usize,
     slots: [TileSlot; TILE_SLOTS],
     wanted: Vec<TileKey>,
+    loaded: HashSet<TileKey>,
 }
 
 impl ShingleMap {
@@ -61,6 +61,7 @@ impl ShingleMap {
             visible: 0,
             slots: [EMPTY_SLOT; TILE_SLOTS],
             wanted: Vec::new(),
+            loaded: HashSet::new(),
         };
 
         // Generation zero is the coherent baseline. Every write queued below
@@ -142,18 +143,17 @@ impl ShingleMap {
 
         let tiles = visible_tiles(map, width, map_height);
         self.wanted = tiles.iter().map(|tile| tile.key).collect();
+        let wanted_set: HashSet<TileKey> = self.wanted.iter().copied().collect();
+        self.loaded.retain(|key| wanted_set.contains(key));
         let new_visible = tiles.len().min(TILE_SLOTS);
         for index in 0..new_visible {
             let tile = &tiles[index];
             let local_x = ((tile.tx - anchor_tx) as f32) * TILE_PIXELS as f32;
             let local_y = ((tile.ty - anchor_ty) as f32) * TILE_PIXELS as f32;
-            let loaded = self.slots[index].active
-                && self.slots[index].key == tile.key
-                && self.slots[index].loaded;
+            let loaded = self.loaded.contains(&tile.key);
             self.slots[index] = TileSlot {
                 key: tile.key,
                 active: true,
-                loaded,
             };
             let color = if loaded { GREEN } else { PINK };
             self.ring.write_shingle(
@@ -169,13 +169,12 @@ impl ShingleMap {
     }
 
     pub fn mark_loaded(&mut self, key: TileKey) -> bool {
+        if !self.loaded.insert(key) {
+            return false;
+        }
         for index in 0..self.visible {
             let slot = &mut self.slots[index];
             if slot.active && slot.key == key {
-                if slot.loaded {
-                    return false;
-                }
-                slot.loaded = true;
                 self.ring.apply(Cmd::SetColor(tile_handle(index), GREEN));
                 return true;
             }
@@ -184,7 +183,11 @@ impl ShingleMap {
     }
 
     pub fn wanted_keys(&self) -> Vec<TileKey> {
-        self.wanted.clone()
+        self.wanted
+            .iter()
+            .copied()
+            .filter(|key| !self.loaded.contains(key))
+            .collect()
     }
 
     pub fn build_submit_v1(&self) -> ShingleFloorSubmitV1 {
