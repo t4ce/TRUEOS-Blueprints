@@ -2,28 +2,43 @@
 //!
 //! The network loader, cache, and camera stay intact. This module replaces the
 //! CPU compositor and BCS0 sprite presenter with one invisible map root and a
-//! bounded grid of opaque 256x256 tile shingles. Tiles start pink and flip to
-//! green once a wanted key completes. Pixel texturing is deliberately deferred
-//! to the next pass.
+//! bounded grid of opaque 256x256 tile shingles. Tiles start pink and become
+//! atlas-backed once a wanted key is decoded into a resident RGBA8 atlas page.
 
 use crate::{camera::Map, tile_key::TileKey};
 use o1ui5::{
-    rgba, Cmd, FramePush, Handle, Shingle, ShingleFloorSubmitV1, SlabRing, NO_PARENT,
-    SHINGLE_WGSL_FNV1A64,
+    atlas::{PageAcquire, PageAtlas, PageUploadLease},
+    fnv1a64, rgba, Cmd, FramePushV2, Handle, Shingle, ShingleFloorSubmitV2, SlabRing, NO_PARENT,
+    SHINGLE_V2_WGSL_FNV1A64,
 };
+use o1ui5::scene::SHINGLE_KIND_ATLAS_OPAQUE_NEAREST;
 use std::collections::HashSet;
 
 pub const FOOTER: u32 = 24;
 pub const TILE_PIXELS: f64 = 256.0;
 pub const TILE_SLOTS: usize = 192;
 pub const SLAB_CAPACITY: usize = TILE_SLOTS + 2;
+pub const ATLAS_PAGES: usize = 64;
+pub const ATLAS_PAGE_EDGE: u32 = 256;
 
 const MAP_ROOT: Handle = Handle(0);
 const FOOTER_SLOT: Handle = Handle((TILE_SLOTS + 1) as u32);
 
 const PINK: u32 = rgba(255, 80, 180, 255);
-const GREEN: u32 = rgba(80, 240, 130, 255);
 const FOOTER_COLOR: u32 = rgba(24, 28, 38, 255);
+
+pub enum TileAcquire {
+    Resident,
+    Upload(PageUploadLease),
+}
+
+fn tile_tag(key: TileKey) -> u64 {
+    let mut bytes = [0u8; 17];
+    bytes[0] = key.z;
+    bytes[1..9].copy_from_slice(&key.x.to_le_bytes());
+    bytes[9..17].copy_from_slice(&key.y.to_le_bytes());
+    fnv1a64(&bytes)
+}
 
 #[derive(Copy, Clone)]
 struct TileSlot {
@@ -44,24 +59,28 @@ struct VisibleTile {
 
 pub struct ShingleMap {
     ring: SlabRing<SLAB_CAPACITY>,
+    atlas: PageAtlas<ATLAS_PAGES>,
     width: u32,
     height: u32,
     visible: usize,
     slots: [TileSlot; TILE_SLOTS],
     wanted: Vec<TileKey>,
     loaded: HashSet<TileKey>,
+    bound: HashSet<TileKey>,
 }
 
 impl ShingleMap {
     pub fn new(map: Map, width: u32, height: u32) -> Self {
         let mut state = Self {
             ring: SlabRing::new(),
+            atlas: PageAtlas::<ATLAS_PAGES>::new_256(),
             width,
             height,
             visible: 0,
             slots: [EMPTY_SLOT; TILE_SLOTS],
             wanted: Vec::new(),
             loaded: HashSet::new(),
+            bound: HashSet::new(),
         };
 
         // Generation zero is the coherent baseline. Every write queued below
@@ -145,21 +164,43 @@ impl ShingleMap {
         self.wanted = tiles.iter().map(|tile| tile.key).collect();
         let wanted_set: HashSet<TileKey> = self.wanted.iter().copied().collect();
         self.loaded.retain(|key| wanted_set.contains(key));
+        self.bound.retain(|key| wanted_set.contains(key));
         let new_visible = tiles.len().min(TILE_SLOTS);
         for index in 0..new_visible {
             let tile = &tiles[index];
             let local_x = ((tile.tx - anchor_tx) as f32) * TILE_PIXELS as f32;
             let local_y = ((tile.ty - anchor_ty) as f32) * TILE_PIXELS as f32;
-            let loaded = self.loaded.contains(&tile.key);
             self.slots[index] = TileSlot {
                 key: tile.key,
                 active: true,
             };
-            let color = if loaded { GREEN } else { PINK };
-            self.ring.write_shingle(
-                tile_handle(index),
-                Shingle::rect(local_x, local_y, 0.10, 256.0, 256.0, color, MAP_ROOT.0),
-            );
+            let was_bound = self.bound.contains(&tile.key);
+            let bound_region = was_bound
+                .then(|| self.atlas.lookup(tile_tag(tile.key)))
+                .flatten();
+            if let Some(region) = bound_region {
+                self.ring.write_shingle(
+                    tile_handle(index),
+                    Shingle::textured(
+                        local_x,
+                        local_y,
+                        0.10,
+                        256.0,
+                        256.0,
+                        region,
+                        SHINGLE_KIND_ATLAS_OPAQUE_NEAREST,
+                        MAP_ROOT.0,
+                    ),
+                );
+            } else {
+                if was_bound {
+                    self.bound.remove(&tile.key);
+                }
+                self.ring.write_shingle(
+                    tile_handle(index),
+                    Shingle::rect(local_x, local_y, 0.10, 256.0, 256.0, PINK, MAP_ROOT.0),
+                );
+            }
         }
         for index in new_visible..self.visible {
             self.slots[index] = EMPTY_SLOT;
@@ -169,17 +210,7 @@ impl ShingleMap {
     }
 
     pub fn mark_loaded(&mut self, key: TileKey) -> bool {
-        if !self.loaded.insert(key) {
-            return false;
-        }
-        for index in 0..self.visible {
-            let slot = &mut self.slots[index];
-            if slot.active && slot.key == key {
-                self.ring.apply(Cmd::SetColor(tile_handle(index), GREEN));
-                return true;
-            }
-        }
-        false
+        self.loaded.insert(key)
     }
 
     pub fn wanted_keys(&self) -> Vec<TileKey> {
@@ -190,18 +221,84 @@ impl ShingleMap {
             .collect()
     }
 
-    pub fn build_submit_v1(&self) -> ShingleFloorSubmitV1 {
+    pub fn is_wanted(&self, key: TileKey) -> bool {
+        self.wanted.iter().any(|&wanted| wanted == key)
+    }
+
+    pub fn acquire_tile(&mut self, key: TileKey, retired_timeline: u64) -> Option<TileAcquire> {
+        if !self.loaded.contains(&key) || self.bound.contains(&key) {
+            return None;
+        }
+        let Some(slot) = self.slot_for(key) else {
+            return None;
+        };
+        match self
+            .atlas
+            .acquire_or_evict(tile_tag(key), retired_timeline)
+        {
+            Ok(PageAcquire::Hit(region)) => {
+                self.ring.apply(Cmd::SetAtlasRegion(
+                    tile_handle(slot),
+                    region,
+                    SHINGLE_KIND_ATLAS_OPAQUE_NEAREST,
+                ));
+                self.bound.insert(key);
+                Some(TileAcquire::Resident)
+            }
+            Ok(PageAcquire::Upload(lease)) => Some(TileAcquire::Upload(lease)),
+            Err(_) => None,
+        }
+    }
+
+    pub fn commit_tile_upload(&mut self, key: TileKey, lease: PageUploadLease) -> bool {
+        let Ok(region) = self.atlas.commit_upload(lease) else {
+            return false;
+        };
+        let Some(slot) = self.slot_for(key) else {
+            return false;
+        };
+        self.ring.apply(Cmd::SetAtlasRegion(
+            tile_handle(slot),
+            region,
+            SHINGLE_KIND_ATLAS_OPAQUE_NEAREST,
+        ));
+        self.bound.insert(key);
+        true
+    }
+
+    pub fn abort_tile_upload(&mut self, lease: PageUploadLease) {
+        self.atlas.abort_upload(lease, false);
+    }
+
+    pub fn mark_submitted_in_flight(&mut self, timeline_point: u64) {
+        let ring = &mut self.ring;
+        let atlas = &mut self.atlas;
+        let scene = ring.submitted_scene();
+        atlas.mark_shingles_in_flight(scene.as_slice(), timeline_point);
+    }
+
+    fn slot_for(&self, key: TileKey) -> Option<usize> {
+        (0..self.visible).find(|&index| {
+            let slot = &self.slots[index];
+            slot.active && slot.key == key
+        })
+    }
+
+    pub fn build_submit_v2(&self) -> ShingleFloorSubmitV2 {
         let generation = self.ring.generation_index();
         let active = self.ring.active_count();
-        ShingleFloorSubmitV1 {
-            shader_package_digest: SHINGLE_WGSL_FNV1A64,
+        let layout = self.atlas.layout();
+        ShingleFloorSubmitV2 {
+            shader_package_digest: SHINGLE_V2_WGSL_FNV1A64,
             slab_generation: generation as u8,
             reserved: [0; 7],
             slab_byte_offset: SlabRing::<SLAB_CAPACITY>::generation_byte_offset(generation) as u64,
             slab_byte_length: SlabRing::<SLAB_CAPACITY>::generation_byte_len() as u64,
             active_count: active,
             capacity: SLAB_CAPACITY as u32,
-            push: FramePush::ortho(self.width as f32, self.height as f32, 0.0, active),
+            atlas_byte_offset: 0,
+            atlas_byte_length: layout.total_bytes() as u64,
+            push: FramePushV2::ortho(self.width as f32, self.height as f32, 0.0, active, layout),
         }
     }
 

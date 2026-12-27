@@ -141,13 +141,18 @@ async fn run_ui() -> Result<()> {
         self, BUFFER_USAGE_MAP_READ, BUFFER_USAGE_MAP_WRITE, BUFFER_USAGE_STORAGE, Capabilities,
         Device, QueueClass,
     };
+    use crate::tile_key::TileKey;
     use crate::shingle_map::{self, ShingleMap};
 
     const FRAME_INTERVAL: Duration = Duration::from_millis(16);
     const DRAG_BUTTONS: u32 = POINTER_BUTTON_PRIMARY | POINTER_BUTTON_MIDDLE;
     const GENERATION_BYTES: usize = shingle_map::SLAB_CAPACITY * size_of::<o1ui5::Shingle>();
-    const FRAME_BYTES: usize = size_of::<o1ui5::FramePush>();
+    const FRAME_BYTES: usize = size_of::<o1ui5::FramePushV2>();
     const BUFFER_BYTES: usize = GENERATION_BYTES * 2 + FRAME_BYTES;
+    const ATLAS_BYTES: usize = shingle_map::ATLAS_PAGES
+        * shingle_map::ATLAS_PAGE_EDGE as usize
+        * shingle_map::ATLAS_PAGE_EDGE as usize
+        * 4;
     const FRAME_OFFSET: usize = GENERATION_BYTES * 2;
     const UI4_IMPORT_BUSY: i32 = -7;
 
@@ -177,6 +182,12 @@ async fn run_ui() -> Result<()> {
             BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
         )
         .map_err(|code| anyhow::anyhow!("create shingle slab: {code}"))?;
+    let atlas = device
+        .create_buffer(
+            ATLAS_BYTES,
+            BUFFER_USAGE_MAP_READ | BUFFER_USAGE_MAP_WRITE | BUFFER_USAGE_STORAGE,
+        )
+        .map_err(|code| anyhow::anyhow!("create shingle atlas: {code}"))?;
     let mut shingle = ShingleMap::new(map, frame.width(), frame.height());
     loader.request(shingle.wanted_keys())?;
 
@@ -185,6 +196,7 @@ async fn run_ui() -> Result<()> {
     let mut presentations = 0u64;
     let mut discarded = 0u64;
     let mut last_frame = Instant::now();
+    let mut pending_tiles: Vec<(TileKey, RgbaImage)> = Vec::new();
 
     trueos::logl::log_record(
         trueos::logl::level::IMPORTANT,
@@ -309,8 +321,10 @@ async fn run_ui() -> Result<()> {
         loop {
             match loader.completions.try_recv() {
                 Ok(completion) => match completion.image {
-                    Ok(_tile) => {
-                        if !shingle.mark_loaded(completion.key) {
+                    Ok(tile) => {
+                        if shingle.mark_loaded(completion.key) {
+                            pending_tiles.push((completion.key, tile));
+                        } else {
                             discarded += 1;
                         }
                     }
@@ -333,6 +347,40 @@ async fn run_ui() -> Result<()> {
                 }
             }
         }
+
+        let mut still_pending = Vec::with_capacity(pending_tiles.len());
+        for (key, tile) in pending_tiles.drain(..) {
+            if !shingle.is_wanted(key) {
+                discarded += 1;
+                continue;
+            }
+            match shingle.acquire_tile(key, retired) {
+                Some(shingle_map::TileAcquire::Resident) => {}
+                Some(shingle_map::TileAcquire::Upload(lease)) => {
+                    let raw = tile.as_raw();
+                    let upload_end = lease.byte_offset.saturating_add(lease.byte_len);
+                    if raw.len() < lease.byte_len || upload_end > ATLAS_BYTES {
+                        shingle.abort_tile_upload(lease);
+                        still_pending.push((key, tile));
+                        continue;
+                    }
+                    match device.write_buffer(atlas, lease.byte_offset, &raw[..lease.byte_len]) {
+                        Ok(written) if written == lease.byte_len => {
+                            if !shingle.commit_tile_upload(key, lease) {
+                                let _ = surface.discard();
+                                return Err(anyhow::anyhow!("atlas page commit failed"));
+                            }
+                        }
+                        Ok(_) | Err(_) => {
+                            shingle.abort_tile_upload(lease);
+                            still_pending.push((key, tile));
+                        }
+                    }
+                }
+                None => still_pending.push((key, tile)),
+            }
+        }
+        pending_tiles = still_pending;
 
         let generation = shingle.generation_index();
         let generation_bytes = ShingleMap::generation_byte_len();
@@ -360,7 +408,7 @@ async fn run_ui() -> Result<()> {
             }
         }
 
-        let submit = shingle.build_submit_v1();
+        let submit = shingle.build_submit_v2();
         match device.write_buffer(slab, FRAME_OFFSET, submit.push.as_bytes()) {
             Ok(written) if written == FRAME_BYTES => {}
             Ok(_) => {
@@ -372,7 +420,13 @@ async fn run_ui() -> Result<()> {
                 return Err(anyhow::anyhow!("frame upload: {code}"));
             }
         }
-        let point = match device.submit_ui4_shingle_floor_v1(queue, surface, slab, &submit) {
+        let point = match device.submit_ui4_shingle_floor_v2(
+            queue,
+            surface,
+            slab,
+            Some(atlas),
+            &submit,
+        ) {
             Ok(point) => point,
             Err(vgpu::ERR_BUSY) => {
                 vsys::sleep_ms(1);
@@ -383,6 +437,7 @@ async fn run_ui() -> Result<()> {
             }
         };
         shingle.commit_submitted(point.value);
+        shingle.mark_submitted_in_flight(point.value);
 
         loop {
             match frame.publish(Damage::full(width, height)) {

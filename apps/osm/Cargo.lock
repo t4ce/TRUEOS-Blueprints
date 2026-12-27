@@ -111,20 +111,6 @@ name = "bytemuck"
 version = "1.25.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
-dependencies = [
- "bytemuck_derive",
-]
-
-[[package]]
-name = "bytemuck_derive"
-version = "1.12.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6a1f896587b6f2c069c73d2f0913e2d590c3990285cd2f0b6aa02b786b4c679c"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
 
 [[package]]
 name = "byteorder-lite"
@@ -202,15 +188,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7cbcb5224cf18d0beaecf52c52a58b248213de007fa72bc212d916224e26ceb8"
 dependencies = [
  "memchr",
-]
-
-[[package]]
-name = "core_maths"
-version = "0.1.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "77745e017f5edba1a9c1d854f6f3a52dac8a12dd5af5d2f54aecf61e43d80d30"
-dependencies = [
- "libm",
 ]
 
 [[package]]
@@ -429,21 +406,6 @@ name = "foldhash"
 version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
-
-[[package]]
-name = "font-types"
-version = "0.12.7"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "835ae9d781464a79026cde387f9cbc650c9a4909d7cf7e658b127e3c35d2f35d"
-dependencies = [
- "bytemuck",
-]
-
-[[package]]
-name = "font8x8"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875488b8711a968268c7cf5d139578713097ca4635a76044e8fe8eedf831d07e"
 
 [[package]]
 name = "form_urlencoded"
@@ -776,6 +738,7 @@ dependencies = [
 [[package]]
 name = "infer"
 version = "0.22.0-trueos.1"
+source = "git+https://github.com/t4ce/infer.git?rev=edd2a6401bfd38d71e3d0c90ec9cdfbaba609338#edd2a6401bfd38d71e3d0c90ec9cdfbaba609338"
 
 [[package]]
 name = "inout"
@@ -944,6 +907,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "o1ui5"
+version = "0.1.0"
+
+[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -960,8 +927,8 @@ name = "osm"
 version = "0.1.0"
 dependencies = [
  "anyhow",
- "font8x8",
  "image",
+ "o1ui5",
  "reqwest",
  "tokio",
  "trueos",
@@ -1165,18 +1132,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ec0be4795e2f6a28069bec0b5ff3e2ac9bafc99e6a9a7dc3547996c5c816922c"
 dependencies = [
  "getrandom",
-]
-
-[[package]]
-name = "read-fonts"
-version = "0.41.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "046a7d674daf459825b32f5062056d6882db0d2f5a479fbd76ccfc870ac18709"
-dependencies = [
- "bytemuck",
- "core_maths",
- "font-types",
- "once_cell",
 ]
 
 [[package]]
@@ -1425,17 +1380,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "sha1"
-version = "0.10.6"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e3bf829a2d51ab4a5ddf1352d8470c140cadc8301b2ae1789db023f01cedd6ba"
-dependencies = [
- "cfg-if",
- "cpufeatures",
- "digest",
-]
-
-[[package]]
 name = "sha2"
 version = "0.10.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1467,17 +1411,6 @@ name = "simd-adler32"
 version = "0.3.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3a219298ac11a56ea9a6d2120044824d6f01aeb034955e7af7bc16858527deea"
-
-[[package]]
-name = "skrifa"
-version = "0.44.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "819ab7d62b1d3e72d9d9dea5650bac30424f9111364bb94928dbf5ecad1baa68"
-dependencies = [
- "bytemuck",
- "core_maths",
- "read-fonts",
-]
 
 [[package]]
 name = "slab"
@@ -1699,33 +1632,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "trueos-crypto"
-version = "0.1.0"
-dependencies = [
- "hmac",
- "sha1",
-]
-
-[[package]]
-name = "trueos-fs"
-version = "0.0.1"
-dependencies = [
- "infer",
- "trueos-crypto",
-]
-
-[[package]]
 name = "trueos-io"
 version = "0.1.0"
 dependencies = [
  "core3",
-]
-
-[[package]]
-name = "trueos-math"
-version = "0.1.0"
-dependencies = [
- "libm",
 ]
 
 [[package]]
@@ -1809,12 +1719,10 @@ version = "0.1.0"
 dependencies = [
  "hashbrown",
  "infer",
+ "o1ui5",
  "serde",
  "serde_json",
- "skrifa",
  "spin 0.10.1",
- "trueos-fs",
- "trueos-math",
 ]
 
 [[package]]
