@@ -144,7 +144,7 @@ fn tool_prompt_style() -> &'static str {
     match std::env::var("LUMEN_TOOL_PROMPT_STYLE") {
         Ok(value) if value.trim() == TOOL_PROMPT_STYLE_NAMES => TOOL_PROMPT_STYLE_NAMES,
         Ok(value) if value.trim() == TOOL_PROMPT_STYLE_JSON => TOOL_PROMPT_STYLE_JSON,
-        _ => TOOL_PROMPT_STYLE_NAME_DESC,
+        _ => TOOL_PROMPT_STYLE_JSON,
     }
 }
 
@@ -460,16 +460,17 @@ async fn handle_responses(State(state): State<AppState>, body: Bytes) -> Respons
                                 u8::from(is_tool_call)
                             ),
                         );
-                        let item = build_output_item(&full_text, is_tool_call, &declared_tools);
-                        if tx
-                            .send(Ok(sse_event(
-                                "response.output_item.done",
-                                &json!({"type": "response.output_item.done", "item": item}),
-                            )))
-                            .await
-                            .is_err()
-                        {
-                            break;
+                        for item in build_output_items(&full_text, is_tool_call, &declared_tools) {
+                            if tx
+                                .send(Ok(sse_event(
+                                    "response.output_item.done",
+                                    &json!({"type": "response.output_item.done", "item": item}),
+                                )))
+                                .await
+                                .is_err()
+                            {
+                                break;
+                            }
                         }
                         let _ = tx
                             .send(Ok(sse_event(
@@ -692,13 +693,13 @@ fn non_streaming_response_value(
     cached_tokens: usize,
     output_tokens: usize,
 ) -> Value {
-    let item = build_output_item(full_text, is_tool_call, declared_tools);
+    let items = build_output_items(full_text, is_tool_call, declared_tools);
     json!({
         "id": resp_id,
         "object": "response",
         "status": "completed",
         "model": MODEL_ID,
-        "output": [item],
+        "output": items,
         "usage": {
             "input_tokens": input_tokens,
             "input_tokens_details": { "cached_tokens": cached_tokens },
@@ -834,7 +835,7 @@ fn render_tool_prompt(entries: &[ToolEntry], style: &str) -> String {
                     let desc_json = serde_json::to_string(&entry.desc)
                         .unwrap_or_else(|_| String::from("\"\""));
                     format!(
-                        "{{\"type\":\"function\",\"function\":{{\"name\":{name_json},\"description\":{desc_json},\"strict\":true,\"parameters\":{}}}}}",
+                        "{{\"type\":\"function\",\"function\":{{\"name\":{name_json},\"description\":{desc_json},\"parameters\":{}}}}}",
                         entry.params_json
                     )
                 }
@@ -971,7 +972,7 @@ fn parse_responses_request(
         let tools_json = render_tool_prompt(&tool_entries, tool_prompt_style());
         tools_bytes = tools_json.len();
         system_parts.push(format!(
-            "Only call tools using exactly <|tool_call_start|>[name(arguments)]<|tool_call_end|>, with no surrounding text. List of tools: {tools_json}\n"
+            "Only call tools using exactly <|tool_call_start|>[name(arg=\"value\")]<|tool_call_end|>, with no surrounding text. List of tools: {tools_json}\n"
         ));
     }
 
@@ -1040,22 +1041,34 @@ fn format_compact_parameters(params: &Value) -> String {
     )
 }
 
-fn build_output_item(full_text: &str, is_tool_call: bool, declared_tools: &[String]) -> Value {
+fn build_output_items(full_text: &str, is_tool_call: bool, declared_tools: &[String]) -> Vec<Value> {
     if is_tool_call
-        && let Some((name, arguments)) = parse_lfm_tool_call(full_text)
-        && (declared_tools.is_empty() || declared_tools.iter().any(|t| t == &name))
+        && let Some(calls) = parse_lfm_tool_calls(full_text)
     {
-        return json!({
-            "type": "function_call",
-            "id": next_id("fc"),
-            "status": "completed",
-            "call_id": next_id("call"),
-            "name": name,
-            "arguments": arguments
-        });
+        let calls: Vec<_> = calls
+            .into_iter()
+            .filter(|(name, _)| {
+                declared_tools.is_empty() || declared_tools.iter().any(|tool| tool == name)
+            })
+            .collect();
+        if !calls.is_empty() {
+            return calls
+                .into_iter()
+                .map(|(name, arguments)| {
+                    json!({
+                        "type": "function_call",
+                        "id": next_id("fc"),
+                        "status": "completed",
+                        "call_id": next_id("call"),
+                        "name": name,
+                        "arguments": arguments
+                    })
+                })
+                .collect();
+        }
     }
 
-    json!({
+    vec![json!({
         "type": "message",
         "id": next_id("msg"),
         "status": "completed",
@@ -1064,22 +1077,36 @@ fn build_output_item(full_text: &str, is_tool_call: bool, declared_tools: &[Stri
             "type": "output_text",
             "text": full_text
         }]
-    })
+    })]
 }
 
-fn parse_lfm_tool_call(raw: &str) -> Option<(String, String)> {
+fn parse_lfm_tool_calls(raw: &str) -> Option<Vec<(String, String)>> {
     const START: &str = "<|tool_call_start|>";
     const END: &str = "<|tool_call_end|>";
     let trimmed = raw.trim();
-    let after_start = trimmed.strip_prefix(START)?;
-    let inner = after_start.strip_suffix(END).unwrap_or(after_start).trim();
+    let start_idx = trimmed.find(START)?;
+    let after_start = &trimmed[start_idx + START.len()..];
+    let end_idx = after_start.find(END)?;
+    let inner = after_start[..end_idx].trim();
     let bracket = inner.strip_prefix('[')?.strip_suffix(']')?.trim();
-    let open = bracket.find('(')?;
-    let close = bracket.rfind(')')?;
+    let mut calls = Vec::new();
+    for call in split_top_level_commas(bracket) {
+        calls.push(parse_lfm_single_call(call.trim())?);
+    }
+    if calls.is_empty() {
+        None
+    } else {
+        Some(calls)
+    }
+}
+
+fn parse_lfm_single_call(call: &str) -> Option<(String, String)> {
+    let open = call.find('(')?;
+    let close = call.rfind(')')?;
     if close <= open {
         return None;
     }
-    let name = bracket[..open].trim();
+    let name = call[..open].trim();
     if name.is_empty()
         || !name
             .bytes()
@@ -1087,7 +1114,7 @@ fn parse_lfm_tool_call(raw: &str) -> Option<(String, String)> {
     {
         return None;
     }
-    let args_raw = bracket[open + 1..close].trim();
+    let args_raw = call[open + 1..close].trim();
     if args_raw.is_empty() {
         return Some((name.to_string(), String::from("{}")));
     }

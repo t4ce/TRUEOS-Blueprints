@@ -1424,7 +1424,7 @@ fn run_responses_turn(
         if tokenizer.is_stop(token) {
             break;
         }
-        if idx == 0 && token == tool_start_id {
+        if token == tool_start_id {
             is_tool_call = true;
         }
         generated.push(token);
