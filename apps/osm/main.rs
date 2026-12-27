@@ -242,7 +242,14 @@ async fn run_ui() -> Result<()> {
             {
                 let held = event.buttons_down & DRAG_BUTTONS != 0;
                 if held || event.buttons_released & DRAG_BUTTONS != 0 {
-                    navigated |= map.pan(event.x as i32 - x, y - event.y as i32);
+                    let middle_pan = event.buttons_down & POINTER_BUTTON_MIDDLE != 0
+                        || event.buttons_released & POINTER_BUTTON_MIDDLE != 0;
+                    let vertical = if middle_pan {
+                        y - event.y as i32
+                    } else {
+                        event.y as i32 - y
+                    };
+                    navigated |= map.pan(event.x as i32 - x, vertical);
                 }
                 drag = held.then_some((source, event.x as i32, event.y as i32));
             }
@@ -367,8 +374,7 @@ async fn run_ui() -> Result<()> {
                     match device.write_buffer(atlas, lease.byte_offset, &raw[..lease.byte_len]) {
                         Ok(written) if written == lease.byte_len => {
                             if !shingle.commit_tile_upload(key, lease) {
-                                let _ = surface.discard();
-                                return Err(anyhow::anyhow!("atlas page commit failed"));
+                                still_pending.push((key, tile));
                             }
                         }
                         Ok(_) | Err(_) => {

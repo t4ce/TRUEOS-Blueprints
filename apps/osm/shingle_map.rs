@@ -73,7 +73,7 @@ impl ShingleMap {
     pub fn new(map: Map, width: u32, height: u32) -> Self {
         let mut state = Self {
             ring: SlabRing::new(),
-            atlas: PageAtlas::<ATLAS_PAGES>::new_256(),
+            atlas: PageAtlas::<ATLAS_PAGES>::new(ATLAS_PAGE_EDGE, ATLAS_PAGE_EDGE),
             width,
             height,
             visible: 0,
