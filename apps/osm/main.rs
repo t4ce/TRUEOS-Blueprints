@@ -242,7 +242,7 @@ async fn run_ui() -> Result<()> {
             {
                 let held = event.buttons_down & DRAG_BUTTONS != 0;
                 if held || event.buttons_released & DRAG_BUTTONS != 0 {
-                    navigated |= map.pan(event.x as i32 - x, event.y as i32 - y);
+                    navigated |= map.pan(event.x as i32 - x, y - event.y as i32);
                 }
                 drag = held.then_some((source, event.x as i32, event.y as i32));
             }
