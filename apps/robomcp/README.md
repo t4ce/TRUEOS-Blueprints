@@ -26,18 +26,20 @@ Blueprint app catalog workflow when ready for use on a running TRUEOS system.
 
 ## TRUEOS Codex integration
 
-TRUEOS Codex's packaged defaults register `robomcp` as disabled and optional.
-After the Blueprint is available in the app catalog, opt in for a session:
+TRUEOS Codex's packaged defaults register `robomcp` as enabled and optional
+(`required = false`). When the Blueprint is available in the app catalog, Codex
+discovers it automatically; when it is absent, the optional server is skipped
+without failing the session. Disable it explicitly for a session with:
 
 ```sh
-codex -c mcp_servers.robomcp.enabled=true
+codex -c mcp_servers.robomcp.enabled=false
 ```
 
-Or enable it in the TRUEOS Codex user configuration:
+Or disable it in the TRUEOS Codex user configuration:
 
 ```toml
 [mcp_servers.robomcp]
-enabled = true
+enabled = false
 ```
 
 Codex launches `robomcp` through its existing native child stdio transport. The

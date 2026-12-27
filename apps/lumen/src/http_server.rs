@@ -328,11 +328,13 @@ async fn handle_responses(State(state): State<AppState>, body: Bytes) -> Respons
     emit_api_log(
         &state.log_tx,
         format!(
-            "lumen-api: req#{req_seq} POST /v1/responses body={}B msgs={} (inst={}B dev={}B usr={}B asst={}B tool={}B) tools={}({}B) stream={} prompt=\"{}\"",
+            "lumen-api: req#{req_seq} POST /v1/responses body={}B msgs={} (inst={}B dev={}B system={}B dedup={}B usr={}B asst={}B tool={}B) tools={}({}B) stream={} prompt=\"{}\"",
             summary.body_bytes,
             summary.msg_count,
             summary.inst_bytes,
             summary.dev_bytes,
+            summary.system_bytes,
+            summary.deduped_system_bytes,
             summary.user_bytes,
             summary.asst_bytes,
             summary.tool_msg_bytes,
@@ -743,11 +745,30 @@ fn extract_content_text(value: Option<&Value>) -> String {
     }
 }
 
+/// Drop byte-identical system/developer blocks so the leading prompt stays
+/// stable across turns. Codex re-injects the same `<skills_instructions>` (and
+/// other developer text) on every user turn; keeping only the first copy both
+/// shrinks prefill and lets the persistent prefix cache hit instead of
+/// recomputing the whole history.
+fn dedupe_system_parts(parts: Vec<String>) -> Vec<String> {
+    let mut kept: Vec<String> = Vec::with_capacity(parts.len());
+    for part in parts {
+        let trimmed = part.trim();
+        if trimmed.is_empty() || kept.iter().any(|existing| existing == trimmed) {
+            continue;
+        }
+        kept.push(trimmed.to_string());
+    }
+    kept
+}
+
 struct RequestSummary {
     body_bytes: usize,
     msg_count: usize,
     inst_bytes: usize,
     dev_bytes: usize,
+    system_bytes: usize,
+    deduped_system_bytes: usize,
     user_bytes: usize,
     asst_bytes: usize,
     tool_msg_bytes: usize,
@@ -954,11 +975,16 @@ fn parse_responses_request(
         ));
     }
 
+    let raw_system_bytes = system_parts.iter().map(String::len).sum::<usize>()
+        + system_parts.len().saturating_sub(1);
+    let system_parts = dedupe_system_parts(system_parts);
+    let system_text = system_parts.join(" ");
+    let system_bytes = system_text.len();
     let mut messages = Vec::with_capacity(convo.len() + usize::from(!system_parts.is_empty()));
     if !system_parts.is_empty() {
         messages.push(ChatMessage {
             role: ChatRole::System,
-            content: system_parts.join(" "),
+            content: system_text,
         });
     }
     messages.extend(convo);
@@ -968,6 +994,8 @@ fn parse_responses_request(
         msg_count: messages.len(),
         inst_bytes,
         dev_bytes,
+        system_bytes,
+        deduped_system_bytes: raw_system_bytes.saturating_sub(system_bytes),
         user_bytes,
         asst_bytes,
         tool_msg_bytes,
@@ -1133,4 +1161,27 @@ fn split_top_level_commas(input: &str) -> Vec<&str> {
         parts.push(&input[start..]);
     }
     parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dedupe_system_parts;
+
+    #[test]
+    fn dedupe_keeps_first_unique_system_block_and_drops_exact_repeats() {
+        let blocks = vec![
+            String::from("<skills_instructions>alpha</skills_instructions>"),
+            String::from("<skills_instructions>alpha</skills_instructions>"),
+            String::from("<skills_instructions>beta</skills_instructions>"),
+            String::from("  "),
+        ];
+        let kept = dedupe_system_parts(blocks);
+        assert_eq!(
+            kept,
+            vec![
+                String::from("<skills_instructions>alpha</skills_instructions>"),
+                String::from("<skills_instructions>beta</skills_instructions>"),
+            ]
+        );
+    }
 }
