@@ -755,7 +755,10 @@ fn dedupe_system_parts(parts: Vec<String>) -> Vec<String> {
     let mut kept: Vec<String> = Vec::with_capacity(parts.len());
     for part in parts {
         let trimmed = part.trim();
-        if trimmed.is_empty() || kept.iter().any(|existing| existing == trimmed) {
+        if trimmed.is_empty()
+            || trimmed.contains("<skills_instructions>")
+            || kept.iter().any(|existing| existing == trimmed)
+        {
             continue;
         }
         kept.push(trimmed.to_string());
