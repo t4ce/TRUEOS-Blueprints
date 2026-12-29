@@ -140,10 +140,14 @@ pub(crate) fn package_app_spec(
 }
 
 fn package_app_lookup_name(app_name: &str) -> &str {
-    match app_name {
-        "codex" => "codex-cli",
-        "ferrumc" => "pumpkin",
-        _ => app_name,
+    if app_name.eq_ignore_ascii_case("codex") {
+        "codex-cli"
+    } else if app_name.eq_ignore_ascii_case("ferrumc") {
+        "pumpkin"
+    } else if app_name.eq_ignore_ascii_case("3dfr") {
+        "3DFluxRefine"
+    } else {
+        app_name
     }
 }
 
@@ -179,13 +183,15 @@ fn package_app_spec_required(app: &RegisteredAppSpec) -> Result<PackageAppSpec, 
             package_name(&manifest_path)?
         }
     };
-    if name != app_name && !virtual_package_app_alias(app_name) {
+    let bin_matches_app =
+        package_bin_name(&manifest_path)?.is_some_and(|bin_name| bin_name == app_name);
+    if name != app_name && !bin_matches_app && !virtual_package_app_alias(app_name) {
         return Err(format!(
-            "registered app `{app_name}` has package name `{name}` in {}",
+            "registered app `{app_name}` has package name `{name}` and no matching binary in {}",
             manifest_path.display()
         ));
     }
-    if virtual_package_app_alias(app_name) {
+    if name != app_name {
         name = app_name.to_string();
     }
 
@@ -944,6 +950,8 @@ EMPTY = ""
         );
         assert_eq!(package_app_lookup_name("ferrumc"), "pumpkin");
         assert_eq!(package_app_lookup_name("pumpkin"), "pumpkin");
+        assert_eq!(package_app_lookup_name("3dfr"), "3DFluxRefine");
+        assert_eq!(package_app_lookup_name("3DFR"), "3DFluxRefine");
     }
 
     #[test]

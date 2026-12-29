@@ -1,0 +1,30 @@
+[package]
+name = "flux_refine"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Lightweight 256x256 opaque-triangle 3D scene & /common/3DRF snapshotter for half-FLUX refinement"
+
+[lib]
+name = "flux_refine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "3DFluxRefine"
+path = "src/main.rs"
+test = false
+bench = false
+
+[workspace]
+
+[dependencies]
+libm = "0.2"
+miniz_oxide = { version = "0.8", default-features = false, features = ["with-alloc"] }
+trueos = { path = "../../api", features = ["ui4-scene"] }
+trueos-picasso = { path = "../../../TRUEOS-Picasso", default-features = false, features = ["blueprint"] }
+
+[dev-dependencies]
+trueos-picasso = { path = "../../../TRUEOS-Picasso", default-features = false, features = ["blueprint", "test-std"] }
+
+[profile.dev]
+panic = "abort"
