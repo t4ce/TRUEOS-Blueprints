@@ -1,9 +1,10 @@
 mod camera;
-mod tile_key;
 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
 mod logo;
 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
 mod menu;
+mod tile_key;
+mod tiles;
 // trueos-blueprint: features=["tokio-net-probe", "ui4-scene"]
 #[cfg(any(target_os = "trueos", target_os = "zkvm", test))]
 mod loader;
@@ -128,21 +129,21 @@ fn main() -> Result<()> {
     runtime.block_on(local.run_until(run_ui()))
 }
 
-
 #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
 async fn run_ui() -> Result<()> {
+    use crate::shingle_map::{self, ShingleMap};
+    use crate::tile_key::TileKey;
     use core::mem::size_of;
     use tokio::time::{Instant, sleep_until};
     use trueos::ui4_scene::{
-        CursorSource, Damage, Error as UiError, Frame, POINTER_BUTTON_MIDDLE, POINTER_BUTTON_PRIMARY,
+        CursorSource, Damage, Error as UiError, Frame, POINTER_BUTTON_MIDDLE,
+        POINTER_BUTTON_PRIMARY,
     };
-    use trueos::vsys;
     use trueos::vgpu::{
         self, BUFFER_USAGE_MAP_READ, BUFFER_USAGE_MAP_WRITE, BUFFER_USAGE_STORAGE, Capabilities,
         Device, QueueClass,
     };
-    use crate::tile_key::TileKey;
-    use crate::shingle_map::{self, ShingleMap};
+    use trueos::vsys;
 
     const FRAME_INTERVAL: Duration = Duration::from_millis(16);
     const DRAG_BUTTONS: u32 = POINTER_BUTTON_PRIMARY | POINTER_BUTTON_MIDDLE;
@@ -168,8 +169,8 @@ async fn run_ui() -> Result<()> {
     frame
         .enable_collapse(icon.width(), icon.height(), icon.as_raw())
         .map_err(|e| anyhow::anyhow!("map collapse setup: {e:?}"))?;
-    let mut menu = menu::MapMenu::new(&mut frame)
-        .map_err(|e| anyhow::anyhow!("map menu setup: {e:?}"))?;
+    let mut menu =
+        menu::MapMenu::new(&mut frame).map_err(|e| anyhow::anyhow!("map menu setup: {e:?}"))?;
     let window = frame.window_id();
     let device = Device::open(Capabilities::DEFAULT.union(Capabilities::PRESENT))
         .map_err(|code| anyhow::anyhow!("open vgpu device: {code}"))?;
@@ -192,6 +193,9 @@ async fn run_ui() -> Result<()> {
     loader.request(shingle.wanted_keys())?;
 
     let mut pending_resize = None;
+    // Keep layout changes pending across Busy/continue paths; a successful
+    // resize has already updated Frame before the shingle layout is rebuilt.
+    let mut layout_dirty = false;
     let mut drag: Option<(CursorSource, i32, i32)> = None;
     let mut presentations = 0u64;
     let mut discarded = 0u64;
@@ -212,12 +216,14 @@ async fn run_ui() -> Result<()> {
     loop {
         let frame_deadline = Instant::now() + FRAME_INTERVAL;
         trueos::vsys::poll_once();
-        let width = frame.width();
-        let height = frame.height();
+        let mut width = frame.width();
+        let mut height = frame.height();
         let map_height = height.saturating_sub(FOOTER);
 
-        menu.tick(&mut frame, |x, y| map.coordinates_at(width, map_height, x, y))
-            .map_err(|e| anyhow::anyhow!("map menu: {e:?}"))?;
+        menu.tick(&mut frame, |x, y| {
+            map.coordinates_at(width, map_height, x, y)
+        })
+        .map_err(|e| anyhow::anyhow!("map menu: {e:?}"))?;
 
         let mut navigated = false;
         while let Some(event) = frame
@@ -264,6 +270,7 @@ async fn run_ui() -> Result<()> {
                 );
             }
         }
+        layout_dirty |= navigated;
 
         if let Some((new_width, new_height)) = pending_resize {
             if (new_width, new_height) == (width, height) {
@@ -272,7 +279,9 @@ async fn run_ui() -> Result<()> {
                 match frame.resize(new_width, new_height) {
                     Ok(()) => {
                         pending_resize = None;
-                        navigated = true;
+                        layout_dirty = true;
+                        width = new_width;
+                        height = new_height;
                         trueos::logl::log_record(
                             trueos::logl::level::IMPORTANT,
                             "osm",
@@ -320,9 +329,9 @@ async fn run_ui() -> Result<()> {
             vsys::sleep_ms(1);
             continue;
         }
-        if navigated {
+        if layout_dirty {
             shingle.apply_navigation(map, frame.width(), frame.height());
-            loader.request(shingle.wanted_keys())?;
+            layout_dirty = false;
         }
 
         loop {
@@ -387,6 +396,7 @@ async fn run_ui() -> Result<()> {
             }
         }
         pending_tiles = still_pending;
+        loader.request(shingle.wanted_keys())?;
 
         let generation = shingle.generation_index();
         let generation_bytes = ShingleMap::generation_byte_len();
@@ -426,22 +436,17 @@ async fn run_ui() -> Result<()> {
                 return Err(anyhow::anyhow!("frame upload: {code}"));
             }
         }
-        let point = match device.submit_ui4_shingle_floor_v2(
-            queue,
-            surface,
-            slab,
-            Some(atlas),
-            &submit,
-        ) {
-            Ok(point) => point,
-            Err(vgpu::ERR_BUSY) => {
-                vsys::sleep_ms(1);
-                continue;
-            }
-            Err(code) => {
-                return Err(anyhow::anyhow!("shingle submit: {code}"));
-            }
-        };
+        let point =
+            match device.submit_ui4_shingle_floor_v2(queue, surface, slab, Some(atlas), &submit) {
+                Ok(point) => point,
+                Err(vgpu::ERR_BUSY) => {
+                    vsys::sleep_ms(1);
+                    continue;
+                }
+                Err(code) => {
+                    return Err(anyhow::anyhow!("shingle submit: {code}"));
+                }
+            };
         shingle.commit_submitted(point.value);
         shingle.mark_submitted_in_flight(point.value);
 

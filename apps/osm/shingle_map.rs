@@ -5,20 +5,23 @@
 //! bounded grid of opaque 256x256 tile shingles. Tiles start pink and become
 //! atlas-backed once a wanted key is decoded into a resident RGBA8 atlas page.
 
-use crate::{camera::Map, tile_key::TileKey};
-use o1ui5::{
-    atlas::{PageAcquire, PageAtlas, PageUploadLease},
-    fnv1a64, rgba, Cmd, FramePushV2, Handle, Shingle, ShingleFloorSubmitV2, SlabRing, NO_PARENT,
-    SHINGLE_V2_WGSL_FNV1A64,
+use crate::{
+    camera::Map,
+    tile_key::TileKey,
+    tiles::{TILE_PIXELS, TILE_SLOTS, tile_layout},
 };
 use o1ui5::scene::SHINGLE_KIND_ATLAS_OPAQUE_NEAREST;
+use o1ui5::{
+    Cmd, FramePushV2, Handle, NO_PARENT, SHINGLE_V2_WGSL_FNV1A64, Shingle, ShingleFloorSubmitV2,
+    SlabRing,
+    atlas::{AtlasRegion, PageAcquire, PageAtlas, PageUploadLease},
+    fnv1a64, rgba,
+};
 use std::collections::HashSet;
 
 pub const FOOTER: u32 = 24;
-pub const TILE_PIXELS: f64 = 256.0;
-pub const TILE_SLOTS: usize = 192;
 pub const SLAB_CAPACITY: usize = TILE_SLOTS + 2;
-pub const ATLAS_PAGES: usize = 64;
+pub const ATLAS_PAGES: usize = TILE_SLOTS;
 pub const ATLAS_PAGE_EDGE: u32 = 256;
 
 const MAP_ROOT: Handle = Handle(0);
@@ -50,12 +53,6 @@ const EMPTY_SLOT: TileSlot = TileSlot {
     key: TileKey { z: 0, x: 0, y: 0 },
     active: false,
 };
-
-struct VisibleTile {
-    key: TileKey,
-    tx: i64,
-    ty: i64,
-}
 
 pub struct ShingleMap {
     ring: SlabRing<SLAB_CAPACITY>,
@@ -90,7 +87,9 @@ impl ShingleMap {
             let _ = state.ring.reserve_handle();
         }
         for index in 0..TILE_SLOTS {
-            let _ = state.ring.write_shingle(tile_handle(index), Shingle::HIDDEN);
+            let _ = state
+                .ring
+                .write_shingle(tile_handle(index), Shingle::HIDDEN);
         }
         state.write_footer();
         state.apply_navigation(map, width, height);
@@ -118,10 +117,7 @@ impl ShingleMap {
         self.ring.active_count()
     }
 
-    pub fn begin_write(
-        &mut self,
-        retired_timeline: u64,
-    ) -> Result<usize, o1ui5::RingAcquireError> {
+    pub fn begin_write(&mut self, retired_timeline: u64) -> Result<usize, o1ui5::RingAcquireError> {
         self.ring.begin_write(retired_timeline)
     }
 
@@ -138,47 +134,44 @@ impl ShingleMap {
         self.height = height;
 
         let map_height = height.saturating_sub(FOOTER);
-        let tile_scale = map.tile_scale();
-        let tile_px = TILE_PIXELS * tile_scale;
-        let left = map.x - f64::from(width) * 0.5;
-        let top = map.y - f64::from(map_height) * 0.5;
-        let anchor_tx = (left / tile_px).floor() as i64;
-        let anchor_ty = (top / tile_px).floor() as i64;
-        let root_x = (anchor_tx as f64) * tile_px - left;
-        let root_y = (anchor_ty as f64) * tile_px - top;
+        let layout = tile_layout(map, width, map_height);
 
         self.ring.write_shingle(
             MAP_ROOT,
             Shingle::group(
-                root_x as f32,
-                root_y as f32,
+                layout.root_x as f32,
+                layout.root_y as f32,
                 0.0,
-                tile_scale as f32,
-                tile_scale as f32,
+                layout.scale as f32,
+                layout.scale as f32,
                 NO_PARENT,
             ),
         );
         self.write_footer();
 
-        let tiles = visible_tiles(map, width, map_height);
-        self.wanted = tiles.iter().map(|tile| tile.key).collect();
-        let wanted_set: HashSet<TileKey> = self.wanted.iter().copied().collect();
+        let new_visible = layout.tiles.len().min(TILE_SLOTS);
+        let mut wanted = Vec::with_capacity(new_visible);
+        let mut wanted_set = HashSet::with_capacity(new_visible);
+        for tile in &layout.tiles[..new_visible] {
+            if wanted_set.insert(tile.key) {
+                wanted.push(tile.key);
+            }
+        }
+        self.wanted = wanted;
         self.loaded.retain(|key| wanted_set.contains(key));
         self.bound.retain(|key| wanted_set.contains(key));
-        let new_visible = tiles.len().min(TILE_SLOTS);
+
         for index in 0..new_visible {
-            let tile = &tiles[index];
-            let local_x = ((tile.tx - anchor_tx) as f32) * TILE_PIXELS as f32;
-            let local_y = ((tile.ty - anchor_ty) as f32) * TILE_PIXELS as f32;
+            let tile = &layout.tiles[index];
+            let local_x = ((tile.tx - layout.anchor_tx) as f32) * TILE_PIXELS as f32;
+            let local_y = ((tile.ty - layout.anchor_ty) as f32) * TILE_PIXELS as f32;
             self.slots[index] = TileSlot {
                 key: tile.key,
                 active: true,
             };
-            let was_bound = self.bound.contains(&tile.key);
-            let bound_region = was_bound
-                .then(|| self.atlas.lookup(tile_tag(tile.key)))
-                .flatten();
-            if let Some(region) = bound_region {
+            if let Some(region) = self.atlas.lookup(tile_tag(tile.key)) {
+                self.loaded.insert(tile.key);
+                self.bound.insert(tile.key);
                 self.ring.write_shingle(
                     tile_handle(index),
                     Shingle::textured(
@@ -193,8 +186,8 @@ impl ShingleMap {
                     ),
                 );
             } else {
-                if was_bound {
-                    self.bound.remove(&tile.key);
+                if self.bound.remove(&tile.key) {
+                    self.loaded.remove(&tile.key);
                 }
                 self.ring.write_shingle(
                     tile_handle(index),
@@ -210,7 +203,7 @@ impl ShingleMap {
     }
 
     pub fn mark_loaded(&mut self, key: TileKey) -> bool {
-        self.loaded.insert(key)
+        self.is_wanted(key) && self.loaded.insert(key)
     }
 
     pub fn wanted_keys(&self) -> Vec<TileKey> {
@@ -226,42 +219,36 @@ impl ShingleMap {
     }
 
     pub fn acquire_tile(&mut self, key: TileKey, retired_timeline: u64) -> Option<TileAcquire> {
-        if !self.loaded.contains(&key) || self.bound.contains(&key) {
+        if !self.loaded.contains(&key) || self.bound.contains(&key) || !self.has_slot(key) {
             return None;
         }
-        let Some(slot) = self.slot_for(key) else {
-            return None;
-        };
-        match self
-            .atlas
-            .acquire_or_evict(tile_tag(key), retired_timeline)
-        {
+        match self.atlas.acquire_or_evict(tile_tag(key), retired_timeline) {
             Ok(PageAcquire::Hit(region)) => {
-                self.ring.apply(Cmd::SetAtlasRegion(
-                    tile_handle(slot),
-                    region,
-                    SHINGLE_KIND_ATLAS_OPAQUE_NEAREST,
-                ));
+                self.apply_region_to_slots(key, region);
                 self.bound.insert(key);
                 Some(TileAcquire::Resident)
             }
-            Ok(PageAcquire::Upload(lease)) => Some(TileAcquire::Upload(lease)),
+            Ok(PageAcquire::Upload(lease)) => {
+                if let Some(evicted_tag) = lease.evicted_tag
+                    && let Some(evicted) = self.key_for_tag(evicted_tag)
+                {
+                    self.invalidate_key(evicted);
+                }
+                Some(TileAcquire::Upload(lease))
+            }
             Err(_) => None,
         }
     }
 
     pub fn commit_tile_upload(&mut self, key: TileKey, lease: PageUploadLease) -> bool {
+        if !self.has_slot(key) {
+            self.atlas.abort_upload(lease, false);
+            return false;
+        }
         let Ok(region) = self.atlas.commit_upload(lease) else {
             return false;
         };
-        let Some(slot) = self.slot_for(key) else {
-            return false;
-        };
-        self.ring.apply(Cmd::SetAtlasRegion(
-            tile_handle(slot),
-            region,
-            SHINGLE_KIND_ATLAS_OPAQUE_NEAREST,
-        ));
+        self.apply_region_to_slots(key, region);
         self.bound.insert(key);
         true
     }
@@ -277,11 +264,36 @@ impl ShingleMap {
         atlas.mark_shingles_in_flight(scene.as_slice(), timeline_point);
     }
 
-    fn slot_for(&self, key: TileKey) -> Option<usize> {
-        (0..self.visible).find(|&index| {
-            let slot = &self.slots[index];
-            slot.active && slot.key == key
-        })
+    fn has_slot(&self, key: TileKey) -> bool {
+        self.slots[..self.visible]
+            .iter()
+            .any(|slot| slot.active && slot.key == key)
+    }
+
+    fn apply_region_to_slots(&mut self, key: TileKey, region: AtlasRegion) {
+        for index in 0..self.visible {
+            if self.slots[index].active && self.slots[index].key == key {
+                self.ring.apply(Cmd::SetAtlasRegion(
+                    tile_handle(index),
+                    region,
+                    SHINGLE_KIND_ATLAS_OPAQUE_NEAREST,
+                ));
+            }
+        }
+    }
+
+    fn invalidate_key(&mut self, key: TileKey) {
+        self.bound.remove(&key);
+        self.loaded.remove(&key);
+        for index in 0..self.visible {
+            if self.slots[index].active && self.slots[index].key == key {
+                self.ring.apply(Cmd::SetSolid(tile_handle(index), PINK));
+            }
+        }
+    }
+
+    fn key_for_tag(&self, tag: u64) -> Option<TileKey> {
+        self.bound.iter().copied().find(|&key| tile_tag(key) == tag)
     }
 
     pub fn build_submit_v2(&self) -> ShingleFloorSubmitV2 {
@@ -306,50 +318,19 @@ impl ShingleMap {
         let y = self.height.saturating_sub(FOOTER) as f32;
         self.ring.write_shingle(
             FOOTER_SLOT,
-            Shingle::rect(0.0, y, 0.90, self.width as f32, FOOTER as f32, FOOTER_COLOR, NO_PARENT),
+            Shingle::rect(
+                0.0,
+                y,
+                0.90,
+                self.width as f32,
+                FOOTER as f32,
+                FOOTER_COLOR,
+                NO_PARENT,
+            ),
         );
     }
 }
 
 fn tile_handle(index: usize) -> Handle {
     Handle(index as u32 + 1)
-}
-
-fn visible_tiles(map: Map, width: u32, map_height: u32) -> Vec<VisibleTile> {
-    let mut out = Vec::new();
-    if width == 0 || map_height == 0 {
-        return out;
-    }
-    let tile_scale = map.tile_scale();
-    let tile_px = TILE_PIXELS * tile_scale;
-    let left = map.x - f64::from(width) * 0.5;
-    let top = map.y - f64::from(map_height) * 0.5;
-    let n = 1i64 << map.zoom;
-    let tile_left = (left / tile_px).floor() as i64;
-    let tile_right = ((left + f64::from(width)) / tile_px).ceil() as i64;
-    let tile_top = ((top / tile_px).floor() as i64).max(0);
-    let tile_bottom = (((top + f64::from(map_height)) / tile_px).ceil() as i64).min(n);
-    for ty in tile_top..tile_bottom {
-        for tx in tile_left..tile_right {
-            out.push(VisibleTile {
-                key: TileKey {
-                    z: map.zoom,
-                    x: tx.rem_euclid(n),
-                    y: ty,
-                },
-                tx,
-                ty,
-            });
-        }
-    }
-    // Center-out demand makes the loader show useful tiles first.
-    out.sort_by(|a, b| {
-        let distance = |tile: &VisibleTile| {
-            let dx = tile.tx as f64 - left / tile_px - f64::from(width) * 0.5 / tile_px;
-            let dy = tile.ty as f64 - top / tile_px - f64::from(map_height) * 0.5 / tile_px;
-            dx * dx + dy * dy
-        };
-        distance(a).total_cmp(&distance(b))
-    });
-    out
 }
