@@ -9,7 +9,9 @@ fn panic(_: &core::panic::PanicInfo<'_>) -> ! {
 }
 
 use core::mem::size_of;
-use o1ui5::{DemoMode, FrameTelemetry, FrameTimings, OwnedDemo, Shingle};
+use o1ui5::{
+    AtlasLayout, DemoMode, FramePushV2, FrameTelemetry, FrameTimings, OwnedDemo, Shingle,
+};
 use trueos::{
     clock,
     input::{
@@ -32,7 +34,8 @@ const STATIC_SLAB_CAPACITY: usize = o1ui5::STATIC_SLAB_CAPACITY;
 const TREE_SLAB_CAPACITY: usize = o1ui5::TREE_SLAB_CAPACITY;
 const STATIC_GENERATION_BYTES: usize = STATIC_SLAB_CAPACITY * size_of::<Shingle>();
 const TREE_GENERATION_BYTES: usize = TREE_SLAB_CAPACITY * size_of::<Shingle>();
-const FRAME_BYTES: usize = size_of::<o1ui5::FramePush>();
+const FRAME_BYTES: usize = size_of::<FramePushV2>();
+const EMPTY_ATLAS: AtlasLayout = AtlasLayout::new(0, 0, 0);
 const STATIC_BUFFER_BYTES: usize = STATIC_GENERATION_BYTES * 2 + FRAME_BYTES;
 const TREE_BUFFER_BYTES: usize = TREE_GENERATION_BYTES * 2 + FRAME_BYTES;
 const UI4_IMPORT_BUSY: i32 = -7;
@@ -75,7 +78,7 @@ fn run() -> Result<(), i32> {
     logl::log(
         level::IMPORTANT,
         format_args!(
-            "ui5-bp: online owner=Blueprint window={} extent={}x{} target_hz={} slab_bytes={} generation_bytes={} frame_offset={} bindings=2 source_digest=fnv1a64:{:016X} path=blueprint-slab->dedicated-grant->render0->ui4 mode=default-ui modes=default-ui,shingle-tree tree_slab_bytes={} hotkey=space:switch",
+            "ui5-bp: online owner=Blueprint window={} extent={}x{} target_hz={} slab_bytes={} generation_bytes={} frame_offset={} bindings=2 atlas={} source_digest=fnv1a64:{:016X} path=blueprint-slab-v2->dedicated-grant->render0->ui4 mode=default-ui modes=default-ui,shingle-tree tree_slab_bytes={} hotkey=space:switch",
             frame.window_id(),
             width,
             height,
@@ -83,7 +86,8 @@ fn run() -> Result<(), i32> {
             STATIC_BUFFER_BYTES,
             STATIC_GENERATION_BYTES,
             STATIC_GENERATION_BYTES * 2,
-            o1ui5::SHINGLE_WGSL_FNV1A64,
+            EMPTY_ATLAS.total_bytes(),
+            o1ui5::SHINGLE_V2_WGSL_FNV1A64,
             TREE_BUFFER_BYTES,
         ),
     );
@@ -272,7 +276,7 @@ fn run() -> Result<(), i32> {
                 }
             }
         }
-        let submit = demo.build_submit_v1();
+        let submit = demo.build_submit_v2();
         match device.write_buffer(slab, frame_offset, submit.push.as_bytes()) {
             Ok(written) if written == FRAME_BYTES => {}
             Ok(_) => {
@@ -289,7 +293,7 @@ fn run() -> Result<(), i32> {
         let flush_done = clock::monotonic_nanos();
 
         let submit_started = clock::monotonic_nanos();
-        let point = match device.submit_ui4_shingle_floor_v1(queue, surface, slab, &submit) {
+        let point = match device.submit_ui4_shingle_floor_v2(queue, surface, slab, None, &submit) {
             Ok(point) => point,
             Err(vgpu::ERR_BUSY) => {
                 telemetry.record_busy();
