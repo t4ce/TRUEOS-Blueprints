@@ -364,25 +364,40 @@ fn parse_kernel_retirements(prebind: &str, unix: &str) -> Result<KernelRetiremen
     // match. New guards/operators must be reviewed instead of being ignored.
     let mut at = 0;
     while retired.get(at).is_some_and(|token| token.word("if")) {
-        let branch = retired
-            .get(at..at + 8)
-            .ok_or("incomplete retired prefix branch")?;
-        let prefix = match branch {
-            [
-                keyword,
-                name,
-                SourceToken::Punct('.'),
-                method,
-                SourceToken::Punct('('),
-                SourceToken::Literal(prefix),
-                SourceToken::Punct(')'),
-                SourceToken::Punct('{'),
-            ] if keyword.word("if") && name.word("name") && method.word("starts_with") => prefix,
-            _ => return Err("unrecognized retired prefix condition".into()),
-        };
-        validate_symbol(prefix)?;
-        let close = matching_source_delimiter(&retired, at + 7)?;
-        let body = &retired[at + 8..close];
+        at += 1;
+        // Accept a disjunction of unconditional `name.starts_with("prefix")`
+        // checks so one retirement branch can cover several related prefixes.
+        loop {
+            let branch = retired
+                .get(at..at + 6)
+                .ok_or("incomplete retired prefix condition")?;
+            let prefix = match branch {
+                [
+                    name,
+                    SourceToken::Punct('.'),
+                    method,
+                    SourceToken::Punct('('),
+                    SourceToken::Literal(prefix),
+                    SourceToken::Punct(')'),
+                ] if name.word("name") && method.word("starts_with") => prefix,
+                _ => return Err("unrecognized retired prefix condition".into()),
+            };
+            validate_symbol(prefix)?;
+            rules.prefixes.insert(prefix.clone());
+            at += 6;
+            if retired.get(at) == Some(&SourceToken::Punct('|'))
+                && retired.get(at + 1) == Some(&SourceToken::Punct('|'))
+            {
+                at += 2;
+                continue;
+            }
+            break;
+        }
+        if retired.get(at) != Some(&SourceToken::Punct('{')) {
+            return Err("unrecognized retired prefix condition".into());
+        }
+        let close = matching_source_delimiter(&retired, at)?;
+        let body = &retired[at + 1..close];
         if !matches!(body,
             [keyword, some, SourceToken::Punct('('), SourceToken::Literal(_), SourceToken::Punct(')'), SourceToken::Punct(';')]
             | [keyword, some, SourceToken::Punct('('), SourceToken::Literal(_), SourceToken::Punct(','), SourceToken::Punct(')'), SourceToken::Punct(';')]
@@ -390,7 +405,6 @@ fn parse_kernel_retirements(prebind: &str, unix: &str) -> Result<KernelRetiremen
         {
             return Err("unrecognized retired prefix result".into());
         }
-        rules.prefixes.insert(prefix.clone());
         at = close + 1;
     }
     if !retired.get(at..at + 3).is_some_and(|tokens| {
@@ -876,6 +890,24 @@ mod tests {
         ] {
             assert!(!rules.rejects(name), "rejected {name}");
         }
+    }
+
+    #[test]
+    fn kernel_retirement_rules_accept_disjoint_prefix_guards() {
+        let prebind = PREBIND_FIXTURE.replace(
+            r#"if name.starts_with("retired_crypto_") { return Some("old crypto"); }"#,
+            r#"if name.starts_with("retired_crypto_") || name.starts_with("retired_fs_") { return Some("old crypto"); }"#,
+        );
+        let rules = parse_kernel_retirements(&prebind, UNIX_FIXTURE).unwrap();
+        assert!(rules.rejects("retired_crypto_sha"));
+        assert!(rules.rejects("retired_fs_read"));
+        assert!(!rules.rejects("retired_other"));
+
+        let conjunctive = prebind.replace(
+            " || name.starts_with(\"retired_fs_\")",
+            " && name.starts_with(\"retired_fs_\")",
+        );
+        assert!(parse_kernel_retirements(&conjunctive, UNIX_FIXTURE).is_err());
     }
 
     #[test]

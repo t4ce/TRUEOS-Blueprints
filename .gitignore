@@ -1,5 +1,7 @@
 target/
 dist/
+bld/
+__pycache__/
 
 # Original local archive; the two smaller archives are tracked.
 /probes.zip
