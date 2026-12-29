@@ -983,7 +983,9 @@ mod tests {
     fn existing_native_project_settings_remain_readable() {
         let config: ProjectBuildConfig = serde_json::from_str(r#"{"compiler":"odin_son","entry":"main.odin"}"#).unwrap();
         assert_eq!(config.kind, crate::protocol::ProjectKind::Native);
-        assert_eq!(config.compiler, Some(crate::protocol::CompilerBackend::OdinSon));
+        assert_eq!(config.compiler, Some(crate::protocol::CompilerBackend::Odinc));
+        let config: ProjectBuildConfig = serde_json::from_str(r#"{"compiler":"odinc","entry":"main.odin"}"#).unwrap();
+        assert_eq!(config.compiler, Some(crate::protocol::CompilerBackend::Odinc));
         let config: ProjectBuildConfig = serde_json::from_str(r#"{"kind":"html","compiler":null,"entry":"index.html"}"#).unwrap();
         assert_eq!(config.kind, crate::protocol::ProjectKind::Html);
         assert_eq!(config.compiler, None);
@@ -1004,7 +1006,7 @@ mod tests {
         }
         write.commit().unwrap();
         assert_eq!(db.project_build_config("demo").unwrap(), None);
-        let config = ProjectBuildConfig { kind: crate::protocol::ProjectKind::Native, compiler: Some(crate::protocol::CompilerBackend::OdinSon), entry: "src/app.odin".into() };
+        let config = ProjectBuildConfig { kind: crate::protocol::ProjectKind::Native, compiler: Some(crate::protocol::CompilerBackend::Odinc), entry: "src/app.odin".into() };
         db.set_project_build_config("demo", config.clone()).unwrap();
         assert_eq!(db.get("demo", None).unwrap().unwrap().revision.id, revision.id);
         assert!(db.set_project_build_config("demo", ProjectBuildConfig { entry: "../outside".into(), ..config.clone() }).is_err());

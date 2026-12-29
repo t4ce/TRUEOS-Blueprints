@@ -7,60 +7,6 @@ use std::{
     process::Command,
 };
 
-pub(crate) fn build(blueprints_root: &Path) -> Result<PathBuf, String> {
-    let source = env::var_os("TRUEOS_ODIN_SON_DIR")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| blueprints_root.join("../odin-son"));
-    let source = fs::canonicalize(&source)
-        .map_err(|error| format!("resolve native Odin source {}: {error}", source.display()))?;
-    let build_script = source.join("trueos/build.sh");
-    if !build_script.is_file() {
-        return Err(format!(
-            "missing native Odin build script: {}",
-            build_script.display()
-        ));
-    }
-    let mut command = Command::new("bash");
-    let mut roots = Vec::new();
-    for key in ["ODIN_SDK_ROOT", "ODIN_ROOT"] {
-        if let Some(root) = env::var_os(key) {
-            roots.push(PathBuf::from(root));
-        }
-    }
-    if let Some(home) = env::var_os("HOME") {
-        let home = PathBuf::from(home);
-        roots.extend([
-            home.join(".local/bin"),
-            home.join("odin"),
-            home.join("Programs/odin"),
-            // This install layout is documented in docs/native-odin.md.
-            home.join("Programmme/odin"),
-        ]);
-    }
-    let compiler = find_odin(
-        env::var_os("ODIN").as_deref(),
-        env::var_os("PATH").as_deref(),
-        &roots,
-    )?;
-    println!("trueos-blueprint: Odin compiler: {}", compiler.display());
-    command
-        .arg(&build_script)
-        .current_dir(&source)
-        .env("ODIN", compiler);
-    crate::run_command(&mut command, "upstream Odin native Blueprint build")?;
-    crate::abi_guard::verify_before_pack(
-        Some(blueprints_root),
-        &source.join("trueos/build/odin-son.o"),
-    )?;
-    let dist = blueprints_root.join("dist");
-    fs::create_dir_all(&dist).map_err(|error| format!("create {}: {error}", dist.display()))?;
-    let destination = dist.join("odin-son.bp");
-    fs::copy(source.join("trueos/build/odin-son.bp"), &destination)
-        .map_err(|error| format!("copy native Odin Blueprint: {error}"))?;
-    println!("trueos-blueprint: built native {}", destination.display());
-    Ok(destination)
-}
-
 pub(crate) fn build_odinc(blueprints_root: &Path) -> Result<PathBuf, String> {
     let source = env::var_os("TRUEOS_ODIN_DIR")
         .map(PathBuf::from)
@@ -100,6 +46,7 @@ pub(crate) fn build_odinc(blueprints_root: &Path) -> Result<PathBuf, String> {
         .arg(&build_script)
         .arg("--odin")
         .arg(&compiler)
+        .arg("--embed-sdk")
         .current_dir(&source);
     crate::run_command(&mut command, "TRUEOS Odin compiler Blueprint build")?;
     crate::abi_guard::verify_before_pack(

@@ -214,7 +214,8 @@ pub enum BuildState {
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum CompilerBackend {
-    OdinSon,
+    #[serde(alias = "odin_son")]
+    Odinc,
     RustcMin,
 }
 
@@ -297,7 +298,9 @@ mod launch_tests {
             "open_files":[], "selected_text":"", "build":{"state":"idle"}
         }"#).unwrap();
         assert!(context.api_reference.is_none());
+        assert_eq!(context.compiler, Some(CompilerBackend::Odinc));
         assert!(!serde_json::to_string(&context).unwrap().contains("api_reference"));
+        assert!(serde_json::to_string(&context).unwrap().contains(r#""compiler":"odinc""#));
     }
 
     #[test]

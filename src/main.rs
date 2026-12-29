@@ -354,11 +354,6 @@ fn run() -> Result<(), String> {
         }
 
         for example_name in requested_apps {
-            if package_catalog == PackageCatalog::Apps && example_name == "odin-son" {
-                let bp_file = native_odin::build(&app_dir)?;
-                publish_blueprint_file(&bp_file, package_catalog)?;
-                continue;
-            }
             if package_catalog == PackageCatalog::Apps && example_name == "odinc" {
                 let bp_file = native_odin::build_odinc(&app_dir)?;
                 publish_blueprint_file(&bp_file, package_catalog)?;
