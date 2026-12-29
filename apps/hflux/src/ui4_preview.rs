@@ -10,7 +10,7 @@ mod imp {
         *requested = true;
     }
 
-    const SAVE_MENU: [MenuEntry<'static, bool>; 1] = [MenuEntry::new("Save", on_menu_save)];
+    const SAVE_MENU: [MenuEntry<'static, bool>; 1] = [MenuEntry::new("Save again", on_menu_save)];
 
     pub struct Ui4Preview {
         frame: Option<Frame>,
@@ -90,7 +90,16 @@ mod imp {
                 let y = (sh.saturating_sub(fh) / 2) as i32;
                 let mut frame = Frame::open_streaming(x, y, fw, fh)
                     .map_err(|e| format!("ui4 open_streaming({fw}x{fh}): {e:?}"))?;
-                let _ = frame.register_context_menu(&SAVE_MENU);
+                // The terminal TUI owns all controls. A hit-testable preview
+                // would become the selected UI4 frame and take keyboard focus
+                // away from the attached Shell3 terminal. Registered menus
+                // still receive secondary clicks without selecting the frame.
+                frame
+                    .set_hit_testable(false)
+                    .map_err(|e| format!("ui4 set_hit_testable: {e:?}"))?;
+                frame
+                    .register_context_menu(&SAVE_MENU)
+                    .map_err(|e| format!("ui4 register_context_menu: {e:?}"))?;
                 self.frame = Some(frame);
                 self.width = fw;
                 self.height = fh;

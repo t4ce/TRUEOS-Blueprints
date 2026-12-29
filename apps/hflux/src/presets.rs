@@ -5,60 +5,44 @@
 pub struct Preset {
     pub tag: &'static str,
     pub prompt: &'static str,
+    pub animal: Option<&'static str>,
 }
+
+pub const GENERIC_PRESET_INDEX: usize = 0;
 
 pub const PRESETS: &[Preset] = &[
     Preset {
-        tag: "bear",
-        prompt: "Photorealistic brown grizzly bear standing in soft forest daylight, dense textured fur, sharp eyes, 35mm wildlife photography, clean natural background",
+        tag: "lowPolyAnimalCartridge",
+        prompt: "Single low-poly animal figurine, faceted geometric planes, clean pale matte surface, natural proportions, soft studio lighting, simple neutral backdrop, 35mm product photography",
+        animal: None,
     },
     Preset {
-        tag: "cat",
-        prompt: "Photorealistic ginger tabby cat, soft layered fur texture, warm natural studio lighting, sharp whiskers, 35mm photography, clean backdrop",
+        tag: "lowPolyBearCartridge",
+        prompt: "Single low-poly brown bear figurine, faceted geometric planes, warm brown matte surface, stocky natural proportions, soft studio lighting, simple neutral backdrop, 35mm product photography",
+        animal: Some("bear"),
     },
     Preset {
-        tag: "cow",
-        prompt: "Photorealistic dairy cow standing calmly in soft daylight, detailed short coat and muzzle texture, 35mm wildlife photography, clean pastel backdrop",
+        tag: "lowPolyHorseCartridge",
+        prompt: "Single low-poly horse figurine, faceted geometric planes, chestnut matte surface, long neck and flowing polygonal mane, soft studio lighting, simple neutral backdrop, 35mm product photography",
+        animal: Some("horse"),
     },
     Preset {
-        tag: "goat",
-        prompt: "Photorealistic mountain goat with curved horns, woolly textured coat, soft overcast natural light, 35mm photography, clean muted backdrop",
-    },
-    Preset {
-        tag: "horse",
-        prompt: "Photorealistic chestnut horse with flowing mane, glossy short coat, warm golden hour rim light, 35mm photography, clean studio backdrop",
-    },
-    Preset {
-        tag: "kangaroo",
-        prompt: "Photorealistic Australian red kangaroo, soft ochre short fur, warm outback sunlight, crisp 35mm wildlife photography, clean muted backdrop",
-    },
-    Preset {
-        tag: "pig",
-        prompt: "Photorealistic pink farm pig, fine skin bristle texture, soft diffused daylight, clean 35mm photography, simple muted backdrop",
-    },
-    Preset {
-        tag: "rat",
-        prompt: "Photorealistic small grey-brown rat, fine sleek fur and whiskers, soft studio key light, macro 35mm photography, clean muted backdrop",
-    },
-    Preset {
-        tag: "wildcard-photo",
-        prompt: "Photorealistic wildlife animal, rich natural fur and skin detail, soft studio lighting, crisp 35mm photography",
-    },
-    Preset {
-        tag: "wildcard-clay",
-        prompt: "Hand-painted stylized 3D figurine, warm clay and subtle brushstroke texture, soft rim light, miniature photography",
+        tag: "iceCrystalDragonCartridge",
+        prompt: "Single ice crystal dragon figurine, faceted translucent blue crystal scales, sharp geometric wings and horns, cool rim lighting, simple dark neutral backdrop, 35mm product photography",
+        animal: Some("dragon"),
     },
 ];
 
-pub fn match_animal_preset_index(filename: &str) -> Option<usize> {
+pub fn match_animal_preset_index(filename: &str) -> usize {
     let lower = filename.to_ascii_lowercase();
-    for (idx, preset) in PRESETS.iter().enumerate().take(8) {
-        let needle = format!("-{}-", preset.tag);
-        if lower.contains(&needle) || lower.contains(preset.tag) {
-            return Some(idx);
+    for (idx, preset) in PRESETS.iter().enumerate() {
+        if let Some(animal) = preset.animal
+            && lower.contains(animal)
+        {
+            return idx;
         }
     }
-    None
+    GENERIC_PRESET_INDEX
 }
 
 #[cfg(feature = "candle-cpu")]
@@ -127,4 +111,30 @@ pub fn lookup_preset_embed(prompt: &str, device: &candle_core::Device) -> Option
 #[allow(dead_code)]
 pub fn has_baked_embeds() -> bool {
     EMBED_BYTES.len() >= 8 && &EMBED_BYTES[0..4] == b"HFP1"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn animal_cartridges_choose_specific_matches_with_generic_fallback() {
+        assert_eq!(
+            match_animal_preset_index("shot-0001-bear-fluxclay.png"),
+            1
+        );
+        assert_eq!(
+            match_animal_preset_index("shot-0002-horse-n64tris.png"),
+            2
+        );
+        assert_eq!(match_animal_preset_index("ice-dragon.png"), 3);
+        assert_eq!(match_animal_preset_index("shot-0003-cat-fluxclay.png"), 0);
+        assert_eq!(match_animal_preset_index("custom-image.png"), 0);
+    }
+
+    #[test]
+    fn all_preset_names_use_the_cartridge_suffix() {
+        assert_eq!(PRESETS[GENERIC_PRESET_INDEX].tag, "lowPolyAnimalCartridge");
+        assert!(PRESETS.iter().all(|preset| preset.tag.ends_with("Cartridge")));
+    }
 }

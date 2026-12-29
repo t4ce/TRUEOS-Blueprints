@@ -85,8 +85,8 @@ impl App {
         let preset_index = snapshots
             .first()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
-            .and_then(presets::match_animal_preset_index)
-            .unwrap_or(0);
+            .map(presets::match_animal_preset_index)
+            .unwrap_or(presets::GENERIC_PRESET_INDEX);
         let initial_prompt = presets::PRESETS[preset_index].prompt.to_owned();
         let initial_cursor = initial_prompt.chars().count();
 
@@ -109,7 +109,7 @@ impl App {
             )
         };
 
-        let mut app = Self {
+        let app = Self {
             snapshots,
             snapshot_idx: 0,
             preset_index,
@@ -136,7 +136,6 @@ impl App {
             rx: None,
             worker_handle: None,
         };
-        app.preview_selected_snapshot();
         app
     }
 
@@ -202,8 +201,8 @@ impl App {
             .selected_snapshot()
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str())
-            && let Some(idx) = presets::match_animal_preset_index(name)
         {
+            let idx = presets::match_animal_preset_index(name);
             self.preset_index = idx;
             self.prompt = presets::PRESETS[idx].prompt.to_owned();
             self.cursor = self.prompt.chars().count();
@@ -211,7 +210,7 @@ impl App {
     }
 
     fn save_last_image(&mut self) {
-        let Some((w, h, ref rgb)) = self.last_image else {
+        let Some((w, h, rgb)) = self.last_image.clone() else {
             self.status = "No refined image to save yet".to_owned();
             return;
         };
@@ -219,10 +218,14 @@ impl App {
             .last_suggested_path
             .clone()
             .unwrap_or_else(engine::next_output_path);
-        match engine::save_rgb_png_no_overwrite(w, h, rgb, &preferred) {
+        match engine::save_rgb_png_no_overwrite(w, h, &rgb, &preferred) {
             Ok(saved) => {
                 let s = saved.display().to_string();
                 engine::log_event(&format!("manual save OK: {s}"));
+                let title = format!("hflux · {w}x{h} · saved {s}");
+                if let Err(err) = self.preview.present_rgb(w, h, &title, &rgb) {
+                    engine::log_event(&format!("ui4 preview error after save: {err}"));
+                }
                 self.status = format!("Saved {s}");
             }
             Err(err) => {
@@ -250,6 +253,11 @@ impl App {
             extra_ap_workers: self.extra_ap_workers,
             seed: self.seed,
         };
+        self.last_suggested_path = Some(engine::refined_output_path(
+            cfg.init_image.as_deref(),
+            cfg.denoise,
+            cfg.seed,
+        ));
         let (tx, rx) = mpsc::channel();
         self.rx = Some(rx);
         self.running = true;
@@ -328,6 +336,7 @@ impl App {
                     self.running = false;
                     self.run_started = None;
                     engine::log_event(&format!("run error: {err}"));
+                    self.progress = None;
                     self.status = format!("Error: {err}");
                 }
             }
@@ -579,16 +588,18 @@ fn run() -> io::Result<()> {
             lease
                 .acknowledge_ready()
                 .map_err(|e| io::Error::other(e.to_string()))?;
+            app.preview_selected_snapshot();
 
             interact(&mut terminal, &mut app)
         })();
 
         #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
-        let ticket = lease
-            .release_to_shell()
-            .map_err(|e| io::Error::other(e.to_string()))?;
+        let release = lease.release_to_shell();
 
         let should_park = park?;
+        app.preview.close();
+        #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
+        let ticket = release.map_err(|e| io::Error::other(e.to_string()))?;
         #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
         if should_park {
             lease = ticket
@@ -599,7 +610,6 @@ fn run() -> io::Result<()> {
         #[cfg(not(any(target_os = "trueos", target_os = "zkvm")))]
         let _ = should_park;
         app.stop_worker_cleanly();
-        app.preview.close();
         engine::shutdown();
         return Ok(());
     }
@@ -645,6 +655,13 @@ fn interact(
                     {
                         return Ok(false);
                     }
+                    if key.modifiers.contains(KeyModifiers::CONTROL)
+                        && key.code == KeyCode::Char('s')
+                    {
+                        app.save_last_image();
+                        dirty = true;
+                        continue;
+                    }
                     if key.modifiers.contains(KeyModifiers::ALT) {
                         match key.code {
                             KeyCode::Char('q') => return Ok(false),
@@ -685,6 +702,7 @@ fn interact(
                         }
                     } else {
                         match key.code {
+                            KeyCode::F(10) => return Ok(true),
                             KeyCode::Esc => return Ok(false),
                             KeyCode::Up => {
                                 let w = app.input_width.get().max(1) as usize;
@@ -751,7 +769,7 @@ fn render(frame: &mut Frame, app: &App) {
             Constraint::Length(5),
             Constraint::Min(4),
             Constraint::Length(3),
-            Constraint::Length(6),
+            Constraint::Length(5),
         ])
         .split(frame.area());
 
@@ -791,7 +809,7 @@ fn render(frame: &mut Frame, app: &App) {
         Paragraph::new(settings).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" hflux — Half-FLUX 3D Refiner   ALT + [key] "),
+                .title(" hflux — Half-FLUX 3D Refiner   ALT + [key] · Ctrl+S save · F10 park "),
         ),
         chunks[0],
     );
@@ -858,20 +876,8 @@ fn render(frame: &mut Frame, app: &App) {
         Span::raw(engine::common_flux_dir().display().to_string()),
     ])];
     for asset in &app.inventory.assets {
-        let marker = if asset.present {
-            "[OK]"
-        } else if asset.required {
-            "[MISSING]"
-        } else {
-            "[OPT]"
-        };
-        let color = if asset.present {
-            Color::Green
-        } else if asset.required {
-            Color::Red
-        } else {
-            Color::DarkGray
-        };
+        let marker = if asset.present { "[OK]" } else { "[MISSING]" };
+        let color = if asset.present { Color::Green } else { Color::Red };
         inv_lines.push(Line::from(vec![
             Span::styled(format!(" {marker:<9} "), Style::default().fg(color)),
             Span::raw(format!("{:<35} ({})", asset.rel_path, asset.approx_size)),
@@ -881,7 +887,7 @@ fn render(frame: &mut Frame, app: &App) {
         Paragraph::new(inv_lines).block(
             Block::default()
                 .borders(Borders::ALL)
-                .title(" Minimal Seedfiles (2 required + optional Qwen3) "),
+                .title(" Required Seedfiles "),
         ),
         chunks[3],
     );

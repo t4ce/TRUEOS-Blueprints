@@ -133,13 +133,6 @@ impl ModelInventory {
             .count()
     }
 
-    #[allow(dead_code)]
-    pub fn has_qwen(&self) -> bool {
-        self.assets
-            .iter()
-            .filter(|a| !a.required)
-            .all(|a| a.present)
-    }
 }
 
 pub fn model_root() -> PathBuf {
@@ -363,18 +356,6 @@ pub fn inspect_models() -> ModelInventory {
             "FLUX.2 32-ch VAE (enc+dec)",
             "~321 MB",
             true,
-        ),
-        (
-            "klein4b/Qwen3-4B-Q8_0.gguf",
-            "Optional Qwen3-4B (custom prompts)",
-            "~4.0 GB",
-            false,
-        ),
-        (
-            "klein4b/tokenizer.json",
-            "Optional Qwen3 tokenizer",
-            "~11 MB",
-            false,
         ),
     ];
 
@@ -2096,7 +2077,7 @@ where
         stage: 4,
         total_stages: 4,
         percent: 90,
-        label: "Decoding 32-ch FLUX.2 VAE & saving PNG...".to_owned(),
+        label: "Decoding 32-ch FLUX.2 VAE...".to_owned(),
     });
     let vae_started = Instant::now();
     let img = {
@@ -2123,7 +2104,36 @@ where
         .and_then(|t| t.to_vec1::<u8>())
         .map_err(|e| format!("rgb readback: {e}"))?;
 
-    let saved = save_rgb_png_no_overwrite(w as u32, h as u32, &rgb, output_path)?;
+    let decoded_seconds = vae_started.elapsed().as_secs_f32();
+    log_event(&format!(
+        "stage 4/4: VAE decoded {w}x{h} in {decoded_seconds:.1}s; encoding PNG"
+    ));
+    on_progress(StageProgress {
+        stage: 4,
+        total_stages: 4,
+        percent: 96,
+        label: format!("Encoding & saving {w}x{h} PNG -> {}", output_path.display()),
+    });
+
+    let saved = match save_rgb_png_no_overwrite(w as u32, h as u32, &rgb, output_path) {
+        Ok(saved) => saved,
+        Err(error) => {
+            // The decoded image is already valid in memory. Keep it available
+            // to the preview and Ctrl+S retry even when the backing device is
+            // temporarily unavailable or has been poisoned by the block layer.
+            on_preview(PreviewFrame {
+                width: w as u32,
+                height: h as u32,
+                title: format!("hflux · {w}x{h} · decoded · save failed"),
+                rgb,
+                is_final: true,
+            });
+            log_event(&format!(
+                "stage 4/4: VAE decoded {w}x{h} in {decoded_seconds:.1}s, save failed: {error}"
+            ));
+            return Err(format!("decoded {w}x{h}, save failed: {error}"));
+        }
+    };
     on_preview(PreviewFrame {
         width: w as u32,
         height: h as u32,
@@ -2133,7 +2143,7 @@ where
     });
     log_event(&format!(
         "stage 4/4: VAE decoded {w}x{h} in {:.1}s -> saved {}",
-        vae_started.elapsed().as_secs_f32(),
+        decoded_seconds,
         saved.display()
     ));
     let (cv_calls, cv_disp, cv_pack_ns, cv_gpu_ns, cv_copy_ns) = igpu_attn::take_conv_profile();
@@ -3833,8 +3843,16 @@ pub fn save_rgb_png_no_overwrite(
     #[cfg(any(target_os = "trueos", target_os = "zkvm"))]
     {
         let out_dir_str = out_dir.display().to_string();
-        trueos::async_fs::block_on(trueos::async_fs::create_dir_all(out_dir_str.as_bytes()))
-            .map_err(|rc| format!("create dir {out_dir_str}: rc={rc}"))?;
+        match trueos::async_fs::block_on(trueos::async_fs::exists(out_dir_str.as_bytes())) {
+            Ok(true) => {}
+            Ok(false) => {
+                trueos::async_fs::block_on(trueos::async_fs::create_dir_all(
+                    out_dir_str.as_bytes(),
+                ))
+                .map_err(|rc| format!("create dir {out_dir_str}: rc={rc}"))?;
+            }
+            Err(rc) => return Err(format!("stat dir {out_dir_str}: rc={rc}")),
+        }
 
         let mut chosen_path = None;
         for suffix in 0u32..1000 {
