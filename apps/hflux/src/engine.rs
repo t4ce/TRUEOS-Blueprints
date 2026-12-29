@@ -1,43 +1,38 @@
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Resolution {
-    Square256,
-    Square512,
-}
+pub const DEFAULT_GENERATION_EXTENT: (u32, u32) = (256, 256);
+pub const MAX_GENERATION_EXTENT: u32 = 1024;
+/// FLUX.2 packs 16x16 pixels per latent token, so asset-sized generation keeps
+/// each axis on that lattice instead of rescaling the precursor.
+pub const GENERATION_EXTENT_ALIGNMENT: u32 = 16;
 
-impl Resolution {
-    #[allow(dead_code)]
-    pub const ALL: [Self; 2] = [Self::Square256, Self::Square512];
-
-    pub fn next(self) -> Self {
-        match self {
-            Self::Square256 => Self::Square512,
-            Self::Square512 => Self::Square256,
-        }
+pub fn validate_generation_extent(width: u32, height: u32) -> Result<(usize, usize), String> {
+    if width == 0 || height == 0 {
+        return Err("Snapshot resolution has zero dimensions".to_owned());
     }
-
-    pub fn dims(self) -> (usize, usize) {
-        match self {
-            Self::Square256 => (256, 256),
-            Self::Square512 => (512, 512),
-        }
+    if width > MAX_GENERATION_EXTENT || height > MAX_GENERATION_EXTENT {
+        return Err(format!(
+            "Snapshot {width}x{height} exceeds the {MAX_GENERATION_EXTENT}x{MAX_GENERATION_EXTENT} generation soft cap"
+        ));
     }
-
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Square256 => "256x256",
-            Self::Square512 => "512x512",
-        }
+    if !width.is_multiple_of(GENERATION_EXTENT_ALIGNMENT)
+        || !height.is_multiple_of(GENERATION_EXTENT_ALIGNMENT)
+    {
+        return Err(format!(
+            "Snapshot {width}x{height} must have dimensions divisible by {GENERATION_EXTENT_ALIGNMENT}"
+        ));
     }
+    Ok((width as usize, height as usize))
 }
 
 #[derive(Clone, Debug)]
 pub struct GenerationConfig {
     pub prompt: String,
-    pub resolution: Resolution,
+    pub width: u32,
+    pub height: u32,
     pub steps: usize,
     pub denoise: f32,
     pub init_image: Option<PathBuf>,
@@ -259,6 +254,29 @@ pub fn load_png_rgb_resized(
     target_w: usize,
     target_h: usize,
 ) -> Result<(u32, u32, Vec<u8>), String> {
+    let (src_w, src_h, src_rgb) = load_png_rgb(path)?;
+    let src_w = src_w as usize;
+    let src_h = src_h as usize;
+
+    if src_w == target_w && src_h == target_h {
+        return Ok((target_w as u32, target_h as u32, src_rgb));
+    }
+
+    let mut out = vec![0u8; target_w * target_h * 3];
+    for y in 0..target_h {
+        let sy = (y * src_h) / target_h;
+        for x in 0..target_w {
+            let sx = (x * src_w) / target_w;
+            let si = (sy * src_w + sx) * 3;
+            let di = (y * target_w + x) * 3;
+            out[di..di + 3].copy_from_slice(&src_rgb[si..si + 3]);
+        }
+    }
+    Ok((target_w as u32, target_h as u32, out))
+}
+
+/// Decode a PNG at its stored resolution without resizing its pixels.
+pub fn load_png_rgb(path: &Path) -> Result<(u32, u32, Vec<u8>), String> {
     let bytes = read_file_bytes_any(path)?;
     let mut decoder = png::Decoder::new(std::io::Cursor::new(&bytes));
     decoder.set_transformations(png::Transformations::normalize_to_color8());
@@ -312,22 +330,90 @@ pub fn load_png_rgb_resized(
             ));
         }
     }
+    Ok((src_w as u32, src_h as u32, src_rgb))
+}
 
-    if src_w == target_w && src_h == target_h {
-        return Ok((target_w as u32, target_h as u32, src_rgb));
+const PNG_HEADER_BYTES: usize = 24;
+const PNG_SIGNATURE: [u8; 8] = *b"\x89PNG\r\n\x1a\n";
+
+/// Read the width and height recorded in a PNG's IHDR header.
+pub fn read_png_dimensions(path: &Path) -> Result<(u32, u32), String> {
+    let header = read_file_prefix_any(path, PNG_HEADER_BYTES)?;
+    png_dimensions_from_header(&header)
+        .map_err(|reason| format!("PNG header {}: {reason}", path.display()))
+}
+
+fn png_dimensions_from_header(header: &[u8]) -> Result<(u32, u32), &'static str> {
+    if header.len() < PNG_HEADER_BYTES || header[..8] != PNG_SIGNATURE {
+        return Err("invalid signature");
     }
+    if header[8..12] != 13u32.to_be_bytes() || &header[12..16] != b"IHDR" {
+        return Err("missing IHDR");
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().unwrap());
+    let height = u32::from_be_bytes(header[20..24].try_into().unwrap());
+    if width == 0 || height == 0 {
+        return Err("zero dimensions");
+    }
+    Ok((width, height))
+}
 
-    let mut out = vec![0u8; target_w * target_h * 3];
-    for y in 0..target_h {
-        let sy = (y * src_h) / target_h;
-        for x in 0..target_w {
-            let sx = (x * src_w) / target_w;
-            let si = (sy * src_w + sx) * 3;
-            let di = (y * target_w + x) * 3;
-            out[di..di + 3].copy_from_slice(&src_rgb[si..si + 3]);
+fn read_file_prefix_any(path: &Path, max_len: usize) -> Result<Vec<u8>, String> {
+    if let Ok(mut file) = fs::File::open(path) {
+        let mut bytes = vec![0u8; max_len];
+        let mut filled = 0;
+        while filled < max_len {
+            match file.read(&mut bytes[filled..]) {
+                Ok(0) => break,
+                Ok(n) => filled += n,
+                Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(error) => return Err(format!("read {}: {error}", path.display())),
+            }
         }
+        bytes.truncate(filled);
+        return Ok(bytes);
     }
-    Ok((target_w as u32, target_h as u32, out))
+    #[cfg(target_os = "trueos")]
+    if let Some(raw) = path.to_str() {
+        let mut bytes = trueos::async_fs::block_on(trueos::async_fs::read_file(raw.as_bytes()))
+            .map_err(|rc| format!("async_fs read {raw}: rc={rc}"))?;
+        bytes.truncate(max_len);
+        return Ok(bytes);
+    }
+    Err(format!("cannot read {}", path.display()))
+}
+
+#[cfg(test)]
+mod png_input_tests {
+    use super::*;
+
+    #[test]
+    fn png_header_and_decode_use_the_stored_asset_extent() {
+        let mut encoded = Vec::new();
+        let pixels = [200, 100, 50, 10, 20, 30, 40, 50, 60, 70, 80, 90];
+        {
+            let mut encoder = png::Encoder::new(&mut encoded, 2, 2);
+            encoder.set_color(png::ColorType::Rgb);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&pixels).unwrap();
+        }
+
+        let path = std::env::temp_dir().join(format!("hflux-png-input-{}.png", std::process::id()));
+        fs::write(&path, encoded).unwrap();
+        assert_eq!(read_png_dimensions(&path), Ok((2, 2)));
+        assert_eq!(load_png_rgb(&path), Ok((2, 2, pixels.to_vec())));
+        let _ = fs::remove_file(path);
+    }
+
+    #[test]
+    fn generation_extent_accepts_exact_asset_sizes_within_the_soft_cap() {
+        assert_eq!(validate_generation_extent(256, 256), Ok((256, 256)));
+        assert_eq!(validate_generation_extent(768, 512), Ok((768, 512)));
+        assert_eq!(validate_generation_extent(1024, 1024), Ok((1024, 1024)));
+        assert!(validate_generation_extent(1280, 1024).is_err());
+        assert!(validate_generation_extent(300, 256).is_err());
+    }
 }
 
 fn read_file_bytes_any(path: &Path) -> Result<Vec<u8>, String> {
@@ -1084,7 +1170,7 @@ where
     }
 
     let output_path = refined_output_path(cfg.init_image.as_deref(), cfg.denoise, cfg.seed);
-    let (w, h) = cfg.resolution.dims();
+    let (w, h) = validate_generation_extent(cfg.width, cfg.height)?;
 
     let res = run_candle_pipeline(
         &inventory.root,
@@ -1619,7 +1705,7 @@ where
     use std::time::Instant;
     use tokenizers::Tokenizer;
 
-    let (width, height) = cfg.resolution.dims();
+    let (width, height) = validate_generation_extent(cfg.width, cfg.height)?;
     let device = Device::Cpu;
     let dtype = DType::F32;
     let repack_cache = !cfg.low_ram;

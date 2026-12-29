@@ -14,7 +14,7 @@ use crossterm::{
     execute,
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
-use engine::{GenerationConfig, ModelInventory, Resolution, StageProgress};
+use engine::{GenerationConfig, ModelInventory, StageProgress};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
@@ -53,11 +53,11 @@ fn active_step_count(total_steps: usize, denoise: f32) -> usize {
 struct App {
     snapshots: Vec<PathBuf>,
     snapshot_idx: usize,
+    selected_snapshot_extent: Option<(u32, u32)>,
     preset_index: usize,
     prompt: String,
     cursor: usize,
     input_width: std::cell::Cell<u16>,
-    resolution: Resolution,
     steps: usize,
     denoise_idx: usize,
     warm_ram: bool,
@@ -82,6 +82,9 @@ impl App {
     fn new() -> Self {
         let inventory = engine::inspect_models();
         let snapshots = engine::list_3drf_snapshots();
+        let selected_snapshot_extent = snapshots
+            .first()
+            .and_then(|path| engine::read_png_dimensions(path).ok());
         let preset_index = snapshots
             .first()
             .and_then(|p| p.file_name().and_then(|n| n.to_str()))
@@ -112,11 +115,11 @@ impl App {
         let app = Self {
             snapshots,
             snapshot_idx: 0,
+            selected_snapshot_extent,
             preset_index,
             prompt: initial_prompt,
             cursor: initial_cursor,
             input_width: std::cell::Cell::new(80),
-            resolution: Resolution::Square256,
             steps: 6,
             denoise_idx: 2, // 0.55 default -> 3/6 DiT steps
             warm_ram: true,
@@ -143,6 +146,12 @@ impl App {
         self.snapshots.get(self.snapshot_idx)
     }
 
+    fn refresh_selected_snapshot_extent(&mut self) {
+        self.selected_snapshot_extent = self
+            .selected_snapshot()
+            .and_then(|path| engine::read_png_dimensions(path).ok());
+    }
+
     fn denoise(&self) -> f32 {
         DENOISE_PRESETS[self.denoise_idx]
     }
@@ -151,9 +160,9 @@ impl App {
         let Some(path) = self.selected_snapshot().cloned() else {
             return;
         };
-        let (w, h) = self.resolution.dims();
-        match engine::load_png_rgb_resized(&path, w, h) {
+        match engine::load_png_rgb(&path) {
             Ok((iw, ih, rgb)) => {
+                self.selected_snapshot_extent = Some((iw, ih));
                 let name = path
                     .file_name()
                     .and_then(|n| n.to_str())
@@ -192,6 +201,7 @@ impl App {
                 engine::common_flux_dir().display()
             )
         };
+        self.refresh_selected_snapshot_extent();
         self.sync_preset_to_snapshot();
         self.preview_selected_snapshot();
     }
@@ -239,10 +249,26 @@ impl App {
         if self.running || self.prompt.trim().is_empty() {
             return;
         }
+        let extent = if self.selected_snapshot().is_some() {
+            match self.selected_snapshot_extent {
+                Some(extent) => extent,
+                None => {
+                    self.status = "Selected snapshot PNG header is unreadable".to_owned();
+                    return;
+                }
+            }
+        } else {
+            engine::DEFAULT_GENERATION_EXTENT
+        };
+        if let Err(reason) = engine::validate_generation_extent(extent.0, extent.1) {
+            self.status = reason;
+            return;
+        }
         self.inventory = engine::inspect_models();
         let cfg = GenerationConfig {
             prompt: self.prompt.trim().to_owned(),
-            resolution: self.resolution,
+            width: extent.0,
+            height: extent.1,
             steps: self.steps,
             denoise: self.denoise(),
             init_image: self.selected_snapshot().cloned(),
@@ -534,9 +560,18 @@ fn run_smoke(
     denoise: f32,
     steps: usize,
 ) -> Result<(), String> {
+    let (width, height) = match init_image.as_deref() {
+        Some(path) => {
+            let extent = engine::read_png_dimensions(path)?;
+            engine::validate_generation_extent(extent.0, extent.1)?;
+            extent
+        }
+        None => engine::DEFAULT_GENERATION_EXTENT,
+    };
     let cfg = GenerationConfig {
         prompt: presets::PRESETS[preset_idx].prompt.to_owned(),
-        resolution: Resolution::Square256,
+        width,
+        height,
         steps,
         denoise,
         init_image,
@@ -549,7 +584,7 @@ fn run_smoke(
     };
     let active = active_step_count(cfg.steps, cfg.denoise);
     eprintln!(
-        "=== hflux smoke (256x256, preset={}, steps={active}/{}, denoise={:.2}, init={:?}) ===",
+        "=== hflux smoke ({width}x{height}, preset={}, steps={active}/{}, denoise={:.2}, init={:?}) ===",
         presets::PRESETS[preset_idx].tag,
         cfg.steps,
         cfg.denoise,
@@ -669,6 +704,7 @@ fn interact(
                             KeyCode::Char('i') => {
                                 if !app.snapshots.is_empty() {
                                     app.snapshot_idx = (app.snapshot_idx + 1) % app.snapshots.len();
+                                    app.refresh_selected_snapshot_extent();
                                     app.sync_preset_to_snapshot();
                                     app.preview_selected_snapshot();
                                 } else {
@@ -677,9 +713,6 @@ fn interact(
                             }
                             KeyCode::Char('d') => {
                                 app.denoise_idx = (app.denoise_idx + 1) % DENOISE_PRESETS.len();
-                            }
-                            KeyCode::Char('z') => {
-                                app.resolution = app.resolution.next();
                             }
                             KeyCode::Char('g') => {
                                 app.igpu_attn = !app.igpu_attn;
@@ -773,11 +806,15 @@ fn render(frame: &mut Frame, app: &App) {
         ])
         .split(frame.area());
 
-    let shot_label = app
+    let shot_name = app
         .selected_snapshot()
         .and_then(|p| p.file_name())
-        .and_then(|n| n.to_str())
-        .unwrap_or("<none — take shot in 3DFluxRefine>");
+        .and_then(|n| n.to_str());
+    let shot_label = match (shot_name, app.selected_snapshot_extent) {
+        (Some(name), Some((width, height))) => format!("{name} ({width}x{height})"),
+        (Some(name), None) => name.to_owned(),
+        (None, _) => "<none — take shot in 3DFluxRefine>".to_owned(),
+    };
     let active_steps = active_step_count(app.steps, app.denoise());
 
     let settings = vec![
@@ -799,8 +836,7 @@ fn render(frame: &mut Frame, app: &App) {
             app.seed,
         )),
         Line::from(format!(
-            " Res {:<7} [z]  |  iGPU {:<3} [g]  |  Preset {:<14} [e]  |  Quit [q]",
-            app.resolution.label(),
+            " iGPU {:<3} [g]  |  Preset {:<14} [e]  |  Quit [q]",
             if app.igpu_attn { "ON" } else { "OFF" },
             presets::PRESETS[app.preset_index].tag,
         )),

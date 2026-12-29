@@ -1,6 +1,6 @@
 #[cfg(target_os = "trueos")]
 mod imp {
-    use super::{fill_opaque_rgba8, preview_target_extent};
+    use super::{preview_target_extent, rgba8_from_rgb};
     use trueos::ui4_scene::{self, CloseRequest, Damage, Error, Frame, MenuEntry};
     use trueos::vsys;
 
@@ -74,7 +74,7 @@ mod imp {
 
             let (sw, sh) = ui4_scene::output_dimensions()
                 .map_err(|e| format!("ui4 output_dimensions: {e:?}"))?;
-            let (req_w, req_h) = preview_target_extent(width, height, sw, sh);
+            let (req_w, req_h) = preview_target_extent(width, height);
             let (fw, fh) = ui4_scene::fit_frame_extent(req_w, req_h)
                 .map_err(|e| format!("ui4 fit_frame_extent: {e:?}"))?;
 
@@ -106,7 +106,7 @@ mod imp {
             }
 
             match rgb {
-                Some(rgb) => fill_opaque_rgba8(rgb, width, height, fw, fh, &mut self.rgba),
+                Some(rgb) => rgba8_from_rgb(rgb, width, height, fw, fh, &mut self.rgba),
                 None => {
                     let byte_len = fw as usize * fh as usize * 4;
                     self.rgba.resize(byte_len, 255);
@@ -188,46 +188,32 @@ mod imp {
 }
 
 #[cfg(any(target_os = "trueos", test))]
-const MIN_PREVIEW_EXTENT: u32 = 512;
+const PREVIEW_SOFT_CAP: u32 = super::engine::MAX_GENERATION_EXTENT;
 
-/// Ensures images smaller than 512x512 open in at least a 512x512 preview frame
-/// (clamped to the output screen dimensions). Larger images keep their natural
-/// extent unless clamped to the screen.
+/// Keep the asset's stored resolution. Only images above the proven 1024x1024
+/// memory baseline are aspect-fitted down to that cap.
 #[cfg(any(target_os = "trueos", test))]
-fn preview_target_extent(width: u32, height: u32, screen_w: u32, screen_h: u32) -> (u32, u32) {
-    let target_w = if width < MIN_PREVIEW_EXTENT {
-        MIN_PREVIEW_EXTENT
+fn preview_target_extent(width: u32, height: u32) -> (u32, u32) {
+    if width <= PREVIEW_SOFT_CAP && height <= PREVIEW_SOFT_CAP {
+        return (width, height);
+    }
+    if u64::from(PREVIEW_SOFT_CAP) * u64::from(height)
+        <= u64::from(PREVIEW_SOFT_CAP) * u64::from(width)
+    {
+        (
+            PREVIEW_SOFT_CAP,
+            ((u64::from(height) * u64::from(PREVIEW_SOFT_CAP)) / u64::from(width)).max(1) as u32,
+        )
     } else {
-        width
-    };
-    let target_h = if height < MIN_PREVIEW_EXTENT {
-        MIN_PREVIEW_EXTENT
-    } else {
-        height
-    };
-    (target_w.min(screen_w), target_h.min(screen_h))
-}
-
-/// Computes the centered `(off_x, off_y, fit_w, fit_h)` rectangle that fits
-/// `(src_w, src_h)` inside `(dst_w, dst_h)` while preserving aspect ratio.
-#[cfg(any(target_os = "trueos", test))]
-fn letterbox_rect(src_w: u32, src_h: u32, dst_w: u32, dst_h: u32) -> (usize, usize, usize, usize) {
-    let sw = src_w as u64;
-    let sh = src_h as u64;
-    let dw = dst_w as u64;
-    let dh = dst_h as u64;
-    let (fit_w, fit_h) = if sw * dh >= dw * sh {
-        (dw, ((sh * dw) / sw).max(1).min(dh))
-    } else {
-        (((sw * dh) / sh).max(1).min(dw), dh)
-    };
-    let off_x = (dw - fit_w) / 2;
-    let off_y = (dh - fit_h) / 2;
-    (off_x as usize, off_y as usize, fit_w as usize, fit_h as usize)
+        (
+            ((u64::from(width) * u64::from(PREVIEW_SOFT_CAP)) / u64::from(height)).max(1) as u32,
+            PREVIEW_SOFT_CAP,
+        )
+    }
 }
 
 #[cfg(any(target_os = "trueos", test))]
-fn fill_opaque_rgba8(
+fn rgba8_from_rgb(
     src_rgb: &[u8],
     src_w: u32,
     src_h: u32,
@@ -247,25 +233,15 @@ fn fill_opaque_rgba8(
         return;
     }
 
-    // Fill background with opaque black for letterbox / pillarbox bars.
-    for px in out_rgba.chunks_exact_mut(4) {
-        px[0] = 0;
-        px[1] = 0;
-        px[2] = 0;
-        px[3] = 255;
-    }
-
-    let (off_x, off_y, fit_w, fit_h) = letterbox_rect(src_w, src_h, dst_w, dst_h);
     let sw = src_w as usize;
     let sh = src_h as usize;
     let dw = dst_w as usize;
-    for y in 0..fit_h {
-        let sy = (y * sh) / fit_h;
-        let dy = off_y + y;
-        for x in 0..fit_w {
-            let sx = (x * sw) / fit_w;
+    for y in 0..dst_h as usize {
+        let sy = (y * sh) / dst_h as usize;
+        for x in 0..dw {
+            let sx = (x * sw) / dw;
             let si = (sy * sw + sx) * 3;
-            let di = (dy * dw + off_x + x) * 4;
+            let di = (y * dw + x) * 4;
             out_rgba[di] = src_rgb[si];
             out_rgba[di + 1] = src_rgb[si + 1];
             out_rgba[di + 2] = src_rgb[si + 2];
@@ -279,31 +255,34 @@ mod tests {
     use super::*;
 
     #[test]
-    fn preview_upscale_min_512_and_letterbox() {
-        assert_eq!(preview_target_extent(256, 256, 1920, 1080), (512, 512));
-        assert_eq!(preview_target_extent(320, 200, 1920, 1080), (512, 512));
-        assert_eq!(preview_target_extent(768, 512, 1920, 1080), (768, 512));
-        assert_eq!(preview_target_extent(256, 256, 400, 300), (400, 300));
+    fn preview_keeps_asset_extent_below_the_1024_soft_cap() {
+        assert_eq!(preview_target_extent(256, 256), (256, 256));
+        assert_eq!(preview_target_extent(320, 200), (320, 200));
+        assert_eq!(preview_target_extent(768, 512), (768, 512));
+        assert_eq!(preview_target_extent(1024, 1024), (1024, 1024));
+    }
 
-        // Square 256x256 -> full 512x512 (no bars).
-        assert_eq!(letterbox_rect(256, 256, 512, 512), (0, 0, 512, 512));
-        // Wide 2:1 -> top/bottom black bars.
-        assert_eq!(letterbox_rect(256, 128, 512, 512), (0, 128, 512, 256));
-        // Tall 1:2 -> left/right black bars.
-        assert_eq!(letterbox_rect(128, 256, 512, 512), (128, 0, 256, 512));
+    #[test]
+    fn preview_aspect_fits_only_above_the_1024_soft_cap() {
+        assert_eq!(preview_target_extent(2048, 1024), (1024, 512));
+        assert_eq!(preview_target_extent(1024, 2048), (512, 1024));
+        assert_eq!(preview_target_extent(4096, 2048), (1024, 512));
+    }
 
-        // Verify bar pixels are opaque black and center pixel matches source.
-        let src = vec![200u8, 100, 50].repeat(4 * 2); // 4x2 solid color
+    #[test]
+    fn rgba_conversion_is_exact_at_asset_extent() {
+        let src = vec![200, 100, 50, 10, 20, 30];
         let mut rgba = Vec::new();
-        fill_opaque_rgba8(&src, 4, 2, 8, 8, &mut rgba);
-        // Top bar (y=0, x=0) -> black opaque.
-        assert_eq!(&rgba[0..4], &[0, 0, 0, 255]);
-        // Bottom bar (y=7, x=0) -> black opaque.
-        let bot = (7 * 8) * 4;
-        assert_eq!(&rgba[bot..bot + 4], &[0, 0, 0, 255]);
-        // Center (y=4, x=4) -> source color.
-        let mid = (4 * 8 + 4) * 4;
-        assert_eq!(&rgba[mid..mid + 4], &[200, 100, 50, 255]);
+        rgba8_from_rgb(&src, 2, 1, 2, 1, &mut rgba);
+        assert_eq!(rgba, [200, 100, 50, 255, 10, 20, 30, 255]);
+    }
+
+    #[test]
+    fn soft_cap_downscale_fills_the_frame_without_letterboxing() {
+        let src = vec![200, 100, 50, 10, 20, 30];
+        let mut rgba = Vec::new();
+        rgba8_from_rgb(&src, 2, 1, 1, 1, &mut rgba);
+        assert_eq!(rgba, [200, 100, 50, 255]);
     }
 }
 

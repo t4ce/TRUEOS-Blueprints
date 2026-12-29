@@ -3,7 +3,7 @@ name = "hflux"
 version = "0.1.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
-description = "Stripped-down Half-FLUX (3D-to-Latent Rectified Flow) 256x256 refiner Blueprint for /common/3DRF snapshots"
+description = "Stripped-down Half-FLUX (3D-to-Latent Rectified Flow) 3D refiner Blueprint for /common/3DRF snapshots"
 
 [workspace]
 resolver = "3"
