@@ -164,7 +164,7 @@ def measured_check(session, name, passed, **details):
 def verify(session, cases, result):
     ids = [case_id for case_id, _ in cases]
     session.expect("Shell3 SSH ready", r"TrueOS\s+§", 0, session.args.startup_timeout)
-    start = session.send("§§ratatest\r")
+    start = session.send("§ratatest\r")
     session.expect("published app launch", r"RATATEST", start, session.args.startup_timeout)
     # This initial menu redraw precedes the live measurement and stress start.
     start = session.send("r")

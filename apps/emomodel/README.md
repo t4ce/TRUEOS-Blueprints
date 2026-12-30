@@ -38,7 +38,7 @@ their rest pose through the built-in flat-color vGPU pipeline. The app redraws
 when UI4 delivers a final window extent. The avatar stays centered at its
 original pixel size, with any overflow clipped by the frame.
 
-Bare launch through `§§emomodel` opens the skin study. It loops the motion reel
+Bare launch through `§emomodel` opens the skin study. It loops the motion reel
 when the seven retargeted files `motions/01.glb` through `motions/07.glb` are
 installed. With only `motions/02.glb` available, Greeting plays once and holds
 the landing pose. A clean install opens a still avatar.

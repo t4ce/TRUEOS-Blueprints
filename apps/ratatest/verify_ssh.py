@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Verify Ratatest's deployed SSH transport, input and terminal lifecycle.
 
-Launches the published app through Shell3's ``§§ratatest`` path. Captures the
+Launches the published app through Shell3's ``§ratatest`` path. Captures the
 returned terminal bytes and checks every case, composer submission, PTY resize,
 raw probe entry/return, and clean quit. This is a transport check: SSH forwards
 app ANSI bytes without using TRUEOS's native terminal parser or UI4 renderer.
@@ -208,7 +208,7 @@ class Session:
 
 def verify(session, cases):
     session.expect("Shell3 SSH ready", r"TrueOS\s+§", 0, session.args.startup_timeout)
-    start = session.send("§§ratatest\r")
+    start = session.send("§ratatest\r")
     session.expect("published app launch", r"RATATEST", start, session.args.startup_timeout)
     # All section menus must expose the source inventory, not just a header.
     boundaries = [0, next(i for i, case in enumerate(cases) if case[0].startswith("widgets-")),

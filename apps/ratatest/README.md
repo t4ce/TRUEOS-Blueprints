@@ -10,7 +10,7 @@ Build and publish this app from the Blueprint SDK root:
 cargo bp ratatest
 ```
 
-In Shell3, submit `§§ratatest` to fetch and launch the published app. After it
+In Shell3, submit `§ratatest` to fetch and launch the published app. After it
 is installed in AppDB, `ratatest` launches it locally. This uses the normal
 terminal lease, acknowledges the first rendered frame, restores terminal modes
 on exit, and supports F10 parking and subsequent Matrix-slot reentry. The app

@@ -197,7 +197,7 @@ socket-adapter pattern on the host (only Spirit dry-run), and seven production
 Codex client sampling/transport/cancellation tests. Both focused Clippy runs
 passed. Native loader/CABI compatibility checks passed for both packages.
 
-The updated native Codex archive was also launched through `§§codex` on `.94`;
+The updated native Codex archive was also launched through the online app selector on `.94`;
 its terminal UI identified build `2765e3ec` and reached the normal idle prompt.
 No AI prompt was submitted during this startup check.
 

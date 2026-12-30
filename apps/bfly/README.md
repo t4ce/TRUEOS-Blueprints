@@ -2,7 +2,7 @@
 
 `bfly` is the on-demand TRUEOS Blueprint for the animated butterfly outlines.
 Run `cargo bp bfly` from the root of `TRUEOS-Blueprints` to build and publish
-it. On the rig with the matching kernel, enter `§§bfly` in Shell3.
+it. On the rig with the matching kernel, enter `§bfly` in Shell3.
 
 The app uploads both wing designs together. The original has three open cubic
 curves and the alternate has five. Each has a straight hinge connector shared
