@@ -732,6 +732,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "crossterm",
+ "flux-cartridge",
  "memmap2",
  "mio",
  "png",
@@ -741,6 +742,15 @@ dependencies = [
  "tokenizers",
  "trueos",
  "zip",
+]
+
+[[package]]
+name = "flux-cartridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "trueos",
 ]
 
 [[package]]

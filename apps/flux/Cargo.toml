@@ -27,6 +27,7 @@ candle-cpu = [
 [dependencies]
 anyhow = "1.0"
 crossterm = { version = "0.29", default-features = false, features = ["events", "bracketed-paste"] }
+flux-cartridge = { path = "../../crates/flux-cartridge" }
 png = "0.18.1"
 memmap2 = "=0.9.11"
 zip = { version = "=9.1.3", default-features = false }

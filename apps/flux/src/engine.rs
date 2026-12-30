@@ -31,6 +31,16 @@ impl Resolution {
         }
     }
 
+    pub fn nearest(width: u32, height: u32) -> Self {
+        Self::ALL
+            .into_iter()
+            .min_by_key(|resolution| {
+                let (w, h) = resolution.dims();
+                u64::from((w as u32).abs_diff(width)) + u64::from((h as u32).abs_diff(height))
+            })
+            .unwrap_or(Self::Square512)
+    }
+
     pub fn dims(self) -> (usize, usize) {
         match self {
             Self::Square256 => (256, 256),

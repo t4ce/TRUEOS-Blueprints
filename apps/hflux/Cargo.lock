@@ -722,6 +722,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "flux-cartridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "trueos",
+]
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -992,6 +1001,7 @@ dependencies = [
  "candle-nn",
  "candle-transformers",
  "crossterm",
+ "flux-cartridge",
  "memmap2",
  "mio",
  "png",
@@ -1031,7 +1041,6 @@ dependencies = [
 [[package]]
 name = "infer"
 version = "0.22.0-trueos.1"
-source = "git+https://github.com/t4ce/infer.git?rev=edd2a6401bfd38d71e3d0c90ec9cdfbaba609338#edd2a6401bfd38d71e3d0c90ec9cdfbaba609338"
 
 [[package]]
 name = "instability"

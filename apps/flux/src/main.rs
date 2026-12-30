@@ -12,15 +12,17 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use engine::{GenerationConfig, ModelInventory, Resolution, StageProgress};
+use flux_cartridge::{CartridgeEntry, FluxCartridge};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Gauge, Paragraph, Wrap},
 };
 use std::io::{self, Write};
+use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -34,10 +36,19 @@ const PRESET_PROMPTS: &[&str] = &[
     "A Buffet with all sorts of tasty dishes, elegantly arranged on a wooden grand table",
 ];
 
+// Compile-time defaults. Change these before building to disable either optimization.
+const WARM_RAM: bool = true;
+const TXT_TRIM: bool = true;
+
 enum WorkerEvent {
     Progress(StageProgress),
     Preview(engine::PreviewFrame),
     Finished(Result<engine::GenerationOutcome, String>),
+}
+
+struct CartridgePicker {
+    entries: Vec<CartridgeEntry>,
+    selected: usize,
 }
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -54,9 +65,7 @@ struct App {
     input_width: std::cell::Cell<u16>,
     resolution: Resolution,
     steps: usize,
-    warm_ram: bool,
     igpu_attn: bool,
-    txt_trim: bool,
     extra_ap_workers: usize,
     seed: u64,
     inventory: ModelInventory,
@@ -68,8 +77,9 @@ struct App {
     status: String,
     last_output: Option<String>,
     last_image: Option<(u32, u32, Vec<u8>)>,
-    last_suggested_path: Option<std::path::PathBuf>,
+    last_suggested_path: Option<PathBuf>,
     preview: ui4_preview::Ui4Preview,
+    cartridge_picker: Option<CartridgePicker>,
     rx: Option<Receiver<WorkerEvent>>,
     worker_handle: Option<thread::JoinHandle<()>>,
 }
@@ -99,9 +109,7 @@ impl App {
             input_width: std::cell::Cell::new(80),
             resolution: Resolution::Square512,
             steps: 4,
-            warm_ram: true,
             igpu_attn: true,
-            txt_trim: true,
             extra_ap_workers: 9,
             seed: 42,
             inventory,
@@ -115,6 +123,7 @@ impl App {
             last_image: None,
             last_suggested_path: None,
             preview: ui4_preview::Ui4Preview::new(),
+            cartridge_picker: None,
             rx: None,
             worker_handle: None,
         }
@@ -147,6 +156,88 @@ impl App {
         self.inventory = engine::inspect_models();
     }
 
+    fn save_cartridge(&mut self) {
+        if self.running {
+            self.status = "Wait for the current run before saving a cartridge".to_owned();
+            return;
+        }
+        if self.prompt.trim().is_empty() {
+            self.status = "Cannot save an empty prompt as a cartridge".to_owned();
+            return;
+        }
+        let (width, height) = self.resolution.dims();
+        let cartridge = FluxCartridge {
+            origin: "flux".to_owned(),
+            name: flux_cartridge::display_name(&self.prompt),
+            prompt: self.prompt.trim().to_owned(),
+            width: width as u32,
+            height: height as u32,
+            steps: self.steps as u32,
+            seed: self.seed,
+            denoise: None,
+            igpu_attn: self.igpu_attn,
+            extra_ap_workers: self.extra_ap_workers as u32,
+        };
+        match flux_cartridge::save(&cartridge) {
+            Ok(path) => {
+                engine::log_event(&format!("saved cartridge: {}", path.display()));
+                self.status = format!("Saved cartridge {}", path.display());
+            }
+            Err(err) => {
+                engine::log_event(&format!("cartridge save error: {err}"));
+                self.status = format!("Cartridge save error: {err}");
+            }
+        }
+    }
+
+    fn open_cartridges(&mut self) {
+        if self.running {
+            self.status = "Wait for the current run before choosing a cartridge".to_owned();
+            return;
+        }
+        match flux_cartridge::scan() {
+            Ok(scan) => {
+                let skipped = scan.skipped;
+                let count = scan.entries.len();
+                self.cartridge_picker = Some(CartridgePicker {
+                    entries: scan.entries,
+                    selected: 0,
+                });
+                self.status = if count == 0 {
+                    format!(
+                        "No FLUX cartridges in {} ({skipped} invalid skipped)",
+                        flux_cartridge::cartridge_dir().display()
+                    )
+                } else {
+                    format!("Choose from {count} cartridge(s)")
+                };
+            }
+            Err(err) => self.status = format!("Cartridge scan error: {err}"),
+        }
+    }
+
+    fn run_selected_cartridge(&mut self) {
+        let selected = self
+            .cartridge_picker
+            .as_ref()
+            .and_then(|picker| picker.entries.get(picker.selected))
+            .cloned();
+        let Some(entry) = selected else {
+            return;
+        };
+        let CartridgeEntry { path, cartridge } = entry;
+        self.prompt = cartridge.prompt.trim().to_owned();
+        self.cursor = self.prompt.chars().count();
+        self.resolution = Resolution::nearest(cartridge.width, cartridge.height);
+        self.steps = (cartridge.steps as usize).clamp(1, 16);
+        self.seed = cartridge.seed;
+        self.igpu_attn = cartridge.igpu_attn;
+        self.extra_ap_workers = (cartridge.extra_ap_workers as usize).clamp(3, 15);
+        self.cartridge_picker = None;
+        self.status = format!("Running cartridge {}", path.display());
+        self.submit();
+    }
+
     fn submit(&mut self) {
         if self.running || self.prompt.trim().is_empty() {
             return;
@@ -157,9 +248,9 @@ impl App {
             resolution: self.resolution,
             steps: self.steps,
             low_ram: false,
-            warm_ram: self.warm_ram,
+            warm_ram: WARM_RAM,
             igpu_attn: self.igpu_attn,
-            txt_trim: self.txt_trim,
+            txt_trim: TXT_TRIM,
             extra_ap_workers: self.extra_ap_workers,
             seed: self.seed,
         };
@@ -334,13 +425,17 @@ fn run_smoke() -> Result<(), String> {
         resolution: Resolution::Square256,
         steps: 4,
         low_ram: false,
-        warm_ram: true,
+        warm_ram: WARM_RAM,
         igpu_attn: false,
-        txt_trim: true,
+        txt_trim: TXT_TRIM,
         extra_ap_workers: 3,
         seed: 42,
     };
-    eprintln!("=== Smoke run 1 (cold, prompt 0, 256x256, warm_ram=true, low_ram=false) ===");
+    eprintln!(
+        "=== Smoke run 1 (cold, prompt 0, 256x256, warm_ram={}, low_ram=false, txt_trim={}) ===",
+        WARM_RAM,
+        TXT_TRIM,
+    );
     let out1 = engine::run_generation(
         &cfg1,
         |p| eprintln!("[{}/{} {:>3}%] {}", p.stage, p.total_stages, p.percent, p.label),
@@ -353,9 +448,9 @@ fn run_smoke() -> Result<(), String> {
         resolution: Resolution::Square256,
         steps: 4,
         low_ram: false,
-        warm_ram: true,
+        warm_ram: WARM_RAM,
         igpu_attn: false,
-        txt_trim: true,
+        txt_trim: TXT_TRIM,
         extra_ap_workers: 3,
         seed: 43,
     };
@@ -452,20 +547,46 @@ fn interact(
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     dirty = true;
-                    if key.modifiers.contains(KeyModifiers::CONTROL)
-                        && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
-                    {
-                        return Ok(false);
+                    if app.cartridge_picker.is_some() {
+                        match key.code {
+                            KeyCode::Esc => {
+                                app.cartridge_picker = None;
+                                app.status = "Cartridge selection closed".to_owned();
+                            }
+                            KeyCode::Up => {
+                                if let Some(picker) = app.cartridge_picker.as_mut()
+                                    && !picker.entries.is_empty()
+                                {
+                                    picker.selected = if picker.selected == 0 {
+                                        picker.entries.len() - 1
+                                    } else {
+                                        picker.selected - 1
+                                    };
+                                }
+                            }
+                            KeyCode::Down => {
+                                if let Some(picker) = app.cartridge_picker.as_mut()
+                                    && !picker.entries.is_empty()
+                                {
+                                    picker.selected = (picker.selected + 1) % picker.entries.len();
+                                }
+                            }
+                            KeyCode::Enter => app.run_selected_cartridge(),
+                            _ => {}
+                        }
+                        continue;
+                    }
+                    if key.modifiers.contains(KeyModifiers::CONTROL) {
+                        if matches!(key.code, KeyCode::Char('c')) {
+                            return Ok(false);
+                        }
+                        continue;
                     }
                     if key.modifiers.contains(KeyModifiers::ALT) {
                         match key.code {
-                            KeyCode::Char('q') => return Ok(false),
                             KeyCode::Char('r') => app.resolution = app.resolution.next(),
                             KeyCode::Char('g') => {
                                 app.igpu_attn = !app.igpu_attn;
-                            }
-                            KeyCode::Char('t') => {
-                                app.txt_trim = !app.txt_trim;
                             }
                             KeyCode::Char('a') => {
                                 app.extra_ap_workers = if app.extra_ap_workers >= 15 {
@@ -473,13 +594,6 @@ fn interact(
                                 } else {
                                     app.extra_ap_workers + 3
                                 };
-                            }
-                            KeyCode::Char('w') => {
-                                app.warm_ram = !app.warm_ram;
-                                if !app.warm_ram && !app.running {
-                                    engine::clear_warm_cache();
-                                    app.status = "Warm RAM cache cleared".to_owned();
-                                }
                             }
                             KeyCode::Char('+') | KeyCode::Char('=') => {
                                 app.steps = (app.steps + 1).min(16);
@@ -495,6 +609,8 @@ fn interact(
                                 app.prompt = PRESET_PROMPTS[app.preset_index].to_owned();
                                 app.cursor = app.prompt.chars().count();
                             }
+                            KeyCode::Char('c') => app.save_cartridge(),
+                            KeyCode::Char('o') => app.open_cartridges(),
                             _ => {}
                         }
                     } else {
@@ -566,41 +682,28 @@ fn render(frame: &mut Frame, app: &App) {
         .direction(Direction::Vertical)
         .margin(1)
         .constraints([
-            Constraint::Length(4),
+            Constraint::Length(1),
             Constraint::Min(5),
             Constraint::Length(3),
             Constraint::Length(6),
         ])
         .split(frame.area());
 
-    let settings = vec![
-        Line::from(format!(
-            " iGPU  {:<3}       [g]  |  TxtTrim {:<3}  [t]  |  AP  {:>2}  [a]  |  Warm {:<3} [w]  |  Example [e]",
-            if app.igpu_attn { "ON" } else { "OFF" },
-            if app.txt_trim { "ON" } else { "OFF" },
-            app.extra_ap_workers,
-            if app.warm_ram { "ON" } else { "OFF" },
-        )),
-        Line::from(format!(
-            " Res   {:<7}   [r]  |  Steps  {:>2}  [+/-]  |  Seed {:<2} [s]  |  Quit     [q]",
-            app.resolution.label(),
-            app.steps,
-            app.seed,
-        )),
-    ];
-    frame.render_widget(
-        Paragraph::new(settings).block(
-            Block::default()
-                .borders(Borders::ALL)
-                .title(" FLUX.2   ALT + [key] "),
-        ),
-        chunks[0],
-    );
+    let settings = Line::from(format!(
+        "ALT+   [g]iGPU {} | [a]AP {} | [r]Res {} | [+/-]Steps {} | [e]Example | [c]Save Cartridge | [o]Cartridges",
+        if app.igpu_attn { "ON" } else { "OFF" },
+        app.extra_ap_workers,
+        app.resolution.label(),
+        app.steps,
+    ));
+    frame.render_widget(Paragraph::new(settings), chunks[0]);
 
     let input_block = Block::default()
         .borders(Borders::ALL)
         .border_style(Style::default().fg(Color::Cyan))
-        .title(" Active Prompt (Enter to run) ");
+        .title_top(" FLUX.2 Prompt ")
+        .title_top(Line::from(format!(" Seed {} [s] ", app.seed)).right_aligned())
+        .title_bottom(Line::from("(Enter runs) ").right_aligned());
     let input_inner = input_block.inner(chunks[1]);
     app.input_width.set(input_inner.width);
     frame.render_widget(
@@ -678,4 +781,75 @@ fn render(frame: &mut Frame, app: &App) {
         ),
         chunks[3],
     );
+
+    if let Some(picker) = &app.cartridge_picker {
+        render_cartridge_picker(frame, picker);
+    }
+}
+
+fn render_cartridge_picker(frame: &mut Frame, picker: &CartridgePicker) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(84);
+    let height = area.height.saturating_sub(4).min(18);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title_top(" FLUX.2 Cartridges ")
+        .title_bottom(Line::from(" Up/Down select  Enter run  Esc close ").centered());
+    let inner = block.inner(rect);
+    if inner.height == 0 || inner.width == 0 {
+        frame.render_widget(block, rect);
+        return;
+    }
+    let lines = if picker.entries.is_empty() {
+        vec![Line::from(format!(
+            " No cartridges in {}",
+            flux_cartridge::cartridge_dir().display()
+        ))]
+    } else {
+        let visible = inner.height as usize;
+        let start = picker
+            .selected
+            .saturating_sub(visible.saturating_sub(1))
+            .min(picker.entries.len().saturating_sub(visible));
+        picker
+            .entries
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+            .map(|(index, entry)| {
+                let cartridge = &entry.cartridge;
+                let text = format!(
+                    " {} {:<42} {:<5} {}x{} · {} steps · seed {}",
+                    if index == picker.selected { ">" } else { " " },
+                    cartridge.name,
+                    cartridge.origin,
+                    cartridge.width,
+                    cartridge.height,
+                    cartridge.steps,
+                    cartridge.seed,
+                );
+                if index == picker.selected {
+                    Line::from(Span::styled(
+                        text,
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                } else {
+                    Line::from(text)
+                }
+            })
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
 }

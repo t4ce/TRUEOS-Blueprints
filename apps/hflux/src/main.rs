@@ -15,13 +15,14 @@ use crossterm::{
     terminal::{self, EnterAlternateScreen, LeaveAlternateScreen},
 };
 use engine::{GenerationConfig, ModelInventory, StageProgress};
+use flux_cartridge::{CartridgeEntry, FluxCartridge};
 use ratatui::{
     Frame, Terminal,
     backend::CrosstermBackend,
-    layout::{Constraint, Direction, Layout},
+    layout::{Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
     text::{Line, Span},
-    widgets::{Block, Borders, Gauge, Paragraph, Wrap},
+    widgets::{Block, Borders, Clear, Gauge, Paragraph, Wrap},
 };
 use std::io::{self, Write};
 use std::path::PathBuf;
@@ -35,6 +36,11 @@ enum WorkerEvent {
     Progress(StageProgress),
     Preview(engine::PreviewFrame),
     Finished(Result<engine::GenerationOutcome, String>),
+}
+
+struct CartridgePicker {
+    entries: Vec<CartridgeEntry>,
+    selected: usize,
 }
 
 fn char_to_byte_idx(s: &str, char_idx: usize) -> usize {
@@ -74,6 +80,7 @@ struct App {
     last_image: Option<(u32, u32, Vec<u8>)>,
     last_suggested_path: Option<PathBuf>,
     preview: ui4_preview::Ui4Preview,
+    cartridge_picker: Option<CartridgePicker>,
     rx: Option<Receiver<WorkerEvent>>,
     worker_handle: Option<thread::JoinHandle<()>>,
 }
@@ -136,6 +143,7 @@ impl App {
             last_image: None,
             last_suggested_path: None,
             preview: ui4_preview::Ui4Preview::new(),
+            cartridge_picker: None,
             rx: None,
             worker_handle: None,
         };
@@ -243,6 +251,101 @@ impl App {
                 self.status = format!("Save error: {err}");
             }
         }
+    }
+
+    fn save_cartridge(&mut self) {
+        if self.running {
+            self.status = "Wait for the current run before saving a cartridge".to_owned();
+            return;
+        }
+        if self.prompt.trim().is_empty() {
+            self.status = "Cannot save an empty prompt as a cartridge".to_owned();
+            return;
+        }
+        let (width, height) = self
+            .selected_snapshot_extent
+            .unwrap_or(engine::DEFAULT_GENERATION_EXTENT);
+        let cartridge = FluxCartridge {
+            origin: "hflux".to_owned(),
+            name: flux_cartridge::display_name(&self.prompt),
+            prompt: self.prompt.trim().to_owned(),
+            width,
+            height,
+            steps: self.steps as u32,
+            seed: self.seed,
+            denoise: Some(self.denoise()),
+            igpu_attn: self.igpu_attn,
+            extra_ap_workers: self.extra_ap_workers as u32,
+        };
+        match flux_cartridge::save(&cartridge) {
+            Ok(path) => {
+                engine::log_event(&format!("saved cartridge: {}", path.display()));
+                self.status = format!("Saved cartridge {}", path.display());
+            }
+            Err(err) => {
+                engine::log_event(&format!("cartridge save error: {err}"));
+                self.status = format!("Cartridge save error: {err}");
+            }
+        }
+    }
+
+    fn open_cartridges(&mut self) {
+        if self.running {
+            self.status = "Wait for the current run before choosing a cartridge".to_owned();
+            return;
+        }
+        match flux_cartridge::scan() {
+            Ok(scan) => {
+                let skipped = scan.skipped;
+                let count = scan.entries.len();
+                self.cartridge_picker = Some(CartridgePicker {
+                    entries: scan.entries,
+                    selected: 0,
+                });
+                self.status = if count == 0 {
+                    format!(
+                        "No FLUX cartridges in {} ({skipped} invalid skipped)",
+                        flux_cartridge::cartridge_dir().display()
+                    )
+                } else {
+                    format!("Choose from {count} cartridge(s)")
+                };
+            }
+            Err(err) => self.status = format!("Cartridge scan error: {err}"),
+        }
+    }
+
+    fn run_selected_cartridge(&mut self) {
+        let selected = self
+            .cartridge_picker
+            .as_ref()
+            .and_then(|picker| picker.entries.get(picker.selected))
+            .cloned();
+        let Some(entry) = selected else {
+            return;
+        };
+        let CartridgeEntry { path, cartridge } = entry;
+        self.prompt = cartridge.prompt.trim().to_owned();
+        self.cursor = self.prompt.chars().count();
+        self.steps = (cartridge.steps as usize).clamp(4, 12);
+        if let Some(denoise) = cartridge.denoise {
+            self.denoise_idx = DENOISE_PRESETS
+                .iter()
+                .enumerate()
+                .min_by(|(_, a), (_, b)| {
+                    (**a - denoise)
+                        .abs()
+                        .total_cmp(&(**b - denoise).abs())
+                })
+                .map(|(index, _)| index)
+                .unwrap_or(self.denoise_idx);
+        }
+        self.seed = cartridge.seed;
+        self.igpu_attn = cartridge.igpu_attn;
+        self.extra_ap_workers = (cartridge.extra_ap_workers as usize).clamp(3, 15);
+        self.cartridge_picker = None;
+        self.status = format!("Running cartridge {}", path.display());
+        self.submit();
     }
 
     fn submit(&mut self) {
@@ -685,6 +788,35 @@ fn interact(
             match event::read()? {
                 Event::Key(key) if key.kind != KeyEventKind::Release => {
                     dirty = true;
+                    if app.cartridge_picker.is_some() {
+                        match key.code {
+                            KeyCode::Esc => {
+                                app.cartridge_picker = None;
+                                app.status = "Cartridge selection closed".to_owned();
+                            }
+                            KeyCode::Up => {
+                                if let Some(picker) = app.cartridge_picker.as_mut()
+                                    && !picker.entries.is_empty()
+                                {
+                                    picker.selected = if picker.selected == 0 {
+                                        picker.entries.len() - 1
+                                    } else {
+                                        picker.selected - 1
+                                    };
+                                }
+                            }
+                            KeyCode::Down => {
+                                if let Some(picker) = app.cartridge_picker.as_mut()
+                                    && !picker.entries.is_empty()
+                                {
+                                    picker.selected = (picker.selected + 1) % picker.entries.len();
+                                }
+                            }
+                            KeyCode::Enter => app.run_selected_cartridge(),
+                            _ => {}
+                        }
+                        continue;
+                    }
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && matches!(key.code, KeyCode::Char('c') | KeyCode::Char('q'))
                     {
@@ -731,6 +863,8 @@ fn interact(
                                 app.prompt = presets::PRESETS[app.preset_index].prompt.to_owned();
                                 app.cursor = app.prompt.chars().count();
                             }
+                            KeyCode::Char('c') => app.save_cartridge(),
+                            KeyCode::Char('o') => app.open_cartridges(),
                             _ => {}
                         }
                     } else {
@@ -836,7 +970,7 @@ fn render(frame: &mut Frame, app: &App) {
             app.seed,
         )),
         Line::from(format!(
-            " iGPU {:<3} [g]  |  Preset {:<14} [e]  |  Quit [q]",
+            " iGPU {:<3} [g]  |  Preset {:<14} [e]  |  Cartridge save [c]  open [o]",
             if app.igpu_attn { "ON" } else { "OFF" },
             presets::PRESETS[app.preset_index].tag,
         )),
@@ -927,4 +1061,78 @@ fn render(frame: &mut Frame, app: &App) {
         ),
         chunks[3],
     );
+
+    if let Some(picker) = &app.cartridge_picker {
+        render_cartridge_picker(frame, picker);
+    }
+}
+
+fn render_cartridge_picker(frame: &mut Frame, picker: &CartridgePicker) {
+    let area = frame.area();
+    let width = area.width.saturating_sub(4).min(88);
+    let height = area.height.saturating_sub(4).min(18);
+    let rect = Rect::new(
+        area.x + area.width.saturating_sub(width) / 2,
+        area.y + area.height.saturating_sub(height) / 2,
+        width,
+        height,
+    );
+    frame.render_widget(Clear, rect);
+    let block = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::Cyan))
+        .title_top(" FLUX.2 Cartridges · choose guided-input settings ")
+        .title_bottom(Line::from(" Up/Down select  Enter run on current shot  Esc close ").centered());
+    let inner = block.inner(rect);
+    if inner.height == 0 || inner.width == 0 {
+        frame.render_widget(block, rect);
+        return;
+    }
+    let lines = if picker.entries.is_empty() {
+        vec![Line::from(format!(
+            " No cartridges in {}",
+            flux_cartridge::cartridge_dir().display()
+        ))]
+    } else {
+        let visible = inner.height as usize;
+        let start = picker
+            .selected
+            .saturating_sub(visible.saturating_sub(1))
+            .min(picker.entries.len().saturating_sub(visible));
+        picker
+            .entries
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(visible)
+            .map(|(index, entry)| {
+                let cartridge = &entry.cartridge;
+                let denoise = cartridge
+                    .denoise
+                    .map(|value| format!("{value:.2}"))
+                    .unwrap_or_else(|| "auto".to_owned());
+                let text = format!(
+                    " {} {:<40} {:<5} d={} {} steps · seed {}",
+                    if index == picker.selected { ">" } else { " " },
+                    cartridge.name,
+                    cartridge.origin,
+                    denoise,
+                    cartridge.steps,
+                    cartridge.seed,
+                );
+                if index == picker.selected {
+                    Line::from(Span::styled(
+                        text,
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(Color::Cyan)
+                            .add_modifier(Modifier::BOLD),
+                    ))
+                } else {
+                    Line::from(text)
+                }
+            })
+            .collect()
+    };
+    frame.render_widget(Paragraph::new(lines).block(block), rect);
 }

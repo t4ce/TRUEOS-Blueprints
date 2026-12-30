@@ -1,0 +1,20 @@
+[package]
+name = "flux-cartridge"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Shared FLUX.2 cartridge format and /common/flux storage helpers"
+
+[workspace]
+
+[features]
+default = ["trueos-fs"]
+trueos-fs = ["dep:trueos"]
+
+[dependencies]
+serde = { version = "=1.0.228", default-features = false, features = ["derive", "alloc"] }
+serde_json = { version = "=1.0.150", default-features = false, features = ["alloc"] }
+trueos = { path = "../../api", features = ["tokio-runtime"], optional = true }
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos", "zkvm"))'] }
