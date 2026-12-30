@@ -7,6 +7,8 @@ pub(crate) struct Map {
     pub(crate) y: f64,
     pub(crate) zoom: u8,
     pub(crate) local_steps: i8,
+    /// Clockwise map rotation in radians. The geographic center is unchanged.
+    pub(crate) rotation: f32,
 }
 
 impl Map {
@@ -20,7 +22,41 @@ impl Map {
             y: y.clamp(0.0, world),
             zoom,
             local_steps: 0,
+            rotation: 0.0,
         }
+    }
+
+    pub(crate) fn rotate(&mut self, delta: f32) -> bool {
+        if !delta.is_finite() || delta == 0.0 {
+            return false;
+        }
+        let next = (self.rotation + delta).rem_euclid(core::f32::consts::TAU);
+        let changed = next != self.rotation;
+        self.rotation = next;
+        changed
+    }
+
+    pub(crate) fn rotate_from_pointer(
+        &mut self,
+        width: u32,
+        map_height: u32,
+        from: (i32, i32),
+        to: (i32, i32),
+    ) -> bool {
+        let center_x = f64::from(width) * 0.5;
+        let center_y = f64::from(map_height) * 0.5;
+        let ax = f64::from(from.0) - center_x;
+        let ay = f64::from(from.1) - center_y;
+        let bx = f64::from(to.0) - center_x;
+        let by = f64::from(to.1) - center_y;
+        // Tiny gestures beside the pivot have no stable angle. Waiting until
+        // both samples are clear of the center also avoids a jump when the
+        // pointer enters a captured drag just beside the axis.
+        if ax * ax + ay * ay < 16.0 || bx * bx + by * by < 16.0 {
+            return false;
+        }
+        let delta = (ax * by - ay * bx).atan2(ax * bx + ay * by);
+        self.rotate(delta as f32)
     }
 
     pub(crate) fn display_zoom(self) -> f64 {
@@ -60,6 +96,7 @@ impl Map {
 
         let scale = 2f64.powf(f64::from(next - before) / f64::from(STEPS_PER_LEVEL));
         let world = self.world_size();
+        let (offset_x, offset_y) = rotate_vector(offset_x, offset_y, -f64::from(self.rotation));
         self.x = scale_about(self.x, offset_x, scale).rem_euclid(world);
         self.y = scale_about(self.y, offset_y, scale).clamp(0.0, world);
         true
@@ -70,8 +107,9 @@ impl Map {
             return false;
         }
         let world = self.world_size();
-        let x = (self.x - f64::from(dx)).rem_euclid(world);
-        let y = (self.y - f64::from(dy)).clamp(0.0, world);
+        let (dx, dy) = rotate_vector(f64::from(dx), f64::from(dy), -f64::from(self.rotation));
+        let x = (self.x - dx).rem_euclid(world);
+        let y = (self.y - dy).clamp(0.0, world);
         let changed = x != self.x || y != self.y;
         self.x = x;
         self.y = y;
@@ -88,11 +126,14 @@ impl Map {
         if !(0..width as i32).contains(&x) || !(0..map_height as i32).contains(&y) {
             return None;
         }
-        let left = self.x - f64::from(width) * 0.5;
-        let top = self.y - f64::from(map_height) * 0.5;
         let world = self.world_size();
-        let px = (left + f64::from(x)).rem_euclid(world);
-        let py = top + f64::from(y);
+        let (offset_x, offset_y) = rotate_vector(
+            f64::from(x) - f64::from(width) * 0.5,
+            f64::from(y) - f64::from(map_height) * 0.5,
+            -f64::from(self.rotation),
+        );
+        let px = (self.x + offset_x).rem_euclid(world);
+        let py = self.y + offset_y;
         if !(0.0..=world).contains(&py) {
             return None;
         }
@@ -103,6 +144,11 @@ impl Map {
             .to_degrees();
         Some((lon, lat))
     }
+}
+
+pub(crate) fn rotate_vector(x: f64, y: f64, radians: f64) -> (f64, f64) {
+    let (sin, cos) = radians.sin_cos();
+    (cos * x - sin * y, sin * x + cos * y)
 }
 
 fn scale_about(value: f64, offset: f64, scale: f64) -> f64 {
@@ -172,5 +218,40 @@ mod tests {
         assert_eq!((map.zoom, map.local_steps), (MAX_LEVEL, 0));
         assert_eq!(map.y, map.world_size());
         assert!(!map.zoom_at(1, -40.0, 80.0));
+    }
+
+    #[test]
+    fn pointer_drag_rotates_without_a_center_jump() {
+        let mut map = Map::new(51.471336, 13.827807, 17);
+        assert!(!map.rotate_from_pointer(512, 512, (256, 256), (400, 256)));
+        assert!(map.rotate_from_pointer(512, 512, (256, 100), (400, 256)));
+        assert!((map.rotation - std::f32::consts::FRAC_PI_2).abs() < 1e-6);
+    }
+
+    #[test]
+    fn rotated_navigation_keeps_pointer_anchors_and_screen_drag_directions() {
+        let mut map = Map::new(51.471336, 13.827807, 17);
+        assert!(map.rotate(std::f32::consts::FRAC_PI_2));
+
+        let cursor = (411, 173);
+        let before = map.coordinates_at(512, 512, cursor.0, cursor.1).unwrap();
+        assert!(map.zoom_at(4, f64::from(cursor.0 - 256), f64::from(cursor.1 - 256)));
+        let after = map.coordinates_at(512, 512, cursor.0, cursor.1).unwrap();
+        assert!((before.0 - after.0).abs() < 1e-9);
+        assert!((before.1 - after.1).abs() < 1e-9);
+
+        let origin = Map::new(51.471336, 13.827807, 17);
+        let mut dragged = origin;
+        let rotation = dragged.rotation;
+        dragged.rotation = std::f32::consts::FRAC_PI_2;
+        let world_before = dragged.x;
+        assert!(dragged.pan(37, 0));
+        assert!((dragged.x - world_before).abs() < 1e-4);
+        assert!(dragged.y != origin.y);
+        let moved = dragged.coordinates_at(512, 512, 256, 256).unwrap();
+        let initial = origin.coordinates_at(512, 512, 256, 256).unwrap();
+        assert!((moved.0 - initial.0).abs() < 1e-6);
+        assert!((moved.1 - initial.1).abs() > 1e-5);
+        dragged.rotation = rotation;
     }
 }

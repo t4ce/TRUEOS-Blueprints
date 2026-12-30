@@ -135,6 +135,7 @@ async fn run_ui() -> Result<()> {
     use crate::tile_key::TileKey;
     use core::mem::size_of;
     use tokio::time::{Instant, sleep_until};
+    use trueos::input::{KEYBOARD_OUTPUT_KIND_TEXT, TrueosKeyboardOutputEvent};
     use trueos::ui4_scene::{
         CursorSource, Damage, Error as UiError, Frame, POINTER_BUTTON_MIDDLE,
         POINTER_BUTTON_PRIMARY,
@@ -146,7 +147,7 @@ async fn run_ui() -> Result<()> {
     use trueos::vsys;
 
     const FRAME_INTERVAL: Duration = Duration::from_millis(16);
-    const DRAG_BUTTONS: u32 = POINTER_BUTTON_PRIMARY | POINTER_BUTTON_MIDDLE;
+    const KEY_ROTATION_STEP: f32 = core::f32::consts::PI / 12.0;
     const GENERATION_BYTES: usize = shingle_map::SLAB_CAPACITY * size_of::<o1ui5::Shingle>();
     const FRAME_BYTES: usize = size_of::<o1ui5::FramePushV2>();
     const BUFFER_BYTES: usize = GENERATION_BYTES * 2 + FRAME_BYTES;
@@ -156,6 +157,39 @@ async fn run_ui() -> Result<()> {
         * 4;
     const FRAME_OFFSET: usize = GENERATION_BYTES * 2;
     const UI4_IMPORT_BUSY: i32 = -7;
+
+    #[derive(Clone, Copy)]
+    enum Drag {
+        Pan {
+            source: CursorSource,
+            x: i32,
+            y: i32,
+        },
+        Rotate {
+            source: CursorSource,
+            x: i32,
+            y: i32,
+        },
+    }
+
+    impl Drag {
+        fn source(self) -> CursorSource {
+            match self {
+                Self::Pan { source, .. } | Self::Rotate { source, .. } => source,
+            }
+        }
+    }
+
+    fn keyboard_rotation(event: &TrueosKeyboardOutputEvent) -> f32 {
+        if event.kind != KEYBOARD_OUTPUT_KIND_TEXT {
+            return 0.0;
+        }
+        match char::from_u32(event.codepoint) {
+            Some('q' | 'Q') => -KEY_ROTATION_STEP,
+            Some('e' | 'E') => KEY_ROTATION_STEP,
+            _ => 0.0,
+        }
+    }
 
     let tiles = Tiles::new()?;
     let mut loader = loader::Loader::start(tiles);
@@ -196,7 +230,7 @@ async fn run_ui() -> Result<()> {
     // Keep layout changes pending across Busy/continue paths; a successful
     // resize has already updated Frame before the shingle layout is rebuilt.
     let mut layout_dirty = false;
-    let mut drag: Option<(CursorSource, i32, i32)> = None;
+    let mut drag: Option<Drag> = None;
     let mut presentations = 0u64;
     let mut discarded = 0u64;
     let mut last_frame = Instant::now();
@@ -238,29 +272,70 @@ async fn run_ui() -> Result<()> {
             .is_some()
         {}
         while let Some(event) = frame
+            .take_keyboard_event()
+            .map_err(|e| anyhow::anyhow!("map keyboard event: {e:?}"))?
+        {
+            navigated |= map.rotate(keyboard_rotation(&event));
+        }
+        while let Some(event) = frame
             .take_pointer_event()
             .map_err(|e| anyhow::anyhow!("map pointer event: {e:?}"))?
         {
             let over_map = (0..width as i32).contains(&event.local_x)
                 && (0..map_height as i32).contains(&event.local_y);
-            if let Some((source, x, y)) = drag
-                && source == event.source
+            if let Some(active) = drag
+                && active.source() == event.source
             {
-                let held = event.buttons_down & DRAG_BUTTONS != 0;
-                if held || event.buttons_released & DRAG_BUTTONS != 0 {
-                    let middle_pan = event.buttons_down & POINTER_BUTTON_MIDDLE != 0
-                        || event.buttons_released & POINTER_BUTTON_MIDDLE != 0;
-                    let vertical = if middle_pan {
-                        y - event.y as i32
-                    } else {
-                        event.y as i32 - y
-                    };
-                    navigated |= map.pan(event.x as i32 - x, vertical);
+                match active {
+                    Drag::Pan { x, y, .. } => {
+                        if event.buttons_down & POINTER_BUTTON_PRIMARY != 0
+                            || event.buttons_released & POINTER_BUTTON_PRIMARY != 0
+                        {
+                            navigated |= map.pan(event.local_x - x, event.local_y - y);
+                        }
+                        drag = (event.buttons_down & POINTER_BUTTON_PRIMARY != 0).then_some(
+                            Drag::Pan {
+                                source: event.source,
+                                x: event.local_x,
+                                y: event.local_y,
+                            },
+                        );
+                    }
+                    Drag::Rotate { x, y, .. } => {
+                        if event.buttons_down & POINTER_BUTTON_MIDDLE != 0
+                            || event.buttons_released & POINTER_BUTTON_MIDDLE != 0
+                        {
+                            navigated |= map.rotate_from_pointer(
+                                width,
+                                map_height,
+                                (x, y),
+                                (event.local_x, event.local_y),
+                            );
+                        }
+                        drag = (event.buttons_down & POINTER_BUTTON_MIDDLE != 0).then_some(
+                            Drag::Rotate {
+                                source: event.source,
+                                x: event.local_x,
+                                y: event.local_y,
+                            },
+                        );
+                    }
                 }
-                drag = held.then_some((source, event.x as i32, event.y as i32));
             }
-            if drag.is_none() && over_map && event.buttons_pressed & DRAG_BUTTONS != 0 {
-                drag = Some((event.source, event.x as i32, event.y as i32));
+            if drag.is_none() && over_map {
+                if event.buttons_pressed & POINTER_BUTTON_MIDDLE != 0 {
+                    drag = Some(Drag::Rotate {
+                        source: event.source,
+                        x: event.local_x,
+                        y: event.local_y,
+                    });
+                } else if event.buttons_pressed & POINTER_BUTTON_PRIMARY != 0 {
+                    drag = Some(Drag::Pan {
+                        source: event.source,
+                        x: event.local_x,
+                        y: event.local_y,
+                    });
+                }
             }
             if over_map && event.wheel != 0 {
                 navigated |= map.zoom_at(

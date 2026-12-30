@@ -1,6 +1,9 @@
 //! Rectangular tile coverage for the current viewport.
 
-use crate::{camera::Map, tile_key::TileKey};
+use crate::{
+    camera::{Map, rotate_vector},
+    tile_key::TileKey,
+};
 
 pub const TILE_PIXELS: f64 = 256.0;
 pub const TILE_SLOTS: usize = 192;
@@ -38,8 +41,31 @@ pub fn tile_layout(map: Map, width: u32, map_height: u32) -> TileLayout {
         };
     }
 
-    let left = map.x - f64::from(width) * 0.5;
-    let top = map.y - f64::from(map_height) * 0.5;
+    let center_x = f64::from(width) * 0.5;
+    let center_y = f64::from(map_height) * 0.5;
+    let mut min_x = f64::INFINITY;
+    let mut max_x = f64::NEG_INFINITY;
+    let mut min_y = f64::INFINITY;
+    let mut max_y = f64::NEG_INFINITY;
+    for (x, y) in [
+        (-center_x, -center_y),
+        (center_x, -center_y),
+        (-center_x, center_y),
+        (center_x, center_y),
+    ] {
+        let (x, y) = rotate_vector(x, y, -f64::from(map.rotation));
+        min_x = min_x.min(x);
+        max_x = max_x.max(x);
+        min_y = min_y.min(y);
+        max_y = max_y.max(y);
+    }
+    // Tile demand follows the inverse-rotated screen rectangle in world
+    // space. Its axis-aligned bounds conservatively cover every exposed
+    // corner at any rotation while keeping the same capacity fallback below.
+    let left = map.x + min_x;
+    let top = map.y + min_y;
+    let right = map.x + max_x;
+    let bottom = map.y + max_y;
     let mut z = map.zoom;
     let mut scale = scale;
 
@@ -49,9 +75,9 @@ pub fn tile_layout(map: Map, width: u32, map_height: u32) -> TileLayout {
         let anchor_ty = (top / tile_px).floor() as i64;
         let n = 1i64 << z;
         let mut tile_left = anchor_tx;
-        let mut tile_right = ((left + f64::from(width)) / tile_px).ceil() as i64;
+        let mut tile_right = (right / tile_px).ceil() as i64;
         let mut tile_top = anchor_ty.max(0);
-        let mut tile_bottom = (((top + f64::from(map_height)) / tile_px).ceil() as i64).min(n);
+        let mut tile_bottom = ((bottom / tile_px).ceil() as i64).min(n);
         let cols = (tile_right - tile_left).max(0) as usize;
         let rows = (tile_bottom - tile_top).max(0) as usize;
 
@@ -101,8 +127,8 @@ pub fn tile_layout(map: Map, width: u32, map_height: u32) -> TileLayout {
                 scale,
                 anchor_tx,
                 anchor_ty,
-                root_x: anchor_tx as f64 * tile_px - left,
-                root_y: anchor_ty as f64 * tile_px - top,
+                root_x: center_x + anchor_tx as f64 * tile_px - map.x,
+                root_y: center_y + anchor_ty as f64 * tile_px - map.y,
                 tiles,
             };
         }
@@ -172,6 +198,37 @@ mod tests {
                 covers(&layout, width, height);
             }
             assert!(map.zoom_at(-delta, 0.0, 0.0));
+        }
+    }
+
+    #[test]
+    fn rotation_demand_covers_every_viewport_corner() {
+        let mut map = Map::new(51.471336, 13.827807, 17);
+        for degrees in [15.0f32, 45.0, 90.0, 180.0, 315.0] {
+            map.rotation = degrees.to_radians();
+            for (width, height) in [(512, 488), (2560, 1392), (512, 1776)] {
+                let layout = tile_layout(map, width, height);
+                assert!(layout.tiles.len() <= TILE_SLOTS);
+                let tile_px = TILE_PIXELS * layout.scale;
+                let min_tx = layout.tiles.iter().map(|tile| tile.tx).min().unwrap();
+                let max_tx = layout.tiles.iter().map(|tile| tile.tx).max().unwrap() + 1;
+                let min_ty = layout.tiles.iter().map(|tile| tile.ty).min().unwrap();
+                let max_ty = layout.tiles.iter().map(|tile| tile.ty).max().unwrap() + 1;
+                let grid_left = min_tx as f64 * tile_px;
+                let grid_right = max_tx as f64 * tile_px;
+                let grid_top = min_ty as f64 * tile_px;
+                let grid_bottom = max_ty as f64 * tile_px;
+                for (x, y) in [
+                    (-f64::from(width) * 0.5, -f64::from(height) * 0.5),
+                    (f64::from(width) * 0.5, -f64::from(height) * 0.5),
+                    (-f64::from(width) * 0.5, f64::from(height) * 0.5),
+                    (f64::from(width) * 0.5, f64::from(height) * 0.5),
+                ] {
+                    let (x, y) = rotate_vector(x, y, -f64::from(map.rotation));
+                    assert!(grid_left <= map.x + x && map.x + x <= grid_right);
+                    assert!(grid_top <= map.y + y && map.y + y <= grid_bottom);
+                }
+            }
         }
     }
 }

@@ -135,15 +135,18 @@ impl ShingleMap {
 
         let map_height = height.saturating_sub(FOOTER);
         let layout = tile_layout(map, width, map_height);
+        let (rotation_sin, rotation_cos) = f64::from(map.rotation).sin_cos();
 
         self.ring.write_shingle(
             MAP_ROOT,
-            Shingle::group(
-                layout.root_x as f32,
-                layout.root_y as f32,
+            Shingle::group_rotated(
+                width as f32 * 0.5,
+                map_height as f32 * 0.5,
                 0.0,
                 layout.scale as f32,
                 layout.scale as f32,
+                rotation_sin as f32,
+                rotation_cos as f32,
                 NO_PARENT,
             ),
         );
@@ -163,8 +166,12 @@ impl ShingleMap {
 
         for index in 0..new_visible {
             let tile = &layout.tiles[index];
-            let local_x = ((tile.tx - layout.anchor_tx) as f32) * TILE_PIXELS as f32;
-            let local_y = ((tile.ty - layout.anchor_ty) as f32) * TILE_PIXELS as f32;
+            // The root group is centered on the map pivot. Child coordinates
+            // are map pixels relative to that pivot and divided by the group
+            // scale, so the inherited rotation turns the entire tile grid
+            // around the geographic center without moving the footer root.
+            let local_x = (tile.tx as f64 * TILE_PIXELS * layout.scale - map.x) / layout.scale;
+            let local_y = (tile.ty as f64 * TILE_PIXELS * layout.scale - map.y) / layout.scale;
             self.slots[index] = TileSlot {
                 key: tile.key,
                 active: true,
@@ -175,8 +182,8 @@ impl ShingleMap {
                 self.ring.write_shingle(
                     tile_handle(index),
                     Shingle::textured(
-                        local_x,
-                        local_y,
+                        local_x as f32,
+                        local_y as f32,
                         0.10,
                         256.0,
                         256.0,
@@ -191,7 +198,15 @@ impl ShingleMap {
                 }
                 self.ring.write_shingle(
                     tile_handle(index),
-                    Shingle::rect(local_x, local_y, 0.10, 256.0, 256.0, PINK, MAP_ROOT.0),
+                    Shingle::rect(
+                        local_x as f32,
+                        local_y as f32,
+                        0.10,
+                        256.0,
+                        256.0,
+                        PINK,
+                        MAP_ROOT.0,
+                    ),
                 );
             }
         }

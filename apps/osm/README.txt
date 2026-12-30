@@ -1,8 +1,11 @@
 TRUEOS OSM demo
 
 Starts at 51.471336, 13.827807, zoom 17.
-TRUEOS: drag with the primary or middle button to pan. The wheel zooms around
-the pointer over the map (0..19). Each detent changes displayed zoom by 0.25,
+TRUEOS: drag with the primary button to pan. Hold the middle button and drag
+around the map center to rotate freely clockwise or counterclockwise. Q and E
+step the map counterclockwise and clockwise by 15 degrees. The wheel zooms
+around the pointer over the map (0..19). Each detent changes displayed zoom by
+0.25,
 including every detent in a batched event. Intermediate steps reuse the current
 tile level until the view is one full level away. Reversing unwinds local steps.
 The attribution footer stays fixed.
