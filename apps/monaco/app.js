@@ -166,7 +166,10 @@ function upgradeToMonaco() {
     fontFamily: "JetBrains Mono, Menlo, Consolas, monospace",
     fontSize: 14,
     lineHeight: 22,
-    minimap: { enabled: true },
+    // The minimap is a full text preview rendered through a separate canvas
+    // path. Keep the editor and its real scrollbar; the preview is a later
+    // optional feature for Hull.
+    minimap: { enabled: false },
     renderWhitespace: "selection",
     scrollBeyondLastLine: false,
     theme: dark ? "vs-dark" : "vs",
