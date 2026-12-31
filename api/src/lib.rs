@@ -23,6 +23,7 @@ pub use v::env;
 pub use v::varchive as archive;
 pub use v::vaudio as audio;
 pub use v::vclock as clock;
+pub use v::vfont as font;
 pub use v::vfs_async as async_fs;
 pub use v::vgpu;
 pub use v::vhyperv_mcp as hyperv_mcp;
