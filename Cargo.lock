@@ -3316,6 +3316,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "microfont"
+version = "8.5.0"
+
+[[package]]
 name = "mime"
 version = "0.3.17"
 
@@ -6837,6 +6841,8 @@ version = "0.1.0"
 dependencies = [
  "hashbrown 0.17.1",
  "infer",
+ "libm",
+ "microfont",
  "o1ui5",
  "serde",
  "serde_json",
