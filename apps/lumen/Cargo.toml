@@ -17,8 +17,8 @@ serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 sha2 = { version = "=0.10.9", default-features = false }
 tokio = { version = "=1.54.1", default-features = false, features = ["rt", "net", "time", "sync"] }
-trueos-lfm25-model = { path = "../../../TRUEOS/crates/trueos-lfm25-model" }
-trueos-lfm25-cpu = { path = "../../../TRUEOS/crates/trueos-lfm25-cpu" }
+trueos-lfm25-model = { path = "vendor/trueos-lfm25-model" }
+trueos-lfm25-cpu = { path = "vendor/trueos-lfm25-cpu" }
 trueos = { workspace = true, features = ["lifecycle-net", "spirit"] }
 
 [target.'cfg(any(target_os = "trueos", target_os = "zkvm"))'.dependencies]
