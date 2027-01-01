@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/741c7e7273e75ff7
-Reference source fingerprint: c80dbaae0f804d97c2000d850bf27a01663e5bbb268dff40c173586206ff0214
+API PRM trueos-blueprint-api/1/729acb238432753f
+Reference source fingerprint: fc20859ceb8ecfb2eea29748bfbcf83f679bf23020f751ed6cb2bd07f632c010
 
 
 # graphics
@@ -100,44 +100,7 @@ Declaration: src/bp_abi.rs:879
 
 extern "C" fn trueos_cabi_ui4_font_canvas(window_id: u32, font_id: u32, canvas_width: u32, canvas_height: u32, rows: *const TrueosUi4FontCanvasRow, row_count: usize) -> i32;
 
-Declaration: src/bp_abi.rs:2396
-
-
-## trueos_cabi_ui4_hull_image_release_v1
-
-extern "C" fn trueos_cabi_ui4_hull_image_release_v1(window_id: u32, ticket: u32) -> i32;
-
-Declaration: src/bp_abi.rs:1040
-
-
-## trueos_cabi_ui4_hull_image_request_v1
-
-extern "C" fn trueos_cabi_ui4_hull_image_request_v1(window_id: u32, url: *const u8, url_len: usize, cache_root: *const u8, cache_root_len: usize, page_host: *const u8, page_host_len: usize, width: u32, height: u32, generation: u64) -> i32;
-
-Declaration: src/bp_abi.rs:1023
-
-Queue an owner/window scoped image; positive result is the request ticket.
-
-
-## trueos_cabi_ui4_hull_image_reset_v1
-
-extern "C" fn trueos_cabi_ui4_hull_image_reset_v1(window_id: u32, generation: u64) -> i32;
-
-Declaration: src/bp_abi.rs:1041
-
-
-## trueos_cabi_ui4_hull_image_status_v1
-
-extern "C" fn trueos_cabi_ui4_hull_image_status_v1(window_id: u32, ticket: u32, out: *mut TrueosUi4HullImageInfoV1) -> i32;
-
-Declaration: src/bp_abi.rs:1035
-
-
-## trueos_cabi_ui4_hull_text_runs_v1
-
-extern "C" fn trueos_cabi_ui4_hull_text_runs_v1(window_id: u32, runs: *const TrueosUi4HullTextRunV1, run_count: usize) -> i32;
-
-Declaration: src/bp_abi.rs:1043
+Declaration: src/bp_abi.rs:2409
 
 
 ## trueos_cabi_ui4_scene_button_regions_v1
@@ -199,7 +162,7 @@ Declaration: src/bp_abi.rs:802
 
 extern "C" fn trueos_cabi_ui4_scene_font_metrics_v1(window: u32, font: u32, pixels: f32, out: *mut TrueosUi4FontMetricsV1) -> i32;
 
-Declaration: src/bp_abi.rs:2404
+Declaration: src/bp_abi.rs:2417
 
 
 ## trueos_cabi_ui4_scene_font_sprite_request_v1
@@ -265,13 +228,6 @@ Declaration: src/bp_abi.rs:704
 extern "C" fn trueos_cabi_ui4_scene_frame_open_streaming(x: i32, y: i32, width: u32, height: u32) -> u32;
 
 Declaration: src/bp_abi.rs:727
-
-
-## trueos_cabi_ui4_scene_frame_open_visual
-
-extern "C" fn trueos_cabi_ui4_scene_frame_open_visual(x: i32, y: i32, width: u32, height: u32, target_hz: u32) -> u32;
-
-Declaration: src/bp_abi.rs:733
 
 
 ## trueos_cabi_ui4_scene_frame_primary_activation
@@ -650,14 +606,14 @@ Declaration: src/bp_abi.rs:962
 
 extern "C" fn trueos_cabi_ui4_shell2_font_scale_steps_v1(out: *mut TrueosUi4Shell2FontScaleStep, out_cap: usize) -> isize;
 
-Declaration: src/bp_abi.rs:2373
+Declaration: src/bp_abi.rs:2386
 
 
 ## trueos_cabi_ui4_solara_font_sizes
 
 extern "C" fn trueos_cabi_ui4_solara_font_sizes(out: *mut TrueosUi4SolaraFontSize, out_cap: usize) -> isize;
 
-Declaration: src/bp_abi.rs:2369
+Declaration: src/bp_abi.rs:2382
 
 
 ## trueos_cabi_ui4_solara_frame_begin
@@ -699,14 +655,51 @@ Declaration: src/bp_abi.rs:827
 
 extern "C" fn trueos_cabi_ui4_solara_text_rows(window_id: u32, font_id: u32, native_scale: u32, dst_x: i32, dst_y: i32, rgba: u32, rows: *const TrueosUi4SolaraTextRow, row_count: usize) -> i32;
 
-Declaration: src/bp_abi.rs:2377
+Declaration: src/bp_abi.rs:2390
 
 
 ## trueos_cabi_ui4_solara_text_scene
 
 extern "C" fn trueos_cabi_ui4_solara_text_scene(window_id: u32, font_id: u32, viewport_width: u32, viewport_height: u32, rgba: u32, rows: *const TrueosUi4SolaraSceneTextRow, row_count: usize) -> i32;
 
-Declaration: src/bp_abi.rs:2387
+Declaration: src/bp_abi.rs:2400
+
+
+## trueos_cabi_ui4_surf_image_release_v1
+
+extern "C" fn trueos_cabi_ui4_surf_image_release_v1(window_id: u32, ticket: u32) -> i32;
+
+Declaration: src/bp_abi.rs:1040
+
+
+## trueos_cabi_ui4_surf_image_request_v1
+
+extern "C" fn trueos_cabi_ui4_surf_image_request_v1(window_id: u32, url: *const u8, url_len: usize, cache_root: *const u8, cache_root_len: usize, page_host: *const u8, page_host_len: usize, width: u32, height: u32, generation: u64) -> i32;
+
+Declaration: src/bp_abi.rs:1023
+
+Queue an owner/window scoped image; positive result is the request ticket.
+
+
+## trueos_cabi_ui4_surf_image_reset_v1
+
+extern "C" fn trueos_cabi_ui4_surf_image_reset_v1(window_id: u32, generation: u64) -> i32;
+
+Declaration: src/bp_abi.rs:1041
+
+
+## trueos_cabi_ui4_surf_image_status_v1
+
+extern "C" fn trueos_cabi_ui4_surf_image_status_v1(window_id: u32, ticket: u32, out: *mut TrueosUi4SurfImageInfoV1) -> i32;
+
+Declaration: src/bp_abi.rs:1035
+
+
+## trueos_cabi_ui4_surf_text_runs_v1
+
+extern "C" fn trueos_cabi_ui4_surf_text_runs_v1(window_id: u32, runs: *const TrueosUi4SurfTextRunV1, run_count: usize) -> i32;
+
+Declaration: src/bp_abi.rs:1043
 
 
 ## trueos_cabi_ui4_winit_frame_open_scaled_v1
@@ -727,161 +720,161 @@ Declaration: src/bp_abi.rs:711
 
 extern "C" fn trueos_cabi_vgpu_buffer_create(device: u64, bytes: usize, usage: u32, out_buffer: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1527
+Declaration: src/bp_abi.rs:1533
 
 
 ## trueos_cabi_vgpu_buffer_destroy
 
 extern "C" fn trueos_cabi_vgpu_buffer_destroy(device: u64, buffer: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1533
+Declaration: src/bp_abi.rs:1539
 
 
 ## trueos_cabi_vgpu_buffer_info
 
 extern "C" fn trueos_cabi_vgpu_buffer_info(device: u64, buffer: u64, out_info: *mut crate::vgpu::BufferInfo) -> i32;
 
-Declaration: src/bp_abi.rs:1548
+Declaration: src/bp_abi.rs:1554
 
 
 ## trueos_cabi_vgpu_buffer_read
 
 extern "C" fn trueos_cabi_vgpu_buffer_read(device: u64, buffer: u64, offset: usize, out: *mut u8, out_len: usize) -> isize;
 
-Declaration: src/bp_abi.rs:1541
+Declaration: src/bp_abi.rs:1547
 
 
 ## trueos_cabi_vgpu_buffer_write
 
 extern "C" fn trueos_cabi_vgpu_buffer_write(device: u64, buffer: u64, offset: usize, data: *const u8, data_len: usize) -> isize;
 
-Declaration: src/bp_abi.rs:1534
+Declaration: src/bp_abi.rs:1540
 
 
 ## trueos_cabi_vgpu_close
 
 extern "C" fn trueos_cabi_vgpu_close(device: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1520
+Declaration: src/bp_abi.rs:1526
 
 
 ## trueos_cabi_vgpu_cloud_frame_submit
 
 extern "C" fn trueos_cabi_vgpu_cloud_frame_submit(device: u64, queue: u64, submit: *const crate::vgpu::CloudFrameSubmit, out_telemetry: *mut crate::vgpu::CloudFrameTelemetry) -> i32;
 
-Declaration: src/bp_abi.rs:2494
+Declaration: src/bp_abi.rs:2507
 
 
 ## trueos_cabi_vgpu_cloud_work_graph_create
 
 extern "C" fn trueos_cabi_vgpu_cloud_work_graph_create(device: u64, descriptor: *const crate::vgpu::CloudWorkGraphDescriptor, out_graph: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:2488
+Declaration: src/bp_abi.rs:2501
 
 
 ## trueos_cabi_vgpu_cloud_work_graph_destroy
 
 extern "C" fn trueos_cabi_vgpu_cloud_work_graph_destroy(device: u64, graph: u64) -> i32;
 
-Declaration: src/bp_abi.rs:2493
+Declaration: src/bp_abi.rs:2506
 
 
 ## trueos_cabi_vgpu_device_diagnostics
 
 extern "C" fn trueos_cabi_vgpu_device_diagnostics(device: u64, out: *mut crate::vgpu::DeviceDiagnostics) -> i32;
 
-Declaration: src/bp_abi.rs:1523
+Declaration: src/bp_abi.rs:1529
 
 
 ## trueos_cabi_vgpu_device_info
 
 extern "C" fn trueos_cabi_vgpu_device_info(device: u64, out_info: *mut crate::vgpu::DeviceInfo) -> i32;
 
-Declaration: src/bp_abi.rs:1521
+Declaration: src/bp_abi.rs:1527
 
 
 ## trueos_cabi_vgpu_emomodel_live_skin_create_v1
 
 extern "C" fn trueos_cabi_vgpu_emomodel_live_skin_create_v1(device: u64, window: u32, staging: u64, bind_bytes: u32, joint_count: u32, vertex_capacity: u32, index_capacity: u32) -> i32;
 
-Declaration: src/bp_abi.rs:1594
+Declaration: src/bp_abi.rs:1600
 
 
 ## trueos_cabi_vgpu_emomodel_live_skin_submit_v1
 
 extern "C" fn trueos_cabi_vgpu_emomodel_live_skin_submit_v1(device: u64, queue: u64, draw: *const crate::vgpu::IndexedDraw, palette: *const u8, palette_bytes: usize, view_projection: *const f32, out: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1603
+Declaration: src/bp_abi.rs:1609
 
 
 ## trueos_cabi_vgpu_emomodel_skin_create_v1
 
 extern "C" fn trueos_cabi_vgpu_emomodel_skin_create_v1(device: u64, window: u32, staging: u64, bind_bytes: u32, index_count: u32, width: u32, joint_count: u32) -> i32;
 
-Declaration: src/bp_abi.rs:1612
+Declaration: src/bp_abi.rs:1618
 
 
 ## trueos_cabi_vgpu_emomodel_skin_destroy_v1
 
 extern "C" fn trueos_cabi_vgpu_emomodel_skin_destroy_v1(device: u64, window: u32) -> i32;
 
-Declaration: src/bp_abi.rs:1630
+Declaration: src/bp_abi.rs:1636
 
 
 ## trueos_cabi_vgpu_emomodel_skin_submit_v1
 
 extern "C" fn trueos_cabi_vgpu_emomodel_skin_submit_v1(device: u64, queue: u64, surface: u64, palette: *const u8, palette_bytes: usize, frame: *const f32, out: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1621
+Declaration: src/bp_abi.rs:1627
 
 
 ## trueos_cabi_vgpu_flux_batch_poll_v1
 
 extern "C" fn trueos_cabi_vgpu_flux_batch_poll_v1(device: u64, req: *const crate::vgpu::FluxBatchPollV1, out_status: *mut u32) -> i32;
 
-Declaration: src/bp_abi.rs:1515
+Declaration: src/bp_abi.rs:1521
 
 
 ## trueos_cabi_vgpu_flux_batch_submit_v1
 
 extern "C" fn trueos_cabi_vgpu_flux_batch_submit_v1(device: u64, req: *const crate::vgpu::FluxBatchSubmitV1, descs: *const crate::vgpu::FluxComputeDescV1, out_seq: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1509
+Declaration: src/bp_abi.rs:1515
 
 
 ## trueos_cabi_vgpu_flux_conv3x3_f16_v1
 
 extern "C" fn trueos_cabi_vgpu_flux_conv3x3_f16_v1(device: u64, req: *const crate::vgpu::FluxConv3x3F16V1) -> i32;
 
-Declaration: src/bp_abi.rs:1505
+Declaration: src/bp_abi.rs:1511
 
 
 ## trueos_cabi_vgpu_flux_flash_attn_f32_v1
 
 extern "C" fn trueos_cabi_vgpu_flux_flash_attn_f32_v1(device: u64, req: *const crate::vgpu::FluxFlashAttnF32V1) -> i32;
 
-Declaration: src/bp_abi.rs:1497
+Declaration: src/bp_abi.rs:1503
 
 
 ## trueos_cabi_vgpu_flux_q8_matmul_dp4a_v1
 
 extern "C" fn trueos_cabi_vgpu_flux_q8_matmul_dp4a_v1(device: u64, req: *const crate::vgpu::FluxQ8MatmulDp4aV1) -> i32;
 
-Declaration: src/bp_abi.rs:1501
+Declaration: src/bp_abi.rs:1507
 
 
 ## trueos_cabi_vgpu_offscreen_indexed_batch_v1
 
 extern "C" fn trueos_cabi_vgpu_offscreen_indexed_batch_v1(device: u64, queue: u64, request: *const crate::vgpu::OffscreenIndexedBatchV1, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1561
+Declaration: src/bp_abi.rs:1567
 
 
 ## trueos_cabi_vgpu_offscreen_indexed_draw_v1
 
 extern "C" fn trueos_cabi_vgpu_offscreen_indexed_draw_v1(device: u64, queue: u64, request: *const crate::vgpu::OffscreenIndexedDrawV1, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1554
+Declaration: src/bp_abi.rs:1560
 
 Render a textured triangle list with depth testing into a private RGBA8 readback.
 
@@ -890,77 +883,77 @@ Render a textured triangle list with depth testing into a private RGBA8 readback
 
 extern "C" fn trueos_cabi_vgpu_open(requested_caps: u64, out_device: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1488
+Declaration: src/bp_abi.rs:1494
 
 
 ## trueos_cabi_vgpu_queue_create
 
 extern "C" fn trueos_cabi_vgpu_queue_create(device: u64, class: u32, out_queue: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1704
+Declaration: src/bp_abi.rs:1716
 
 
 ## trueos_cabi_vgpu_queue_destroy
 
 extern "C" fn trueos_cabi_vgpu_queue_destroy(device: u64, queue: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1705
+Declaration: src/bp_abi.rs:1717
 
 
 ## trueos_cabi_vgpu_render_pipeline_create
 
 extern "C" fn trueos_cabi_vgpu_render_pipeline_create(device: u64, shader: u64, vertex_stride: u32, position_offset: u32, out_pipeline: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1586
+Declaration: src/bp_abi.rs:1592
 
 
 ## trueos_cabi_vgpu_render_pipeline_destroy
 
 extern "C" fn trueos_cabi_vgpu_render_pipeline_destroy(device: u64, pipeline: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1593
+Declaration: src/bp_abi.rs:1599
 
 
 ## trueos_cabi_vgpu_retained_frame_submit
 
 extern "C" fn trueos_cabi_vgpu_retained_frame_submit(device: u64, queue: u64, submit: *const crate::vgpu::RetainedFrameSubmit, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1661
+Declaration: src/bp_abi.rs:1673
 
 
 ## trueos_cabi_vgpu_retained_frame_submit_v2
 
 extern "C" fn trueos_cabi_vgpu_retained_frame_submit_v2(device: u64, queue: u64, submit: *const crate::vgpu::RetainedFrameSubmitV2, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1667
+Declaration: src/bp_abi.rs:1679
 
 
 ## trueos_cabi_vgpu_retained_frame_submit_v3
 
 extern "C" fn trueos_cabi_vgpu_retained_frame_submit_v3(device: u64, queue: u64, submit: *const crate::vgpu::RetainedFrameSubmitV3, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1673
+Declaration: src/bp_abi.rs:1685
 
 
 ## trueos_cabi_vgpu_retained_frame_submit_v4
 
 extern "C" fn trueos_cabi_vgpu_retained_frame_submit_v4(device: u64, queue: u64, submit: *const crate::vgpu::RetainedFrameSubmitV4, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1679
+Declaration: src/bp_abi.rs:1691
 
 
 ## trueos_cabi_vgpu_retained_mesh_create
 
 extern "C" fn trueos_cabi_vgpu_retained_mesh_create(device: u64, descriptor: *const crate::vgpu::RetainedMeshDescriptor, out_mesh: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1655
+Declaration: src/bp_abi.rs:1667
 
 
 ## trueos_cabi_vgpu_retained_mesh_destroy
 
 extern "C" fn trueos_cabi_vgpu_retained_mesh_destroy(device: u64, mesh: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1660
+Declaration: src/bp_abi.rs:1672
 
 
 ## trueos_cabi_vgpu_retained_textured_frame_v1
@@ -974,109 +967,116 @@ Declaration: src/bp_abi.rs:778
 
 extern "C" fn trueos_cabi_vgpu_scalar_f32_v1(device: u64, code: u64, bytes: usize, a: f32, b: f32, out: *mut f32) -> i32;
 
-Declaration: src/bp_abi.rs:1489
+Declaration: src/bp_abi.rs:1495
 
 
 ## trueos_cabi_vgpu_shader_module_create
 
 extern "C" fn trueos_cabi_vgpu_shader_module_create(device: u64, package_digest: u64, out_shader: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1580
+Declaration: src/bp_abi.rs:1586
 
 
 ## trueos_cabi_vgpu_shader_module_destroy
 
 extern "C" fn trueos_cabi_vgpu_shader_module_destroy(device: u64, shader: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1585
+Declaration: src/bp_abi.rs:1591
 
 
 ## trueos_cabi_vgpu_submit_control_nop
 
 extern "C" fn trueos_cabi_vgpu_submit_control_nop(device: u64, queue: u64, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1706
+Declaration: src/bp_abi.rs:1718
 
 
 ## trueos_cabi_vgpu_timeline
 
 extern "C" fn trueos_cabi_vgpu_timeline(device: u64, queue: u64, out_status: *mut crate::vgpu::TimelineStatus) -> i32;
 
-Declaration: src/bp_abi.rs:1711
+Declaration: src/bp_abi.rs:1723
 
 
 ## trueos_cabi_vgpu_ui4_indexed_batch_submit
 
 extern "C" fn trueos_cabi_vgpu_ui4_indexed_batch_submit(device: u64, queue: u64, batch: *const crate::vgpu::IndexedDrawBatch, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1637
+Declaration: src/bp_abi.rs:1643
 
 
 ## trueos_cabi_vgpu_ui4_indexed_batch_submit_v2
 
 extern "C" fn trueos_cabi_vgpu_ui4_indexed_batch_submit_v2(device: u64, queue: u64, batch: *const crate::vgpu::IndexedDrawBatchV2, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1643
+Declaration: src/bp_abi.rs:1649
 
 
 ## trueos_cabi_vgpu_ui4_indexed_submit
 
 extern "C" fn trueos_cabi_vgpu_ui4_indexed_submit(device: u64, queue: u64, draw: *const crate::vgpu::IndexedDraw, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1631
+Declaration: src/bp_abi.rs:1637
 
 
 ## trueos_cabi_vgpu_ui4_prepared_raster_batch_v1
 
 extern "C" fn trueos_cabi_vgpu_ui4_prepared_raster_batch_v1(device: u64, queue: u64, batch: *const crate::vgpu::PreparedRasterBatchV1, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1649
+Declaration: src/bp_abi.rs:1661
+
+
+## trueos_cabi_vgpu_ui4_shingle_floor_submit_v2
+
+extern "C" fn trueos_cabi_vgpu_ui4_shingle_floor_submit_v2(device: u64, queue: u64, request: *const crate::vgpu::ShingleFloorSubmitRequestV2, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
+
+Declaration: src/bp_abi.rs:1655
 
 
 ## trueos_cabi_vgpu_ui4_surface_acquire
 
 extern "C" fn trueos_cabi_vgpu_ui4_surface_acquire(device: u64, window_id: u32, out: *mut crate::vgpu::SurfaceInfo) -> i32;
 
-Declaration: src/bp_abi.rs:1567
+Declaration: src/bp_abi.rs:1573
 
 
 ## trueos_cabi_vgpu_ui4_surface_clear_submit
 
 extern "C" fn trueos_cabi_vgpu_ui4_surface_clear_submit(device: u64, queue: u64, surface: u64, rgba8_srgb: u32, out_point: *mut crate::vgpu::TimelinePoint) -> i32;
 
-Declaration: src/bp_abi.rs:1573
+Declaration: src/bp_abi.rs:1579
 
 
 ## trueos_cabi_vgpu_ui4_surface_discard
 
 extern "C" fn trueos_cabi_vgpu_ui4_surface_discard(device: u64, surface: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1572
+Declaration: src/bp_abi.rs:1578
 
 
 ## trueos_cabi_vgpu_vvideo_create
 
 extern "C" fn trueos_cabi_vgpu_vvideo_create(device: u64, guest_va: u64, bytes: usize, usage: u32, out_buffer: *mut u64) -> i32;
 
-Declaration: src/bp_abi.rs:1685
+Declaration: src/bp_abi.rs:1697
 
 
 ## trueos_cabi_vgpu_vvideo_flush
 
 extern "C" fn trueos_cabi_vgpu_vvideo_flush(device: u64, buffer: u64, offset: usize, bytes: usize) -> i32;
 
-Declaration: src/bp_abi.rs:1692
+Declaration: src/bp_abi.rs:1704
 
 
 ## trueos_cabi_vgpu_vvideo_invalidate
 
 extern "C" fn trueos_cabi_vgpu_vvideo_invalidate(device: u64, buffer: u64, offset: usize, bytes: usize) -> i32;
 
-Declaration: src/bp_abi.rs:1698
+Declaration: src/bp_abi.rs:1710
 
 
 ## trueos_cabi_vgpu_wait
 
 extern "C" fn trueos_cabi_vgpu_wait(device: u64, queue: u64, value: u64) -> i32;
 
-Declaration: src/bp_abi.rs:1716
+Declaration: src/bp_abi.rs:1728

@@ -29,7 +29,7 @@ impl Doc {
         self.check(page)?;
         self.inner.to_markdown(page, &ConversionOptions::default()).map_err(e)
     }
-    /// Self-contained HTML for one page, for the Hull renderer.
+    /// Self-contained HTML for one page, for the Surf renderer.
     pub fn html(&self, page: usize, layout: bool) -> Result<String, String> {
         self.check(page)?;
         let o = ConversionOptions { preserve_layout: layout, ..Default::default() };

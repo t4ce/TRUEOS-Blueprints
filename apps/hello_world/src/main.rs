@@ -71,8 +71,8 @@ struct QuadrantLaunch {
 
 const QUADRANT_LAUNCHES: [QuadrantLaunch; 4] = [
     QuadrantLaunch {
-        label: "hello-quad-hull",
-        app_id: "hull",
+        label: "hello-quad-surf",
+        app_id: "surf",
         corner: DockCorner::TopLeft,
         x_quarter: 0,
         y_quarter: 0,

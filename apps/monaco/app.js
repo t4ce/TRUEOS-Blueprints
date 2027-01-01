@@ -168,7 +168,7 @@ function upgradeToMonaco() {
     lineHeight: 22,
     // The minimap is a full text preview rendered through a separate canvas
     // path. Keep the editor and its real scrollbar; the preview is a later
-    // optional feature for Hull.
+    // optional feature for Surf.
     minimap: { enabled: false },
     renderWhitespace: "selection",
     scrollBeyondLastLine: false,

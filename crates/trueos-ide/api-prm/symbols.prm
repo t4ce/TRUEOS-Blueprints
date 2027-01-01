@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/741c7e7273e75ff7
-Reference source fingerprint: c80dbaae0f804d97c2000d850bf27a01663e5bbb268dff40c173586206ff0214
+API PRM trueos-blueprint-api/1/729acb238432753f
+Reference source fingerprint: fc20859ceb8ecfb2eea29748bfbcf83f679bf23020f751ed6cb2bd07f632c010
 
 # C ABI symbol lookup
 sys_alloc_aligned -> memory.prm
@@ -68,7 +68,6 @@ trueos_cabi_blueprint_launch_script_v1 -> lifecycle.prm
 trueos_cabi_blueprint_return_to_cli -> lifecycle.prm
 trueos_cabi_blueprint_shutdown -> lifecycle.prm
 trueos_cabi_blueprint_stop_control_v1 -> lifecycle.prm
-trueos_cabi_blueprint_terminal_lease_current_v1 -> terminal.prm
 trueos_cabi_blueprint_terminal_lease_poll_reentry_v1 -> terminal.prm
 trueos_cabi_blueprint_terminal_lease_release_v1 -> terminal.prm
 trueos_cabi_blueprint_terminal_surface_snapshot_v1 -> terminal.prm
@@ -119,6 +118,15 @@ trueos_cabi_hid_mouse_read -> services.prm
 trueos_cabi_hid_tablet_read -> services.prm
 trueos_cabi_http_audio_clip_submit_v1 -> services.prm
 trueos_cabi_http_audio_stream_v1 -> services.prm
+trueos_cabi_hyperv_mcp_kill_app -> services.prm
+trueos_cabi_hyperv_mcp_pause_app -> services.prm
+trueos_cabi_hyperv_mcp_probe -> services.prm
+trueos_cabi_hyperv_mcp_publish_online_apps_v1 -> services.prm
+trueos_cabi_hyperv_mcp_refresh_apps -> services.prm
+trueos_cabi_hyperv_mcp_resume_app -> services.prm
+trueos_cabi_hyperv_mcp_start_app -> services.prm
+trueos_cabi_hyperv_mcp_start_app_in_window -> services.prm
+trueos_cabi_hyperv_mcp_stop_app -> services.prm
 trueos_cabi_image_source_info -> services.prm
 trueos_cabi_image_source_read -> services.prm
 trueos_cabi_img_open_v1 -> services.prm
@@ -189,6 +197,11 @@ trueos_cabi_net_fetch_post_json_start_with_timeout -> services.prm
 trueos_cabi_net_fetch_result -> services.prm
 trueos_cabi_net_fetch_start -> services.prm
 trueos_cabi_net_fetch_wait -> services.prm
+trueos_cabi_net_http_request_body_v1 -> services.prm
+trueos_cabi_net_http_request_discard_v1 -> services.prm
+trueos_cabi_net_http_request_head_v1 -> services.prm
+trueos_cabi_net_http_request_read_v1 -> services.prm
+trueos_cabi_net_http_request_start_v1 -> services.prm
 trueos_cabi_net_prewarm_url_start -> services.prm
 trueos_cabi_ntp_current_unix_seconds -> services.prm
 trueos_cabi_ntp_kernel_date_day_month_year -> services.prm
@@ -202,12 +215,9 @@ trueos_cabi_shell3_session_read_v1 -> terminal.prm
 trueos_cabi_shell3_session_write_v1 -> terminal.prm
 trueos_cabi_shell3_window_v1 -> services.prm
 trueos_cabi_shell_attached_observe_v1 -> terminal.prm
-trueos_cabi_shell_attached_read_byte -> terminal.prm
-trueos_cabi_shell_attached_read_v1 -> terminal.prm
 trueos_cabi_shell_attached_retarget_slot -> terminal.prm
 trueos_cabi_shell_attached_wait_after_v1 -> terminal.prm
 trueos_cabi_shell_attached_wake_v1 -> terminal.prm
-trueos_cabi_shell_attached_write -> terminal.prm
 trueos_cabi_sleep_ms -> lifecycle.prm
 trueos_cabi_smtp_configure_account -> services.prm
 trueos_cabi_smtp_discard -> services.prm
@@ -234,6 +244,7 @@ trueos_cabi_spirit_move -> services.prm
 trueos_cabi_spirit_response_present -> services.prm
 trueos_cabi_spirit_text_present_silent -> services.prm
 trueos_cabi_stdio_is_terminal_v1 -> terminal.prm
+trueos_cabi_surf_mcp_list_v1 -> services.prm
 trueos_cabi_thread_available_parallelism -> lifecycle.prm
 trueos_cabi_thread_configure_placement_v1 -> lifecycle.prm
 trueos_cabi_thread_current_id -> lifecycle.prm
@@ -271,11 +282,6 @@ trueos_cabi_ui4_drag_begin_v1 -> graphics.prm
 trueos_cabi_ui4_drag_cancel_v1 -> graphics.prm
 trueos_cabi_ui4_drag_take_v1 -> graphics.prm
 trueos_cabi_ui4_font_canvas -> graphics.prm
-trueos_cabi_ui4_hull_image_release_v1 -> graphics.prm
-trueos_cabi_ui4_hull_image_request_v1 -> graphics.prm
-trueos_cabi_ui4_hull_image_reset_v1 -> graphics.prm
-trueos_cabi_ui4_hull_image_status_v1 -> graphics.prm
-trueos_cabi_ui4_hull_text_runs_v1 -> graphics.prm
 trueos_cabi_ui4_scene_button_regions_v1 -> graphics.prm
 trueos_cabi_ui4_scene_collapse_v1 -> graphics.prm
 trueos_cabi_ui4_scene_compute_frame_publish -> graphics.prm
@@ -293,7 +299,6 @@ trueos_cabi_ui4_scene_frame_max_extent_v1 -> graphics.prm
 trueos_cabi_ui4_scene_frame_open_immutable -> graphics.prm
 trueos_cabi_ui4_scene_frame_open_layered_v1 -> graphics.prm
 trueos_cabi_ui4_scene_frame_open_streaming -> graphics.prm
-trueos_cabi_ui4_scene_frame_open_visual -> graphics.prm
 trueos_cabi_ui4_scene_frame_primary_activation -> graphics.prm
 trueos_cabi_ui4_scene_frame_publish_tracked_v1 -> graphics.prm
 trueos_cabi_ui4_scene_frame_resize -> graphics.prm
@@ -353,6 +358,11 @@ trueos_cabi_ui4_solara_frame_open -> graphics.prm
 trueos_cabi_ui4_solara_frame_publish -> graphics.prm
 trueos_cabi_ui4_solara_text_rows -> graphics.prm
 trueos_cabi_ui4_solara_text_scene -> graphics.prm
+trueos_cabi_ui4_surf_image_release_v1 -> graphics.prm
+trueos_cabi_ui4_surf_image_request_v1 -> graphics.prm
+trueos_cabi_ui4_surf_image_reset_v1 -> graphics.prm
+trueos_cabi_ui4_surf_image_status_v1 -> graphics.prm
+trueos_cabi_ui4_surf_text_runs_v1 -> graphics.prm
 trueos_cabi_ui4_winit_frame_open_scaled_v1 -> graphics.prm
 trueos_cabi_ui4_winit_frame_open_v1 -> graphics.prm
 trueos_cabi_vgpu_buffer_create -> graphics.prm
@@ -399,6 +409,7 @@ trueos_cabi_vgpu_ui4_indexed_batch_submit -> graphics.prm
 trueos_cabi_vgpu_ui4_indexed_batch_submit_v2 -> graphics.prm
 trueos_cabi_vgpu_ui4_indexed_submit -> graphics.prm
 trueos_cabi_vgpu_ui4_prepared_raster_batch_v1 -> graphics.prm
+trueos_cabi_vgpu_ui4_shingle_floor_submit_v2 -> graphics.prm
 trueos_cabi_vgpu_ui4_surface_acquire -> graphics.prm
 trueos_cabi_vgpu_ui4_surface_clear_submit -> graphics.prm
 trueos_cabi_vgpu_ui4_surface_discard -> graphics.prm

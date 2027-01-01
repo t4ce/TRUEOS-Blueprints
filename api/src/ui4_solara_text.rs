@@ -1876,7 +1876,7 @@ impl Frame {
         }
         let runs: Vec<_> = rows
             .iter()
-            .map(|row| v::bp_abi::TrueosUi4HullTextRunV1 {
+            .map(|row| v::bp_abi::TrueosUi4SurfTextRunV1 {
                 text: row.text.as_ptr(),
                 text_len: row.text.len(),
                 x: row.x,
@@ -1889,7 +1889,7 @@ impl Frame {
             .collect();
         let _ = font;
         status(unsafe {
-            v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
+            v::bp_abi::trueos_cabi_ui4_surf_text_runs_v1(
                 self.window_id,
                 runs.as_ptr(),
                 runs.len(),
@@ -2023,7 +2023,7 @@ impl Frame {
     ) -> Result<(), Error> {
         let runs: Vec<_> = rows
             .iter()
-            .map(|row| v::bp_abi::TrueosUi4HullTextRunV1 {
+            .map(|row| v::bp_abi::TrueosUi4SurfTextRunV1 {
                 text: row.text.as_ptr(),
                 text_len: row.text.len(),
                 x: row.x,
@@ -2036,7 +2036,7 @@ impl Frame {
             .collect();
         let _ = (font, canvas);
         status(unsafe {
-            v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
+            v::bp_abi::trueos_cabi_ui4_surf_text_runs_v1(
                 self.window_id,
                 runs.as_ptr(),
                 runs.len(),
@@ -2127,7 +2127,7 @@ impl Frame {
         }
         let runs: Vec<_> = rows
             .iter()
-            .map(|row| v::bp_abi::TrueosUi4HullTextRunV1 {
+            .map(|row| v::bp_abi::TrueosUi4SurfTextRunV1 {
                 text: row.text.as_ptr(),
                 text_len: row.text.len(),
                 x: row.x,
@@ -2140,7 +2140,7 @@ impl Frame {
             .collect();
         let _ = font;
         status(unsafe {
-            v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
+            v::bp_abi::trueos_cabi_ui4_surf_text_runs_v1(
                 self.window_id,
                 runs.as_ptr(),
                 runs.len(),

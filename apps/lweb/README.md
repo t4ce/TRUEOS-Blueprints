@@ -12,8 +12,8 @@ From `apps/lweb`:
 cargo run --locked --target x86_64-unknown-linux-gnu
 ```
 
-Open `http://127.0.0.1:8787/` in Hull or another browser. The listener binds only
-to IPv4 loopback, using an explicit port accepted by Hull's local resource loader.
+Open `http://127.0.0.1:8787/` in Surf or another browser. The listener binds only
+to IPv4 loopback, using an explicit port accepted by Surf's local resource loader.
 On TRUEOS it uses the same native network runtime as Frog and remains an app in
 `apps.json`; it is not a buildin. Close the Blueprint to stop the server.
 
@@ -32,15 +32,15 @@ sample link, without silently replacing the forecast with sample data. API URLs
 and raw upstream errors are not rendered. The existing Frog credentials and TLS
 configuration are inherited; lweb does not add another provider or API key.
 
-## Hull layout and icons
+## Surf layout and icons
 
-The local stylesheet uses Hull's existing block/flex layout, basic selectors,
+The local stylesheet uses Surf's existing block/flex layout, basic selectors,
 colors, padding, and rounded corners. It needs no framework adaptation. The
-semantic HTML forecast table uses explicit flex column widths because Hull does
-not implement browser table layout. Font sizes account for Hull's 2x page text
+semantic HTML forecast table uses explicit flex column widths because Surf does
+not implement browser table layout. Font sizes account for Surf's 2x page text
 scale. Long summaries wrap and rows grow with their content. The page canvas
 uses `rgba(237, 242, 240, 0.5)` for a 50% background tint; text, weather icons,
-and panels retain their own opacity. This requires Hull's alpha-preserving canvas
+and panels retain their own opacity. This requires Surf's alpha-preserving canvas
 renderer; it does not change the opacity of the entire UI4 window.
 
 Ten weather icons were recovered from the old Frog assets in local Git history.

@@ -7,7 +7,7 @@ mod tui;
 use std::{fs, io, process::ExitCode};
 
 const USAGE: &str = "pdfox [command]   (no command: file picker + viewer)
-  html <file> [-o out.html] [--page N] [--layout]   PDF -> HTML (for Hull)
+  html <file> [-o out.html] [--page N] [--layout]   PDF -> HTML (for Surf)
   text|markdown <file> [--page N]
   info <file>
   search <file> <pattern>

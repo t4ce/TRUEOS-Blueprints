@@ -1,5 +1,5 @@
-API PRM trueos-blueprint-api/1/741c7e7273e75ff7
-Reference source fingerprint: c80dbaae0f804d97c2000d850bf27a01663e5bbb268dff40c173586206ff0214
+API PRM trueos-blueprint-api/1/729acb238432753f
+Reference source fingerprint: fc20859ceb8ecfb2eea29748bfbcf83f679bf23020f751ed6cb2bd07f632c010
 
 # Public C ABI data layouts
 Fields are in repr(C) order. This is not a packed serialization: honor native alignment, pointers, padding and array lengths. Raw-pointer mutability indicates direction; explicit lengths remain authoritative. Numeric byte offsets are not synthesized by rustdoc.
@@ -215,7 +215,7 @@ struct GamepadControlCommand {
   left_trigger: u16,
   right_trigger: u16,
 }
-Declaration: src/bp_abi.rs:2064
+Declaration: src/bp_abi.rs:2077
 
 ## GamepadControlDeviceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -225,7 +225,7 @@ struct GamepadControlDeviceInfo {
   slot_id: u32,
   reserved: u32,
 }
-Declaration: src/bp_abi.rs:2056
+Declaration: src/bp_abi.rs:2069
 
 ## GamepadControlSnapshot
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -242,7 +242,7 @@ struct GamepadControlSnapshot {
   left_trigger: u16,
   right_trigger: u16,
 }
-Declaration: src/bp_abi.rs:2082
+Declaration: src/bp_abi.rs:2095
 
 ## IndexedBatchDraw
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -342,7 +342,7 @@ struct KeyboardControlCommand {
   key_code: u16,
   reserved1: u16,
 }
-Declaration: src/bp_abi.rs:2043
+Declaration: src/bp_abi.rs:2056
 
 ## KeyboardControlDeviceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -352,7 +352,7 @@ struct KeyboardControlDeviceInfo {
   slot_id: u32,
   reserved: u32,
 }
-Declaration: src/bp_abi.rs:2035
+Declaration: src/bp_abi.rs:2048
 
 ## MouseMotionCommand
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -374,7 +374,7 @@ struct MouseMotionCommand {
   wheel: i16,
   reserved: u16,
 }
-Declaration: src/bp_abi.rs:2015
+Declaration: src/bp_abi.rs:2028
 
 ## MouseMotionCursorInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -384,7 +384,7 @@ struct MouseMotionCursorInfo {
   slot_id: u32,
   reserved: u32,
 }
-Declaration: src/bp_abi.rs:2007
+Declaration: src/bp_abi.rs:2020
 
 ## OffscreenIndexedBatchV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -623,6 +623,34 @@ struct RetainedTransformSeed {
 }
 Declaration: src/vgpu.rs:736
 
+## ShingleFloorSubmitRequestV2
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+Wire request used by the public V2 shingle-floor vGPU grant with an
+optional linear RGBA8 page atlas.
+struct ShingleFloorSubmitRequestV2 {
+  surface: u64,
+  slab_buffer: u64,
+  atlas_buffer: u64,
+  shader_package_digest: u64,
+  slab_generation: u8,
+  reserved: [u8; 7],
+  slab_byte_offset: u64,
+  slab_byte_length: u64,
+  active_count: u32,
+  capacity: u32,
+  atlas_byte_offset: u64,
+  atlas_byte_length: u64,
+  view_proj: [[f32; 4]; 4],
+  viewport: [f32; 2],
+  time_sec: f32,
+  push_shingle_count: u32,
+  atlas_page_width: u32,
+  atlas_page_height: u32,
+  atlas_page_count: u32,
+  atlas_flags: u32,
+}
+Declaration: src/vgpu.rs:2050
+
 ## SurfaceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
 
@@ -705,7 +733,7 @@ struct TrueosHidCursorEvent {
   y: f64,
   flags: u32,
 }
-Declaration: src/bp_abi.rs:2199
+Declaration: src/bp_abi.rs:2212
 
 ## TrueosHidHutKeyboardState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -724,7 +752,7 @@ struct TrueosHidHutKeyboardState {
   key_down_bits: [u32; 8],
   source_tag: [u8; 32],
 }
-Declaration: src/bp_abi.rs:2254
+Declaration: src/bp_abi.rs:2267
 
 ## TrueosHidHutMouseState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -743,7 +771,7 @@ struct TrueosHidHutMouseState {
   x: f64,
   y: f64,
 }
-Declaration: src/bp_abi.rs:2218
+Declaration: src/bp_abi.rs:2231
 
 ## TrueosHidHutTabletState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -764,7 +792,7 @@ struct TrueosHidHutTabletState {
   x: f64,
   y: f64,
 }
-Declaration: src/bp_abi.rs:2235
+Declaration: src/bp_abi.rs:2248
 
 ## TrueosHidKeyboardSample
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -780,7 +808,7 @@ struct TrueosHidKeyboardSample {
   ascii: [u8; 6],
   flags: u32,
 }
-Declaration: src/bp_abi.rs:2136
+Declaration: src/bp_abi.rs:2149
 
 ## TrueosHidMouseSample
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -795,7 +823,7 @@ struct TrueosHidMouseSample {
   wheel: i8,
   flags: u8,
 }
-Declaration: src/bp_abi.rs:2123
+Declaration: src/bp_abi.rs:2136
 
 ## TrueosHidTabletSample
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -813,7 +841,7 @@ struct TrueosHidTabletSample {
   x_norm_q15: u16,
   y_norm_q15: u16,
 }
-Declaration: src/bp_abi.rs:2150
+Declaration: src/bp_abi.rs:2163
 
 ## TrueosImageSourceInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -849,7 +877,7 @@ struct TrueosInputCombo {
   gamepad_slot_id: u32,
   gamepad_ep_target: u32,
 }
-Declaration: src/bp_abi.rs:2271
+Declaration: src/bp_abi.rs:2284
 
 ## TrueosKeyboardOutputEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -871,7 +899,7 @@ struct TrueosKeyboardOutputEvent {
   utf8: [u8; 4],
   flags: u32,
 }
-Declaration: src/bp_abi.rs:2166
+Declaration: src/bp_abi.rs:2179
 
 ## TrueosLifecycleIdentity
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -923,7 +951,7 @@ struct TrueosMidiInputEventV1 {
   velocity: u8,
   gate: u8,
 }
-Declaration: src/bp_abi.rs:2187
+Declaration: src/bp_abi.rs:2200
 
 ## TrueosMouseState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -938,7 +966,7 @@ struct TrueosMouseState {
   seq: u32,
   slot_id: u32,
 }
-Declaration: src/bp_abi.rs:2097
+Declaration: src/bp_abi.rs:2110
 
 ## TrueosTabletEvent
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -953,7 +981,7 @@ struct TrueosTabletEvent {
   y_norm_q15: u16,
   flags: u8,
 }
-Declaration: src/bp_abi.rs:2110
+Declaration: src/bp_abi.rs:2123
 
 ## TrueosUi4ButtonRegionV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1104,39 +1132,6 @@ struct TrueosUi4FontSpriteStatusV1 {
   origin_y: i32,
 }
 Declaration: src/bp_abi.rs:547
-
-## TrueosUi4HullImageInfoV1
-repr: {"align": null, "int": null, "kind": "c", "packed": null}
-State of a kernel-owned asynchronous web image. Pixels never cross this ABI.
-struct TrueosUi4HullImageInfoV1 {
-  state: u32,
-  sprite_id: u32,
-  // Retained UI4 SpriteQuad source, valid only when state is READY.
-  width: u32,
-  height: u32,
-  generation: u64,
-  error: i32,
-  reserved: u32,
-}
-Declaration: src/bp_abi.rs:4
-
-## TrueosUi4HullTextRunV1
-repr: {"align": null, "int": null, "kind": "c", "packed": null}
-One Hull microfont run in physical frame pixels. `advance_px` is the whole
-run's SVG textLength, or zero for the font's natural advance. RGBA is packed
-with `u32::from_le_bytes([r, g, b, a])`.
-struct TrueosUi4HullTextRunV1 {
-  text: *const u8,
-  text_len: usize,
-  x: f32,
-  baseline_y: f32,
-  size_px: f32,
-  advance_px: f32,
-  rgba: u32,
-  column_offset: u32,
-  // Prior Unicode scalar columns for a split natural-advance run.
-}
-Declaration: src/bp_abi.rs:181
 
 ## TrueosUi4InputRouteState
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1374,6 +1369,39 @@ struct TrueosUi4SpriteQuad {
 }
 Declaration: src/bp_abi.rs:521
 
+## TrueosUi4SurfImageInfoV1
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+State of a kernel-owned asynchronous web image. Pixels never cross this ABI.
+struct TrueosUi4SurfImageInfoV1 {
+  state: u32,
+  sprite_id: u32,
+  // Retained UI4 SpriteQuad source, valid only when state is READY.
+  width: u32,
+  height: u32,
+  generation: u64,
+  error: i32,
+  reserved: u32,
+}
+Declaration: src/bp_abi.rs:4
+
+## TrueosUi4SurfTextRunV1
+repr: {"align": null, "int": null, "kind": "c", "packed": null}
+One Surf microfont run in physical frame pixels. `advance_px` is the whole
+run's SVG textLength, or zero for the font's natural advance. RGBA is packed
+with `u32::from_le_bytes([r, g, b, a])`.
+struct TrueosUi4SurfTextRunV1 {
+  text: *const u8,
+  text_len: usize,
+  x: f32,
+  baseline_y: f32,
+  size_px: f32,
+  advance_px: f32,
+  rgba: u32,
+  column_offset: u32,
+  // Prior Unicode scalar columns for a split natural-advance run.
+}
+Declaration: src/bp_abi.rs:181
+
 ## TrueosUi4WindowStateV1
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
 Versioned UI4 state. Title is UTF-8 broker metadata, bounded to 120 bytes.
@@ -1385,7 +1413,7 @@ struct TrueosUi4WindowStateV1 {
   focused: u32,
   reserved: [u32; 3],
 }
-Declaration: src/bp_abi.rs:2297
+Declaration: src/bp_abi.rs:2310
 
 ## TrueosVmediaImageInfo
 repr: {"align": null, "int": null, "kind": "c", "packed": null}
@@ -1498,10 +1526,10 @@ UI4_CONTEXT_MENU_TERMINAL_WINDOW_ID: u32 = 0u32 // Select the calling Blueprint'
 UI4_FONT_SPRITE_MICROEMOJI: u32 = 5u32 // Microemoji coverage for the UI4 font sprite requests.
 UI4_FRAME_ESCAPE_KEY_ACTION_CLOSE: u32 = 0u32 // Default UI4 behaviour: close the selected frame (and stop its Blueprint VM).  `DELIVER_TO_APPLICATION` reserves Escape for this frame only.
 UI4_FRAME_ESCAPE_KEY_ACTION_DELIVER_TO_APPLICATION: u32 = 1u32
-UI4_HULL_IMAGE_FAILED: u32 = 2u32
-UI4_HULL_IMAGE_PENDING: u32 = 0u32
-UI4_HULL_IMAGE_READY: u32 = 1u32
 UI4_INPUT_ROUTE_APP_FOCUS: u32 = 2u32
 UI4_INPUT_ROUTE_KEYBOARD_PRESENT: u32 = 8u32
 UI4_INPUT_ROUTE_SELECTED_FOR_WINDOW: u32 = 1u32
 UI4_INPUT_ROUTE_VCURSOR: u32 = 4u32
+UI4_SURF_IMAGE_FAILED: u32 = 2u32
+UI4_SURF_IMAGE_PENDING: u32 = 0u32
+UI4_SURF_IMAGE_READY: u32 = 1u32

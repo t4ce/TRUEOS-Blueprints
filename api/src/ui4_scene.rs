@@ -82,15 +82,15 @@ pub fn physical_extent(width_mm: u32, height_mm: u32) -> Result<(u32, u32), Erro
 }
 
 /// Kernel-owned web-image completion metadata; image bytes stay in the kernel.
-pub use v::bp_abi::TrueosUi4HullImageInfoV1 as HullImageInfo;
-pub const HULL_IMAGE_PENDING: u32 = v::bp_abi::UI4_HULL_IMAGE_PENDING;
-pub const HULL_IMAGE_READY: u32 = v::bp_abi::UI4_HULL_IMAGE_READY;
-pub const HULL_IMAGE_FAILED: u32 = v::bp_abi::UI4_HULL_IMAGE_FAILED;
+pub use v::bp_abi::TrueosUi4SurfImageInfoV1 as SurfImageInfo;
+pub const SURF_IMAGE_PENDING: u32 = v::bp_abi::UI4_SURF_IMAGE_PENDING;
+pub const SURF_IMAGE_READY: u32 = v::bp_abi::UI4_SURF_IMAGE_READY;
+pub const SURF_IMAGE_FAILED: u32 = v::bp_abi::UI4_SURF_IMAGE_FAILED;
 
 /// Queue a canonical image URL for this foreground window and page generation.
 /// Pending/ready tickets remain owned until release or reset. Target dimensions
 /// bound the decode; poll for the actual retained sprite dimensions.
-pub fn hull_image_request(
+pub fn surf_image_request(
     window_id: u32,
     url: &str,
     cache_root: &str,
@@ -107,7 +107,7 @@ pub fn hull_image_request(
         return Err(Error::Invalid);
     }
     let ticket = unsafe {
-        v::bp_abi::trueos_cabi_ui4_hull_image_request_v1(
+        v::bp_abi::trueos_cabi_ui4_surf_image_request_v1(
             window_id, url.as_ptr(), url.len(), cache_root.as_ptr(), cache_root.len(),
             page_host.as_ptr(), page_host.len(), width, height, generation,
         )
@@ -119,27 +119,27 @@ pub fn hull_image_request(
 
 /// Poll without acquiring a frame lease or waiting for fetch/decode. READY's
 /// sprite_id can be used directly in SpriteQuad until release/reset/close.
-pub fn hull_image_status(window_id: u32, ticket: u32) -> Result<HullImageInfo, Error> {
+pub fn surf_image_status(window_id: u32, ticket: u32) -> Result<SurfImageInfo, Error> {
     if window_id == 0 || ticket == 0 { return Err(Error::Invalid); }
-    let mut info = HullImageInfo::default();
+    let mut info = SurfImageInfo::default();
     crate::ui4_solara_text::status(unsafe {
-        v::bp_abi::trueos_cabi_ui4_hull_image_status_v1(window_id, ticket, &mut info)
+        v::bp_abi::trueos_cabi_ui4_surf_image_status_v1(window_id, ticket, &mut info)
     })?;
     Ok(info)
 }
 
 /// Cancel a pending ticket or retire its retained source after GPU completion.
-pub fn hull_image_release(window_id: u32, ticket: u32) -> Result<(), Error> {
+pub fn surf_image_release(window_id: u32, ticket: u32) -> Result<(), Error> {
     if window_id == 0 || ticket == 0 { return Err(Error::Invalid); }
     crate::ui4_solara_text::status(unsafe {
-        v::bp_abi::trueos_cabi_ui4_hull_image_release_v1(window_id, ticket)
+        v::bp_abi::trueos_cabi_ui4_surf_image_release_v1(window_id, ticket)
     })
 }
 
 /// Cancel all prior page requests/resources and select the next generation.
-pub fn hull_image_reset(window_id: u32, generation: u64) -> Result<(), Error> {
+pub fn surf_image_reset(window_id: u32, generation: u64) -> Result<(), Error> {
     if window_id == 0 { return Err(Error::Invalid); }
     crate::ui4_solara_text::status(unsafe {
-        v::bp_abi::trueos_cabi_ui4_hull_image_reset_v1(window_id, generation)
+        v::bp_abi::trueos_cabi_ui4_surf_image_reset_v1(window_id, generation)
     })
 }

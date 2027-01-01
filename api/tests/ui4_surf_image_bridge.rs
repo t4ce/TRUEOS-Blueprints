@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicI32, AtomicUsize, Ordering};
 use trueos::ui4_scene::{
-    Error, HULL_IMAGE_FAILED, HULL_IMAGE_PENDING, HULL_IMAGE_READY, HullImageInfo,
-    hull_image_release, hull_image_request, hull_image_reset, hull_image_status,
+    Error, SURF_IMAGE_FAILED, SURF_IMAGE_PENDING, SURF_IMAGE_READY, SurfImageInfo,
+    surf_image_release, surf_image_request, surf_image_reset, surf_image_status,
 };
 
 static RESULT: AtomicI32 = AtomicI32::new(27);
@@ -14,7 +14,7 @@ pub extern "C" fn trueos_cabi_write(_: u32, _: *const u8, _: usize) {}
 pub extern "C" fn trueos_cabi_blueprint_shutdown(_: *const u8, _: usize) -> i32 { 0 }
 
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn trueos_cabi_ui4_hull_image_request_v1(
+pub unsafe extern "C" fn trueos_cabi_ui4_surf_image_request_v1(
     window: u32, url: *const u8, url_len: usize, cache_root: *const u8,
     cache_root_len: usize, page_host: *const u8, page_host_len: usize,
     width: u32, height: u32, generation: u64,
@@ -27,14 +27,14 @@ pub unsafe extern "C" fn trueos_cabi_ui4_hull_image_request_v1(
     RESULT.load(Ordering::Relaxed)
 }
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn trueos_cabi_ui4_hull_image_status_v1(
-    window: u32, ticket: u32, out: *mut HullImageInfo,
+pub unsafe extern "C" fn trueos_cabi_ui4_surf_image_status_v1(
+    window: u32, ticket: u32, out: *mut SurfImageInfo,
 ) -> i32 {
     assert_eq!((window, ticket), (42, 27));
     CALLS.fetch_add(1, Ordering::Relaxed);
     let result = RESULT.load(Ordering::Relaxed);
     if result >= 0 {
-        unsafe { out.write(HullImageInfo {
+        unsafe { out.write(SurfImageInfo {
             state: result as u32, sprite_id: 0xC000_0123, width: 320, height: 200,
             generation: GENERATION, error: if result == 2 { -6 } else { 0 }, reserved: 0,
         }); }
@@ -42,13 +42,13 @@ pub unsafe extern "C" fn trueos_cabi_ui4_hull_image_status_v1(
     } else { result }
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn trueos_cabi_ui4_hull_image_release_v1(window: u32, ticket: u32) -> i32 {
+pub extern "C" fn trueos_cabi_ui4_surf_image_release_v1(window: u32, ticket: u32) -> i32 {
     assert_eq!((window, ticket), (42, 27));
     CALLS.fetch_add(1, Ordering::Relaxed);
     RESULT.load(Ordering::Relaxed)
 }
 #[unsafe(no_mangle)]
-pub extern "C" fn trueos_cabi_ui4_hull_image_reset_v1(window: u32, generation: u64) -> i32 {
+pub extern "C" fn trueos_cabi_ui4_surf_image_reset_v1(window: u32, generation: u64) -> i32 {
     assert_eq!((window, generation), (42, GENERATION));
     CALLS.fetch_add(1, Ordering::Relaxed);
     RESULT.load(Ordering::Relaxed)
@@ -56,34 +56,34 @@ pub extern "C" fn trueos_cabi_ui4_hull_image_reset_v1(window: u32, generation: u
 
 #[test]
 fn async_image_tickets_states_generation_and_retry_errors_round_trip() {
-    let request = || hull_image_request(42, "https://example.org/a.png", "/home/web/cache", "example.org", 320, 200, GENERATION);
+    let request = || surf_image_request(42, "https://example.org/a.png", "/home/web/cache", "example.org", 320, 200, GENERATION);
     assert_eq!(request(), Ok(27));
-    for state in [HULL_IMAGE_PENDING, HULL_IMAGE_READY, HULL_IMAGE_FAILED] {
+    for state in [SURF_IMAGE_PENDING, SURF_IMAGE_READY, SURF_IMAGE_FAILED] {
         RESULT.store(state as i32, Ordering::Relaxed);
-        let info = hull_image_status(42, 27).unwrap();
+        let info = surf_image_status(42, 27).unwrap();
         assert_eq!(info.state, state);
         assert_eq!(info.generation, GENERATION);
         assert_eq!(info.sprite_id, 0xC000_0123);
         assert_eq!((info.width, info.height), (320, 200));
-        assert_eq!(info.error, if state == HULL_IMAGE_FAILED { -6 } else { 0 });
+        assert_eq!(info.error, if state == SURF_IMAGE_FAILED { -6 } else { 0 });
     }
     RESULT.store(-7, Ordering::Relaxed);
     assert_eq!(request(), Err(Error::Busy));
-    assert_eq!(hull_image_status(42, 27), Err(Error::Busy));
-    assert_eq!(hull_image_release(42, 27), Err(Error::Busy));
-    assert_eq!(hull_image_reset(42, GENERATION), Err(Error::Busy));
+    assert_eq!(surf_image_status(42, 27), Err(Error::Busy));
+    assert_eq!(surf_image_release(42, 27), Err(Error::Busy));
+    assert_eq!(surf_image_reset(42, GENERATION), Err(Error::Busy));
     RESULT.store(-3, Ordering::Relaxed);
-    assert_eq!(hull_image_status(42, 27), Err(Error::NotFound));
+    assert_eq!(surf_image_status(42, 27), Err(Error::NotFound));
     RESULT.store(0, Ordering::Relaxed);
     assert_eq!(request(), Err(Error::InvalidState));
-    assert_eq!(hull_image_release(42, 27), Ok(()));
-    assert_eq!(hull_image_reset(42, GENERATION), Ok(()));
+    assert_eq!(surf_image_release(42, 27), Ok(()));
+    assert_eq!(surf_image_reset(42, GENERATION), Ok(()));
     let before = CALLS.load(Ordering::Relaxed);
-    assert_eq!(hull_image_request(0, "https://example.org/a.png", "/home/web/cache", "example.org", 320, 200, GENERATION), Err(Error::Invalid));
-    assert_eq!(hull_image_request(42, "", "/home/web/cache", "example.org", 320, 200, GENERATION), Err(Error::Invalid));
-    assert_eq!(hull_image_request(42, "https://example.org/a.png", "/home/web/cache", "example.org", 4097, 200, GENERATION), Err(Error::Invalid));
-    assert_eq!(hull_image_status(42, 0), Err(Error::Invalid));
-    assert_eq!(hull_image_release(42, 0), Err(Error::Invalid));
-    assert_eq!(hull_image_reset(0, GENERATION), Err(Error::Invalid));
+    assert_eq!(surf_image_request(0, "https://example.org/a.png", "/home/web/cache", "example.org", 320, 200, GENERATION), Err(Error::Invalid));
+    assert_eq!(surf_image_request(42, "", "/home/web/cache", "example.org", 320, 200, GENERATION), Err(Error::Invalid));
+    assert_eq!(surf_image_request(42, "https://example.org/a.png", "/home/web/cache", "example.org", 4097, 200, GENERATION), Err(Error::Invalid));
+    assert_eq!(surf_image_status(42, 0), Err(Error::Invalid));
+    assert_eq!(surf_image_release(42, 0), Err(Error::Invalid));
+    assert_eq!(surf_image_reset(0, GENERATION), Err(Error::Invalid));
     assert_eq!(CALLS.load(Ordering::Relaxed), before);
 }

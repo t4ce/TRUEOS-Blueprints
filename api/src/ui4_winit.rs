@@ -8,12 +8,12 @@
 use crate::ui4_solara_text::Frame;
 pub use crate::ui4_solara_text::{Damage, Error, SpriteCorner, SpriteQuad};
 
-/// A simple Hull microfont run in physical foreground pixels. All fonts use
+/// A simple Surf microfont run in physical foreground pixels. All fonts use
 /// microfont; missing glyphs become red question marks. The service snaps size
 /// down to the display's 0.25 cm ladder while preserving the SVG baseline and
 /// whole-run advance. `rgba` is `u32::from_le_bytes([r, g, b, a])`.
 #[derive(Clone, Copy, Debug)]
-pub struct HullTextRun<'a> {
+pub struct SurfTextRun<'a> {
     pub text: &'a str,
     pub x: f32,
     pub baseline_y: f32,
@@ -134,7 +134,7 @@ impl SceneTarget {
     /// The kernel copies text and checks ownership and exact producer release.
     /// Large pages are transported in bounded batches; long UTF-8 runs retain
     /// their original whole-run spacing across batch boundaries.
-    pub fn draw_hull_text_runs(&mut self, runs: &[HullTextRun<'_>]) -> Result<(), Error> {
+    pub fn draw_surf_text_runs(&mut self, runs: &[SurfTextRun<'_>]) -> Result<(), Error> {
         // Reject invalid input before writing any part of this page.
         for run in runs {
             if !run.x.is_finite()
@@ -152,9 +152,9 @@ impl SceneTarget {
                 return Err(Error::Invalid);
             }
         }
-        let submit = |raw: &[v::bp_abi::TrueosUi4HullTextRunV1]| {
+        let submit = |raw: &[v::bp_abi::TrueosUi4SurfTextRunV1]| {
             crate::ui4_solara_text::status(unsafe {
-                v::bp_abi::trueos_cabi_ui4_hull_text_runs_v1(
+                v::bp_abi::trueos_cabi_ui4_surf_text_runs_v1(
                     self.render_target(),
                     raw.as_ptr(),
                     raw.len(),
@@ -180,7 +180,7 @@ impl SceneTarget {
                     batch_bytes = 0;
                 }
                 let explicit = run.advance_px > 0.0;
-                raw.push(v::bp_abi::TrueosUi4HullTextRunV1 {
+                raw.push(v::bp_abi::TrueosUi4SurfTextRunV1 {
                     text: text.as_ptr(),
                     text_len: text.len(),
                     x: if explicit {
