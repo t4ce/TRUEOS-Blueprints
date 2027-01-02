@@ -107,6 +107,21 @@ pub struct BlitSink {
     pub ops: Vec<BlitOp>,
     pub frame_count: u64,
     pub last_frame_ops: Vec<BlitOp>,
+    /// On-demand LRU GPU sprite slot cache (keeps total retained PPGTT VA well under UI4's 128 MiB arena).
+    #[cfg(target_os = "trueos")]
+    gpu_slots: Vec<GpuSpriteSlot>,
+    #[cfg(target_os = "trueos")]
+    gpu_surface_to_slot: BTreeMap<u32, usize>,
+    #[cfg(target_os = "trueos")]
+    gpu_bytes_used: usize,
+}
+
+#[cfg(target_os = "trueos")]
+struct GpuSpriteSlot {
+    sprite_id: u32,
+    surface_id: u32,
+    bytes: usize,
+    last_used_frame: u64,
 }
 
 impl BlitSink {
@@ -114,10 +129,16 @@ impl BlitSink {
         Self {
             width,
             height,
-            clear_rgba: 0x0000_00FF,
+            clear_rgba: u32::from_le_bytes([0, 0, 0, 255]),
             ops: Vec::with_capacity(512),
             frame_count: 0,
             last_frame_ops: Vec::new(),
+            #[cfg(target_os = "trueos")]
+            gpu_slots: Vec::with_capacity(64),
+            #[cfg(target_os = "trueos")]
+            gpu_surface_to_slot: BTreeMap::new(),
+            #[cfg(target_os = "trueos")]
+            gpu_bytes_used: 0,
         }
     }
 
@@ -171,9 +192,7 @@ impl BlitSink {
         let w = self.width as usize;
         let h = self.height as usize;
         let mut fb = vec![0u8; w * h * 3];
-        let cr = ((self.clear_rgba >> 24) & 0xff) as u8;
-        let cg = ((self.clear_rgba >> 16) & 0xff) as u8;
-        let cb = ((self.clear_rgba >> 8) & 0xff) as u8;
+        let [cr, cg, cb, _] = self.clear_rgba.to_le_bytes();
         for px in fb.chunks_exact_mut(3) {
             px[0] = cr;
             px[1] = cg;
@@ -183,9 +202,7 @@ impl BlitSink {
         for op in &self.last_frame_ops {
             match op {
                 BlitOp::FillRect { dst, rgba } => {
-                    let r = ((rgba >> 24) & 0xff) as u8;
-                    let g = ((rgba >> 16) & 0xff) as u8;
-                    let b = ((rgba >> 8) & 0xff) as u8;
+                    let [r, g, b, _] = rgba.to_le_bytes();
                     let x0 = dst.left.clamp(0, self.width as i32) as usize;
                     let y0 = dst.top.clamp(0, self.height as i32) as usize;
                     let x1 = dst.right.clamp(0, self.width as i32) as usize;
@@ -258,7 +275,8 @@ impl BlitSink {
         std::fs::write(path, out).map_err(|e| format!("write {path}: {e}"))
     }
 
-    /// Submit dirty sprites + ordered `SpriteQuad` batch to TRUEOS UI4 (GPU/BCS0 path).
+    /// Upload only sprites referenced by this frame (with LRU slot reuse under UI4's 128 MiB PPGTT arena)
+    /// and submit the ordered `SpriteQuad` batch to TRUEOS UI4 (GPU/BCS0 path).
     #[cfg(target_os = "trueos")]
     pub fn present_ui4(
         &mut self,
@@ -267,29 +285,57 @@ impl BlitSink {
     ) -> Result<(), trueos::ui4_scene::Error> {
         use trueos::ui4_scene::{SpriteCorner, SpriteQuad};
 
-        for surf in surfaces.values_mut() {
-            if surf.dirty && surf.role == SurfaceRole::Offscreen && surf.width > 0 && surf.height > 0 {
-                frame.upload_sprite_rgba8(surf.sprite_id, surf.width, surf.height, &surf.rgba)?;
-                surf.dirty = false;
-            }
-        }
+        const MAX_GPU_SLOTS: usize = 64;
+        const MAX_GPU_BYTES: usize = 96 * 1024 * 1024;
+        let now = self.frame_count;
 
-        let mut quads = Vec::with_capacity(self.last_frame_ops.len());
+        // Compute aspect-preserving letterbox/pillarbox transform into the current UI4 frame extent.
+        let win_w = frame.width().max(1);
+        let win_h = frame.height().max(1);
+        let game_w = self.width.max(1) as f32;
+        let game_h = self.height.max(1) as f32;
+        let scale = (win_w as f32 / game_w).min(win_h as f32 / game_h);
+        let off_x = (win_w as f32 - game_w * scale) * 0.5;
+        let off_y = (win_h as f32 - game_h * scale) * 0.5;
+        let map_x = |x: i32| off_x + (x as f32) * scale;
+        let map_y = |y: i32| off_y + (y as f32) * scale;
+
+        let mut quads = Vec::with_capacity(self.last_frame_ops.len() + 1);
+        let opaque_black = u32::from_le_bytes([0, 0, 0, 255]);
+        if self.clear_rgba != opaque_black {
+            let x0 = map_x(0);
+            let y0 = map_y(0);
+            let x1 = map_x(self.width as i32);
+            let y1 = map_y(self.height as i32);
+            quads.push(SpriteQuad {
+                sprite_id: 0,
+                c0: SpriteCorner { x: x0, y: y0, u: 0.0, v: 0.0 },
+                c1: SpriteCorner { x: x1, y: y0, u: 1.0, v: 0.0 },
+                c2: SpriteCorner { x: x1, y: y1, u: 1.0, v: 1.0 },
+                c3: SpriteCorner { x: x0, y: y1, u: 0.0, v: 1.0 },
+                color_rgba: self.clear_rgba,
+                source_over: false,
+            });
+        }
         for op in &self.last_frame_ops {
             match *op {
                 BlitOp::FillRect { dst, rgba } => {
+                    let x0 = map_x(dst.left);
+                    let y0 = map_y(dst.top);
+                    let x1 = map_x(dst.right);
+                    let y1 = map_y(dst.bottom);
                     quads.push(SpriteQuad {
                         sprite_id: 0,
-                        c0: SpriteCorner { x: dst.left as f32, y: dst.top as f32, u: 0.0, v: 0.0 },
-                        c1: SpriteCorner { x: dst.right as f32, y: dst.top as f32, u: 1.0, v: 0.0 },
-                        c2: SpriteCorner { x: dst.right as f32, y: dst.bottom as f32, u: 1.0, v: 1.0 },
-                        c3: SpriteCorner { x: dst.left as f32, y: dst.bottom as f32, u: 0.0, v: 1.0 },
+                        c0: SpriteCorner { x: x0, y: y0, u: 0.0, v: 0.0 },
+                        c1: SpriteCorner { x: x1, y: y0, u: 1.0, v: 0.0 },
+                        c2: SpriteCorner { x: x1, y: y1, u: 1.0, v: 1.0 },
+                        c3: SpriteCorner { x: x0, y: y1, u: 0.0, v: 1.0 },
                         color_rgba: rgba,
                         source_over: false,
                     });
                 }
                 BlitOp::Sprite {
-                    sprite_id,
+                    surface_id,
                     src_w,
                     src_h,
                     src,
@@ -301,6 +347,66 @@ impl BlitSink {
                     if src_w == 0 || src_h == 0 {
                         continue;
                     }
+                    let Some(surf) = surfaces.get_mut(&surface_id) else {
+                        continue;
+                    };
+                    if surf.width == 0 || surf.height == 0 {
+                        continue;
+                    }
+
+                    // Ensure this surface is resident in one of our LRU GPU sprite slots.
+                    let gpu_sprite_id = if let Some(&slot_idx) = self.gpu_surface_to_slot.get(&surface_id) {
+                        let slot = &mut self.gpu_slots[slot_idx];
+                        slot.last_used_frame = now;
+                        if surf.dirty {
+                            frame.upload_sprite_rgba8(slot.sprite_id, surf.width, surf.height, &surf.rgba)?;
+                            self.gpu_bytes_used = self.gpu_bytes_used.saturating_sub(slot.bytes) + surf.rgba.len();
+                            slot.bytes = surf.rgba.len();
+                            surf.dirty = false;
+                        }
+                        slot.sprite_id
+                    } else {
+                        let need_bytes = surf.rgba.len();
+                        let use_new_slot = self.gpu_slots.len() < MAX_GPU_SLOTS
+                            && self.gpu_bytes_used + need_bytes <= MAX_GPU_BYTES;
+                        if use_new_slot {
+                            let sprite_id = (self.gpu_slots.len() as u32) + 1;
+                            frame.upload_sprite_rgba8(sprite_id, surf.width, surf.height, &surf.rgba)?;
+                            let slot_idx = self.gpu_slots.len();
+                            self.gpu_slots.push(GpuSpriteSlot {
+                                sprite_id,
+                                surface_id,
+                                bytes: need_bytes,
+                                last_used_frame: now,
+                            });
+                            self.gpu_surface_to_slot.insert(surface_id, slot_idx);
+                            self.gpu_bytes_used += need_bytes;
+                            surf.dirty = false;
+                            sprite_id
+                        } else {
+                            // Evict least-recently-used slot (preferring slots not used in this frame).
+                            let victim_idx = self
+                                .gpu_slots
+                                .iter()
+                                .enumerate()
+                                .min_by_key(|(_, s)| s.last_used_frame)
+                                .map(|(idx, _)| idx)
+                                .unwrap_or(0);
+                            let old_surface_id = self.gpu_slots[victim_idx].surface_id;
+                            let old_bytes = self.gpu_slots[victim_idx].bytes;
+                            let sprite_id = self.gpu_slots[victim_idx].sprite_id;
+                            frame.upload_sprite_rgba8(sprite_id, surf.width, surf.height, &surf.rgba)?;
+                            self.gpu_surface_to_slot.remove(&old_surface_id);
+                            self.gpu_surface_to_slot.insert(surface_id, victim_idx);
+                            self.gpu_bytes_used = self.gpu_bytes_used.saturating_sub(old_bytes) + need_bytes;
+                            self.gpu_slots[victim_idx].surface_id = surface_id;
+                            self.gpu_slots[victim_idx].bytes = need_bytes;
+                            self.gpu_slots[victim_idx].last_used_frame = now;
+                            surf.dirty = false;
+                            sprite_id
+                        }
+                    };
+
                     let inv_w = 1.0 / (src_w as f32);
                     let inv_h = 1.0 / (src_h as f32);
                     let (u0, u1) = if flip_x {
@@ -310,12 +416,16 @@ impl BlitSink {
                     };
                     let v0 = src.top as f32 * inv_h;
                     let v1 = src.bottom as f32 * inv_h;
+                    let x0 = map_x(dst.left);
+                    let y0 = map_y(dst.top);
+                    let x1 = map_x(dst.right);
+                    let y1 = map_y(dst.bottom);
                     quads.push(SpriteQuad {
-                        sprite_id,
-                        c0: SpriteCorner { x: dst.left as f32, y: dst.top as f32, u: u0, v: v0 },
-                        c1: SpriteCorner { x: dst.right as f32, y: dst.top as f32, u: u1, v: v0 },
-                        c2: SpriteCorner { x: dst.right as f32, y: dst.bottom as f32, u: u1, v: v1 },
-                        c3: SpriteCorner { x: dst.left as f32, y: dst.bottom as f32, u: u0, v: v1 },
+                        sprite_id: gpu_sprite_id,
+                        c0: SpriteCorner { x: x0, y: y0, u: u0, v: v0 },
+                        c1: SpriteCorner { x: x1, y: y0, u: u1, v: v0 },
+                        c2: SpriteCorner { x: x1, y: y1, u: u1, v: v1 },
+                        c3: SpriteCorner { x: x0, y: y1, u: u0, v: v1 },
                         color_rgba: 0xFFFF_FFFF,
                         source_over,
                     });
@@ -323,11 +433,11 @@ impl BlitSink {
             }
         }
 
-        frame.begin_sprite_frame(self.clear_rgba)?;
+        frame.begin_sprite_frame(opaque_black)?;
         if !quads.is_empty() {
             frame.draw_sprite_quads(&quads)?;
         }
-        frame.publish(trueos::ui4_scene::Damage::full(self.width, self.height))?;
+        frame.publish(trueos::ui4_scene::Damage::full(win_w, win_h))?;
         Ok(())
     }
 }

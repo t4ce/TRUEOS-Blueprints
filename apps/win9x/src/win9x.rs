@@ -156,8 +156,9 @@ impl Win9xRuntime {
             iat_patches.push((imp.iat_va, va));
         }
 
-        // Build case-insensitive file cache for game_root
+        // Build case-insensitive file cache for game_root on host (TRUEOS preloads via async_fs into virtual_files).
         let mut file_cache = HashMap::new();
+        #[cfg(not(target_os = "trueos"))]
         if cfg.game_root.exists() {
             index_dir(&cfg.game_root, &cfg.game_root, &mut file_cache);
         }
@@ -1896,10 +1897,10 @@ fn write_msg(cpu: &mut dyn GuestCpu, ptr: u32, m: WinMsg, tick_ms: u32) -> Resul
 }
 
 fn color_to_rgba(v: u32) -> u32 {
-    let r = (v >> 16) & 0xff;
-    let g = (v >> 8) & 0xff;
-    let b = v & 0xff;
-    (r << 24) | (g << 16) | (b << 8) | 0xff
+    let r = ((v >> 16) & 0xff) as u8;
+    let g = ((v >> 8) & 0xff) as u8;
+    let b = (v & 0xff) as u8;
+    u32::from_le_bytes([r, g, b, 255])
 }
 
 fn ctype1(b: u8) -> u16 {

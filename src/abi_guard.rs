@@ -64,7 +64,13 @@ pub(crate) fn verify_before_pack(
         return Ok(());
     }
 
-    let blueprint_contracts = parse_contract_file(&blueprint_abi)?;
+    let mut blueprint_contracts = parse_contract_file(&blueprint_abi)?;
+    let blueprint_xpapp_wc3_abi = blueprint_root.join(XPAPP_WC3_ABI_DECLARATIONS_RELATIVE);
+    if blueprint_xpapp_wc3_abi.is_file() {
+        for (symbol, contract) in parse_contract_file(&blueprint_xpapp_wc3_abi)? {
+            blueprint_contracts.entry(symbol).or_insert(contract);
+        }
+    }
     let mut kernel_contracts = parse_contract_file(&kernel_abi)?;
     let kernel_contract_digest = aggregate_all_digest(&kernel_contracts);
     verify_kernel_contract_lock(&kernel_root, &kernel_contract_digest)?;

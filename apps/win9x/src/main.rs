@@ -234,9 +234,20 @@ fn main() {
         .build()
     {
         Ok(rt) => rt,
-        Err(_) => return,
+        Err(e) => {
+            trueos::logl::log(
+                trueos::logl::level::ERROR,
+                format_args!("win9x: tokio runtime failed: {e}"),
+            );
+            return;
+        }
     };
-    let _ = runtime.block_on(run_trueos());
+    if let Err(e) = run_trueos(runtime) {
+        trueos::logl::log(
+            trueos::logl::level::ERROR,
+            format_args!("win9x: stopped: {e}"),
+        );
+    }
 }
 
 #[cfg(target_os = "trueos")]
@@ -319,7 +330,7 @@ fn hid_usage_to_vk(usage: u8) -> Option<u8> {
 }
 
 #[cfg(target_os = "trueos")]
-async fn run_trueos() -> Result<(), String> {
+fn run_trueos(runtime: tokio::runtime::Runtime) -> Result<(), String> {
     use std::path::PathBuf;
     use trueos::ui4_scene::{Frame, POINTER_BUTTON_PRIMARY};
     use trueos::x86::{AddressSpace, Context, ExitKind, Permissions, Registers};
@@ -338,9 +349,30 @@ async fn run_trueos() -> Result<(), String> {
     let _ = frame.set_title("Little Fighter 2 (Win98)");
     stamp_centered_placeholder(&mut frame, "Little Fighter 2 (Win98) — RAM-loading assets...");
 
-    // Preload all /common/LF2 files into RAM before starting the x86 guest.
+    // Preload all /common/LF2 (or /common/lf2) files into RAM before starting the x86 guest.
     let mut ram_files = std::collections::BTreeMap::new();
-    preload_lf2_ram(LF2_ROOT, "", &mut ram_files).await?;
+    let load_res = match runtime.block_on(preload_lf2_ram(LF2_ROOT, "", &mut ram_files)) {
+        Ok(()) => Ok(()),
+        Err(_) => runtime.block_on(preload_lf2_ram("/common/lf2", "", &mut ram_files)),
+    };
+    if let Err(err) = load_res {
+        let msg = format!("Missing /common/LF2 ({err}) — press Esc to close");
+        trueos::logl::log(trueos::logl::level::ERROR, format_args!("win9x: {msg}"));
+        stamp_centered_placeholder(&mut frame, &msg);
+        loop {
+            if let Ok(Some(kb)) = frame.keyboard_state() {
+                if kb.is_down(0x29) {
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        return Err(err);
+    }
+    trueos::logl::log(
+        trueos::logl::level::IMPORTANT,
+        format_args!("win9x: RAM-loaded {} files from {LF2_ROOT}", ram_files.len()),
+    );
     let exe_raw = ram_files
         .get("lf2.exe")
         .ok_or_else(|| format!("{LF2_ROOT}/lf2.exe not found"))?
@@ -361,7 +393,7 @@ async fn run_trueos() -> Result<(), String> {
         space: AddressSpace,
         ctx: Context,
         started: bool,
-        handle: tokio::runtime::Handle,
+        runtime: tokio::runtime::Runtime,
     }
 
     impl GuestCpu for TrueosX86Guest {
@@ -411,9 +443,9 @@ async fn run_trueos() -> Result<(), String> {
         fn run(&mut self) -> Result<RunExit, String> {
             let exit = if !self.started {
                 self.started = true;
-                self.handle.block_on(self.ctx.run())
+                self.runtime.block_on(self.ctx.run())
             } else {
-                self.handle.block_on(self.ctx.resume())
+                self.runtime.block_on(self.ctx.resume())
             }
             .map_err(|e| format!("{e}"))?;
             match exit.kind {
@@ -443,15 +475,55 @@ async fn run_trueos() -> Result<(), String> {
         space,
         ctx,
         started: false,
-        handle: tokio::runtime::Handle::current(),
+        runtime,
     };
+    // Initialize TEB at 0x0038_0000 (matching KVM backend)
+    guest.write_u32(0x0038_0000, 0xFFFF_FFFF)?; // SEH chain terminator
+    guest.write_u32(0x0038_0004, 0x0020_0000)?; // StackBase
+    guest.write_u32(0x0038_0008, 0x0010_0000)?; // StackLimit
+    guest.write_u32(0x0038_0018, 0x0038_0000)?; // Self linear pointer
+    guest.write_u32(0x0038_0020, 1)?; // PID
+    guest.write_u32(0x0038_0024, 1)?; // TID
     rt.load_into_guest(&mut guest)?;
 
     let mut prev_keys = [false; 256];
+    let mut pending_resize: Option<(u32, u32)> = None;
     loop {
+        // Handle UI4 maximize/restore/fullscreen resize requests.
+        while let Ok(Some(ev)) = frame.take_resize_event() {
+            pending_resize = Some((ev.width.max(1), ev.height.max(1)));
+        }
+        if let Some((new_w, new_h)) = pending_resize {
+            if (new_w, new_h) == (frame.width(), frame.height()) {
+                pending_resize = None;
+            } else {
+                match frame.resize(new_w, new_h) {
+                    Ok(()) => {
+                        pending_resize = None;
+                    }
+                    Err(trueos::ui4_scene::Error::Busy) => {}
+                    Err(err) => {
+                        trueos::logl::log(
+                            trueos::logl::level::WARN,
+                            format_args!("win9x: resize {new_w}x{new_h} failed: {err:?}"),
+                        );
+                        pending_resize = None;
+                    }
+                }
+            }
+        }
+
+        // Map UI4 pointer coordinates through the inverse aspect-preserving letterbox transform.
+        let win_w = frame.width().max(1) as f32;
+        let win_h = frame.height().max(1) as f32;
+        let scale = (win_w / GAME_W as f32).min(win_h / GAME_H as f32).max(0.001);
+        let off_x = (win_w - GAME_W as f32 * scale) * 0.5;
+        let off_y = (win_h - GAME_H as f32 * scale) * 0.5;
         while let Ok(Some(ev)) = frame.take_pointer_event() {
-            let x = ev.local_x.clamp(0, (GAME_W - 1) as i32) as u16;
-            let y = ev.local_y.clamp(0, (GAME_H - 1) as i32) as u16;
+            let gx = ((ev.local_x as f32 - off_x) / scale).round() as i32;
+            let gy = ((ev.local_y as f32 - off_y) / scale).round() as i32;
+            let x = gx.clamp(0, (GAME_W - 1) as i32) as u16;
+            let y = gy.clamp(0, (GAME_H - 1) as i32) as u16;
             if (ev.buttons_pressed & POINTER_BUTTON_PRIMARY) != 0 {
                 rt.mouse_down(x, y);
             } else if (ev.buttons_released & POINTER_BUTTON_PRIMARY) != 0 {
@@ -478,9 +550,23 @@ async fn run_trueos() -> Result<(), String> {
         if rt.exit_code.is_some() {
             break;
         }
-        if rt.blit_sink.present_ui4(&mut frame, &mut rt.surfaces).is_err() {
-            break;
+        loop {
+            match rt.blit_sink.present_ui4(&mut frame, &mut rt.surfaces) {
+                Ok(()) => break,
+                Err(trueos::ui4_scene::Error::Busy) => {
+                    std::thread::sleep(std::time::Duration::from_millis(4));
+                }
+                Err(err) => {
+                    trueos::logl::log(
+                        trueos::logl::level::ERROR,
+                        format_args!("win9x: present_ui4 failed: {err:?}"),
+                    );
+                    return Ok(());
+                }
+            }
         }
+        // Pace to ~60 Hz so the menu/game stays responsive without spinning the carrier.
+        std::thread::sleep(std::time::Duration::from_millis(16));
     }
     Ok(())
 }
