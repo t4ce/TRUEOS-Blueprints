@@ -8,7 +8,7 @@
 //! - On Linux host: can also software-rasterize the `BlitOp` batch to a `.ppm` image
 //!   for instant local visual verification.
 
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct Rect {
@@ -165,7 +165,7 @@ impl BlitSink {
     #[cfg(not(target_os = "trueos"))]
     pub fn write_last_frame_ppm(
         &self,
-        surfaces: &HashMap<u32, DdSurface>,
+        surfaces: &BTreeMap<u32, DdSurface>,
         path: &str,
     ) -> Result<(), String> {
         let w = self.width as usize;
@@ -263,7 +263,7 @@ impl BlitSink {
     pub fn present_ui4(
         &mut self,
         frame: &mut trueos::ui4_scene::Frame,
-        surfaces: &mut HashMap<u32, DdSurface>,
+        surfaces: &mut BTreeMap<u32, DdSurface>,
     ) -> Result<(), trueos::ui4_scene::Error> {
         use trueos::ui4_scene::{SpriteCorner, SpriteQuad};
 
@@ -327,7 +327,7 @@ impl BlitSink {
         if !quads.is_empty() {
             frame.draw_sprite_quads(&quads)?;
         }
-        frame.publish_full()?;
+        frame.publish(trueos::ui4_scene::Damage::full(self.width, self.height))?;
         Ok(())
     }
 }

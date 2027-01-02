@@ -1,6 +1,6 @@
 //! Windows 95/98 ("Grandpa") pseudo-VM personality & full API jokerbinder for LF2.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 
 use crate::blit::{BlitSink, DdSurface, Rect, SurfaceRole};
@@ -119,7 +119,7 @@ pub struct Win9xRuntime {
     bitmaps: HashMap<u32, DecodedBitmap>,
     dcs: HashMap<u32, DcState>,
     next_surface_id: u32,
-    pub surfaces: HashMap<u32, DdSurface>,
+    pub surfaces: BTreeMap<u32, DdSurface>,
     pub primary_surface_id: Option<u32>,
     pub backbuffer_surface_id: Option<u32>,
     pub blit_sink: BlitSink,
@@ -131,7 +131,7 @@ pub struct Win9xRuntime {
     pub unhandled_calls: HashMap<String, u64>,
     pub debug_strings: Vec<String>,
     pub file_cache: HashMap<String, PathBuf>,
-    pub virtual_files: HashMap<String, Vec<u8>>,
+    pub virtual_files: BTreeMap<String, Vec<u8>>,
 }
 
 impl Win9xRuntime {
@@ -187,7 +187,7 @@ impl Win9xRuntime {
             bitmaps: HashMap::new(),
             dcs: HashMap::new(),
             next_surface_id: 1,
-            surfaces: HashMap::new(),
+            surfaces: BTreeMap::new(),
             primary_surface_id: None,
             backbuffer_surface_id: None,
             blit_sink: BlitSink::new(794, 550),
@@ -197,7 +197,7 @@ impl Win9xRuntime {
             unhandled_calls: HashMap::new(),
             debug_strings: Vec::new(),
             file_cache,
-            virtual_files: HashMap::new(),
+            virtual_files: BTreeMap::new(),
         };
 
         // Patch IAT directly inside pe.image before loading into guest
@@ -320,6 +320,17 @@ impl Win9xRuntime {
             msg: 0x0101, // WM_KEYUP
             wparam: vk as u32,
             lparam: 0xC000_0001,
+        });
+    }
+
+    /// Queue a Win32 mouse move at `(x, y)`.
+    pub fn mouse_move(&mut self, x: u16, y: u16) {
+        let lp = ((y as u32) << 16) | (x as u32);
+        self.msg_queue.push_back(WinMsg {
+            hwnd: self.main_hwnd,
+            msg: 0x0200, // WM_MOUSEMOVE
+            wparam: 0,
+            lparam: lp,
         });
     }
 
@@ -460,6 +471,15 @@ impl Win9xRuntime {
         regs.eip = ret_addr;
         regs.esp = regs.esp.wrapping_add(4 + num_args * 4);
         cpu.set_regs(&regs)
+    }
+
+    fn read_game_file(&self, win_path: &str) -> Option<Vec<u8>> {
+        let vkey = normalize_vpath(win_path);
+        if let Some(bytes) = self.virtual_files.get(&vkey) {
+            return Some(bytes.clone());
+        }
+        self.resolve_game_path(win_path)
+            .and_then(|p| std::fs::read(&p).ok())
     }
 
     fn resolve_game_path(&self, win_path: &str) -> Option<PathBuf> {
@@ -1180,8 +1200,7 @@ impl Win9xRuntime {
                     format!("#{name_arg}")
                 };
                 let decoded = if (flags & LR_LOADFROMFILE) != 0 {
-                    self.resolve_game_path(&name)
-                        .and_then(|p| std::fs::read(&p).ok())
+                    self.read_game_file(&name)
                         .and_then(|b| decode_bmp_file(&b).ok())
                 } else {
                     self.pe
@@ -1345,13 +1364,11 @@ impl Win9xRuntime {
             ("WINMM.DLL", "joySetThreshold") => Self::return_stdcall(cpu, regs, 167, 2),
             ("WINMM.DLL", "mmioOpenA") => {
                 let path = cpu.read_cstr(a(0)?, 512)?;
-                if let Some(host_path) = self.resolve_game_path(&path) {
-                    if let Ok(data) = std::fs::read(&host_path) {
-                        let h = self.next_handle;
-                        self.next_handle += 1;
-                        self.mmio.insert(h, MmioFile { data, pos: 0 });
-                        return Self::return_stdcall(cpu, regs, h, 3);
-                    }
+                if let Some(data) = self.read_game_file(&path) {
+                    let h = self.next_handle;
+                    self.next_handle += 1;
+                    self.mmio.insert(h, MmioFile { data, pos: 0 });
+                    return Self::return_stdcall(cpu, regs, h, 3);
                 }
                 Self::return_stdcall(cpu, regs, 0, 3)
             }

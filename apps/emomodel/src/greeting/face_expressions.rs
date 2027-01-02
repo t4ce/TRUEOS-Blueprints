@@ -62,14 +62,13 @@ impl ExpressionPose {
 
 struct Burst {
     shape: usize,
-    cycles: u64,
     start_ns: u64,
 }
 
 impl Burst {
     fn sample(&self, now_ns: u64) -> Option<ExpressionPose> {
         let elapsed = now_ns.saturating_sub(self.start_ns);
-        if elapsed >= self.cycles * CYCLE_NS {
+        if elapsed >= CYCLE_NS {
             return None;
         }
         let phase = elapsed % CYCLE_NS;
@@ -180,7 +179,6 @@ impl FaceExpressions {
         self.last_shape = Some(shape);
         self.burst = Some(Burst {
             shape,
-            cycles: if self.rng.unit() < 0.5 { 2 } else { 3 },
             start_ns: now_ns,
         });
         ExpressionPose { shape, weight: 0.0 }
@@ -282,7 +280,7 @@ mod tests {
     }
 
     #[test]
-    fn click_and_idle_run_two_or_three_complete_cycles() {
+    fn click_and_idle_run_one_complete_cycle() {
         let mut motion = expressions(123);
         assert_eq!(motion.sample(100).weight, 0.0);
         let deadline = motion.idle_until.unwrap();
@@ -292,21 +290,15 @@ mod tests {
         motion.request();
         let started = 200;
         let selected = motion.sample(started).shape;
-        let active = motion.burst.as_ref().unwrap();
-        let cycles = active.cycles;
-        assert!((2..=3).contains(&cycles));
-        for index in 0..cycles {
-            let start = started + index * CYCLE_NS;
-            assert!(motion.sample(start).gaze().is_none());
-            let peak = motion.sample(start + RISE_NS);
-            assert!(peak.weight > 0.8);
-            assert_eq!(peak.gaze().unwrap().weight, 1.0);
-            assert_eq!(
-                motion.sample(start + RISE_NS + HOLD_NS + FALL_NS).weight,
-                0.0
-            );
-        }
-        let ended = started + cycles * CYCLE_NS;
+        assert!(motion.sample(started).gaze().is_none());
+        let peak = motion.sample(started + RISE_NS);
+        assert!(peak.weight > 0.8);
+        assert_eq!(peak.gaze().unwrap().weight, 1.0);
+        assert_eq!(
+            motion.sample(started + RISE_NS + HOLD_NS + FALL_NS).weight,
+            0.0
+        );
+        let ended = started + CYCLE_NS;
         assert_eq!(motion.sample(ended).weight, 0.0);
         assert!(motion.burst.is_none());
         let next = motion.idle_until.unwrap();

@@ -384,7 +384,7 @@ the nearest face skin. Export their offsets with
 `tools/build_eye_highlight_curves.py -- --brow-blink-output assets/eye-brow-blink.bin`
 using Blender.
 Click the live avatar to play a facial reaction. Happy, Angry, Sad, Relaxed,
-and Surprised each ease in and out two or three times. The next automatic
+and Surprised each ease in and out once. The next automatic
 reaction starts after a random 5–10 second pause. An expression blends
 toward its own gaze target in either gaze mode and takes over at its peak.
 Brow and lid curves follow the expression, and a blink blends the lids

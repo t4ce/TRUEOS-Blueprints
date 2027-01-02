@@ -229,83 +229,193 @@ fn main() {
 
 #[cfg(target_os = "trueos")]
 fn main() {
+    let runtime = match tokio::runtime::Builder::new_current_thread()
+        .enable_time()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(_) => return,
+    };
+    let _ = runtime.block_on(run_trueos());
+}
+
+#[cfg(target_os = "trueos")]
+async fn preload_lf2_ram(
+    root: &str,
+    prefix: &str,
+    out: &mut std::collections::BTreeMap<String, Vec<u8>>,
+) -> Result<(), String> {
+    use trueos::async_fs::{self, NodeKind};
+
+    let mut stack = vec![(root.to_owned(), prefix.to_owned())];
+    while let Some((dir, rel_prefix)) = stack.pop() {
+        let listing = async_fs::list_dir(dir.as_bytes())
+            .await
+            .map_err(|e| format!("list_dir {dir}: {e}"))?;
+        for entry in listing.entries {
+            let full = format!("{dir}/{}", entry.name);
+            let rel = if rel_prefix.is_empty() {
+                entry.name.clone()
+            } else {
+                format!("{rel_prefix}/{}", entry.name)
+            };
+            match entry.kind {
+                NodeKind::Directory => stack.push((full, rel)),
+                NodeKind::File => {
+                    if let Ok(bytes) = async_fs::read_file(full.as_bytes()).await {
+                        out.insert(rel.to_ascii_lowercase(), bytes);
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "trueos")]
+fn stamp_centered_placeholder(frame: &mut trueos::ui4_scene::Frame, text: &str) {
+    use trueos::ui4_scene::{Damage, Font, SceneTextRow, rgba};
+    let w = frame.width();
+    let h = frame.height();
+    let font_px = 22.0f32;
+    let approx_w = (text.len() as f32) * (font_px * 0.55);
+    let x = ((w as f32 - approx_w) * 0.5).max(16.0);
+    let y = ((h as f32 - font_px) * 0.5).max(16.0);
+    if frame.begin(rgba(16, 22, 40, 255)).is_ok() {
+        let row = SceneTextRow {
+            text,
+            x,
+            y,
+            font_pixels: font_px,
+        };
+        let _ = frame.stamp_text_scene(
+            Font::Default,
+            (w, h),
+            rgba(235, 240, 255, 255),
+            core::slice::from_ref(&row),
+        );
+        let _ = frame.publish(Damage::full(w, h));
+    }
+}
+
+#[cfg(target_os = "trueos")]
+fn hid_usage_to_vk(usage: u8) -> Option<u8> {
+    match usage {
+        0x04..=0x1D => Some(b'A' + (usage - 0x04)),
+        0x1E..=0x26 => Some(b'1' + (usage - 0x1E)),
+        0x27 => Some(b'0'),
+        0x28 => Some(0x0D), // VK_RETURN
+        0x29 => Some(0x1B), // VK_ESCAPE
+        0x2A => Some(0x08), // VK_BACK
+        0x2B => Some(0x09), // VK_TAB
+        0x2C => Some(0x20), // VK_SPACE
+        0x3A..=0x45 => Some(0x70 + (usage - 0x3A)), // F1..F12
+        0x4F => Some(0x27), // VK_RIGHT
+        0x50 => Some(0x25), // VK_LEFT
+        0x51 => Some(0x28), // VK_DOWN
+        0x52 => Some(0x26), // VK_UP
+        _ => None,
+    }
+}
+
+#[cfg(target_os = "trueos")]
+async fn run_trueos() -> Result<(), String> {
     use std::path::PathBuf;
-    use trueos::ui4_scene::Frame;
-    use trueos::x86::{AddressSpace, Context, DebugRegisters, ExitKind, ExtendedState, Permissions, Registers};
+    use trueos::ui4_scene::{Frame, POINTER_BUTTON_PRIMARY};
+    use trueos::x86::{AddressSpace, Context, ExitKind, Permissions, Registers};
     use win9x::guest::{GuestCpu, Regs32, RunExit};
     use win9x::pe32::Pe32Image;
     use win9x::win9x::{Win9xConfig, Win9xRuntime};
 
+    const GAME_W: u32 = 794;
+    const GAME_H: u32 = 550;
+    const LF2_ROOT: &str = "/common/LF2";
+
+    // Open UI4 winit-scaled frame (fallback to standard UI4 frame) and show centered placeholder text.
+    let mut frame = Frame::open_winit_scaled(120, 90, GAME_W, GAME_H, 60, 1)
+        .or_else(|_| Frame::open(120, 90, GAME_W, GAME_H))
+        .map_err(|e| format!("open UI4 frame: {e:?}"))?;
+    let _ = frame.set_title("Little Fighter 2 (Win98)");
+    stamp_centered_placeholder(&mut frame, "Little Fighter 2 (Win98) — RAM-loading assets...");
+
+    // Preload all /common/LF2 files into RAM before starting the x86 guest.
+    let mut ram_files = std::collections::BTreeMap::new();
+    preload_lf2_ram(LF2_ROOT, "", &mut ram_files).await?;
+    let exe_raw = ram_files
+        .get("lf2.exe")
+        .ok_or_else(|| format!("{LF2_ROOT}/lf2.exe not found"))?
+        .clone();
+
+    let pe = Pe32Image::parse(&exe_raw)?;
+    let cfg = Win9xConfig {
+        game_root: PathBuf::from(LF2_ROOT),
+        trace_api: false,
+        max_calls: 0,
+        stop_after_frames: 0,
+        use_vmcall: true,
+    };
+    let mut rt = Win9xRuntime::new(pe, &cfg)?;
+    rt.virtual_files = ram_files;
+
     struct TrueosX86Guest {
         space: AddressSpace,
         ctx: Context,
-        regs: Registers,
-        xstate: ExtendedState,
-        debug: DebugRegisters,
-    }
-
-    impl TrueosX86Guest {
-        fn new() -> Result<Self, String> {
-            let space = AddressSpace::create().map_err(|e| format!("{e}"))?;
-            // Map 64 MiB flat guest region matching KVM layout
-            let rw = Permissions::READ | Permissions::WRITE;
-            let rwx = rw | Permissions::EXECUTE;
-            space.map_zero(0x0010_0000, 0x0010_0000, rw).map_err(|e| format!("{e}"))?; // stack
-            space.map_zero(0x0030_0000, 0x0001_0000, rwx).map_err(|e| format!("{e}"))?; // thunks
-            space.map_zero(0x0038_0000, 0x0008_0000, rw).map_err(|e| format!("{e}"))?; // TEB/data/COM
-            space.map_zero(0x0040_0000, 0x0050_0000, rwx).map_err(|e| format!("{e}"))?; // PE image
-            space.map_zero(0x0100_0000, 0x02C0_0000, rw).map_err(|e| format!("{e}"))?; // heap + lock scratch
-            let ctx = Context::create(&space, 0x0038_0000).map_err(|e| format!("{e}"))?;
-            Ok(Self {
-                space,
-                ctx,
-                regs: Registers::default(),
-                xstate: ExtendedState::default(),
-                debug: DebugRegisters::default(),
-            })
-        }
+        started: bool,
+        handle: tokio::runtime::Handle,
     }
 
     impl GuestCpu for TrueosX86Guest {
         fn regs(&self) -> Result<Regs32, String> {
+            let r = self.ctx.registers().map_err(|e| format!("{e}"))?;
             Ok(Regs32 {
-                eax: self.regs.eax,
-                ebx: self.regs.ebx,
-                ecx: self.regs.ecx,
-                edx: self.regs.edx,
-                esi: self.regs.esi,
-                edi: self.regs.edi,
-                ebp: self.regs.ebp,
-                esp: self.regs.esp,
-                eip: self.regs.eip,
-                eflags: self.regs.eflags,
+                eax: r.eax,
+                ebx: r.ebx,
+                ecx: r.ecx,
+                edx: r.edx,
+                esi: r.esi,
+                edi: r.edi,
+                ebp: r.ebp,
+                esp: r.esp,
+                eip: r.eip,
+                eflags: r.eflags,
             })
         }
         fn set_regs(&mut self, r: &Regs32) -> Result<(), String> {
-            self.regs.eax = r.eax;
-            self.regs.ebx = r.ebx;
-            self.regs.ecx = r.ecx;
-            self.regs.edx = r.edx;
-            self.regs.esi = r.esi;
-            self.regs.edi = r.edi;
-            self.regs.ebp = r.ebp;
-            self.regs.esp = r.esp;
-            self.regs.eip = r.eip;
-            self.regs.eflags = r.eflags;
-            Ok(())
+            let mut cur = self.ctx.registers().unwrap_or_default();
+            cur.eax = r.eax;
+            cur.ebx = r.ebx;
+            cur.ecx = r.ecx;
+            cur.edx = r.edx;
+            cur.esi = r.esi;
+            cur.edi = r.edi;
+            cur.ebp = r.ebp;
+            cur.esp = r.esp;
+            cur.eip = r.eip;
+            cur.eflags = r.eflags;
+            self.ctx.set_registers(cur).map_err(|e| format!("{e}"))
         }
         fn read_bytes(&self, va: u32, buf: &mut [u8]) -> Result<(), String> {
-            self.space.read(va, buf).map_err(|e| format!("{e}"))
+            let n = self.space.read(va, buf).map_err(|e| format!("{e}"))?;
+            if n != buf.len() {
+                return Err(format!("short guest read at {va:#x}"));
+            }
+            Ok(())
         }
         fn write_bytes(&mut self, va: u32, data: &[u8]) -> Result<(), String> {
-            self.space.write(va, data).map_err(|e| format!("{e}"))
+            let n = self.space.write(va, data).map_err(|e| format!("{e}"))?;
+            if n != data.len() {
+                return Err(format!("short guest write at {va:#x}"));
+            }
+            Ok(())
         }
         fn run(&mut self) -> Result<RunExit, String> {
-            let exit = self
-                .ctx
-                .execute_sync(&mut self.regs, &mut self.xstate, &mut self.debug)
-                .map_err(|e| format!("{e}"))?;
-            self.regs = exit.registers;
+            let exit = if !self.started {
+                self.started = true;
+                self.handle.block_on(self.ctx.run())
+            } else {
+                self.handle.block_on(self.ctx.resume())
+            }
+            .map_err(|e| format!("{e}"))?;
             match exit.kind {
                 ExitKind::VmCall => Ok(RunExit::Trap),
                 _ => Ok(RunExit::Fault {
@@ -316,28 +426,61 @@ fn main() {
         }
     }
 
-    let raw = std::fs::read("/common/LF2/lf2.exe").expect("read /common/LF2/lf2.exe");
-    let pe = Pe32Image::parse(&raw).expect("parse lf2.exe");
-    let cfg = Win9xConfig {
-        game_root: PathBuf::from("/common/LF2"),
-        trace_api: false,
-        max_calls: 0,
-        stop_after_frames: 0,
-        use_vmcall: true,
+    let space = AddressSpace::create().map_err(|e| format!("{e}"))?;
+    let rw = Permissions::READ | Permissions::WRITE;
+    let rwx = rw | Permissions::EXECUTE;
+    space.map(0x0010_0000, 0x0010_0000, rw).map_err(|e| format!("{e}"))?; // stack
+    space.map(0x0030_0000, 0x0001_0000, rwx).map_err(|e| format!("{e}"))?; // thunks
+    space.map(0x0038_0000, 0x0008_0000, rw).map_err(|e| format!("{e}"))?; // TEB/data/COM
+    space.map(0x0040_0000, 0x0050_0000, rwx).map_err(|e| format!("{e}"))?; // PE image
+    space.map(0x0100_0000, 0x02C0_0000, rw).map_err(|e| format!("{e}"))?; // heap + lock scratch
+
+    let mut init_regs = Registers::default();
+    init_regs.fs_base = 0x0038_0000;
+    let ctx = Context::create(&space, init_regs).map_err(|e| format!("{e}"))?;
+
+    let mut guest = TrueosX86Guest {
+        space,
+        ctx,
+        started: false,
+        handle: tokio::runtime::Handle::current(),
     };
-    let mut rt = Win9xRuntime::new(pe, &cfg).expect("init win9x");
-    let mut guest = TrueosX86Guest::new().expect("init trueos::x86");
-    rt.load_into_guest(&mut guest).expect("load guest");
+    rt.load_into_guest(&mut guest)?;
 
-    let mut frame = Frame::open(100, 100, 794, 550).expect("open UI4 frame");
-    let _ = frame.set_title("Little Fighter 2 (Win98)");
-
+    let mut prev_keys = [false; 256];
     loop {
-        if rt.run_loop(&mut guest, 0, 1).is_err() || rt.exit_code.is_some() {
+        while let Ok(Some(ev)) = frame.take_pointer_event() {
+            let x = ev.local_x.clamp(0, (GAME_W - 1) as i32) as u16;
+            let y = ev.local_y.clamp(0, (GAME_H - 1) as i32) as u16;
+            if (ev.buttons_pressed & POINTER_BUTTON_PRIMARY) != 0 {
+                rt.mouse_down(x, y);
+            } else if (ev.buttons_released & POINTER_BUTTON_PRIMARY) != 0 {
+                rt.mouse_up(x, y);
+            } else {
+                rt.mouse_move(x, y);
+            }
+        }
+        if let Ok(Some(kb)) = frame.keyboard_state() {
+            for usage in 0x04u8..=0x52u8 {
+                if let Some(vk) = hid_usage_to_vk(usage) {
+                    let down = kb.is_down(usage);
+                    if down && !prev_keys[vk as usize] {
+                        rt.press_key(vk);
+                    } else if !down && prev_keys[vk as usize] {
+                        rt.release_key(vk);
+                    }
+                    prev_keys[vk as usize] = down;
+                }
+            }
+        }
+
+        rt.run_loop(&mut guest, 0, 1)?;
+        if rt.exit_code.is_some() {
             break;
         }
         if rt.blit_sink.present_ui4(&mut frame, &mut rt.surfaces).is_err() {
             break;
         }
     }
+    Ok(())
 }
