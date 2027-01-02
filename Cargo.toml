@@ -36,6 +36,7 @@ members = [
     "apps/pdfox",
     "apps/xpapp",
     "apps/xpapp/staticgl-triangle",
+    "apps/win9x",
 ]
 exclude = [
     "probes/alloc_probe",

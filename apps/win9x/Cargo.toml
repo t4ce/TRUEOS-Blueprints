@@ -1,0 +1,23 @@
+[package]
+name = "win9x"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Pre-XP (Windows 95/98) pseudo-VM Blueprint for Little Fighter 2 (lf2.exe) with GPU sprite blit sink and local KVM sandbox"
+
+[package.metadata.trueos-blueprint]
+replicatable = false
+profile = "release"
+
+[[bin]]
+name = "win9x"
+path = "src/main.rs"
+test = false
+bench = false
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"))'] }
+
+[target.'cfg(target_os = "trueos")'.dependencies]
+tokio = { workspace = true, features = ["rt", "sync", "time"] }
+trueos = { path = "../../api", features = ["tokio-runtime", "ui4-scene", "wc3-x86"] }
