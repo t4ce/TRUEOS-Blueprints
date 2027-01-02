@@ -42,6 +42,16 @@ pub struct DdSurface {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+    /// Optional HD override texture (e.g. 2x/4x upscaled portrait/sprite from `/common/LF2/hd/`).
+    /// Normalized UVs still use logical `(width, height)`, while UI4 samples `(hd_width, hd_height)`.
+    pub hd_width: u32,
+    pub hd_height: u32,
+    pub hd_rgba: Option<Vec<u8>>,
+    /// Optional play-once animated HD atlas grid (`cols x rows`, e.g. `5x4` from `davis_f.anim.bmp`).
+    pub hd_anim_cols: u32,
+    pub hd_anim_rows: u32,
+    pub hd_anim_start_frame: Option<u64>,
+    pub hd_anim_last_seen_frame: u64,
     /// RGB color key (`0x00RRGGBB`) if `SetColorKey(DDCKEY_SRCBLT)` was called.
     pub color_key: Option<u32>,
     /// Set whenever `rgba` or `color_key` changes so TRUEOS re-uploads the retained sprite once.
@@ -59,10 +69,26 @@ impl DdSurface {
             width,
             height,
             rgba: vec![0u8; len],
+            hd_width: 0,
+            hd_height: 0,
+            hd_rgba: None,
+            hd_anim_cols: 0,
+            hd_anim_rows: 0,
+            hd_anim_start_frame: None,
+            hd_anim_last_seen_frame: 0,
             color_key: None,
             dirty: true,
             label: String::new(),
         }
+    }
+
+    pub fn gpu_upload_source(&self) -> (u32, u32, &[u8]) {
+        if let Some(ref hd) = self.hd_rgba {
+            if self.hd_width > 0 && self.hd_height > 0 {
+                return (self.hd_width, self.hd_height, hd.as_slice());
+            }
+        }
+        (self.width, self.height, self.rgba.as_slice())
     }
 
     /// Apply color key to alpha channel in-place (straight alpha for UI4 `SpriteQuad`).
@@ -76,6 +102,15 @@ impl DdSurface {
                 px[3] = 0;
             } else {
                 px[3] = 255;
+            }
+        }
+        if let Some(ref mut hd) = self.hd_rgba {
+            for px in hd.chunks_exact_mut(4) {
+                if px[0] == kr && px[1] == kg && px[2] == kb {
+                    px[3] = 0;
+                } else {
+                    px[3] = 255;
+                }
             }
         }
         self.dirty = true;
@@ -100,13 +135,23 @@ pub enum BlitOp {
     },
 }
 
+#[derive(Clone, Debug)]
+pub struct TextOp {
+    pub x: i32,
+    pub y: i32,
+    pub text: String,
+    pub color_rgba: u32,
+}
+
 pub struct BlitSink {
     pub width: u32,
     pub height: u32,
     pub clear_rgba: u32,
     pub ops: Vec<BlitOp>,
+    pub texts: Vec<TextOp>,
     pub frame_count: u64,
     pub last_frame_ops: Vec<BlitOp>,
+    pub last_frame_texts: Vec<TextOp>,
     /// On-demand LRU GPU sprite slot cache (keeps total retained PPGTT VA well under UI4's 128 MiB arena).
     #[cfg(target_os = "trueos")]
     gpu_slots: Vec<GpuSpriteSlot>,
@@ -131,8 +176,10 @@ impl BlitSink {
             height,
             clear_rgba: u32::from_le_bytes([0, 0, 0, 255]),
             ops: Vec::with_capacity(512),
+            texts: Vec::with_capacity(64),
             frame_count: 0,
             last_frame_ops: Vec::new(),
+            last_frame_texts: Vec::new(),
             #[cfg(target_os = "trueos")]
             gpu_slots: Vec::with_capacity(64),
             #[cfg(target_os = "trueos")]
@@ -142,6 +189,17 @@ impl BlitSink {
         }
     }
 
+    fn cull_occluded_texts(&mut self, dst: Rect) {
+        if self.texts.is_empty() {
+            return;
+        }
+        self.texts.retain(|t| {
+            let tx = t.x + 4;
+            let ty = t.y + 6;
+            !(tx >= dst.left && tx < dst.right && ty >= dst.top && ty < dst.bottom)
+        });
+    }
+
     pub fn push_fill(&mut self, dst: Rect, rgba: u32) {
         if dst.left <= 0
             && dst.top <= 0
@@ -149,8 +207,10 @@ impl BlitSink {
             && dst.bottom >= self.height as i32
         {
             self.ops.clear();
+            self.texts.clear();
             self.clear_rgba = rgba;
         } else {
+            self.cull_occluded_texts(dst);
             self.ops.push(BlitOp::FillRect { dst, rgba });
         }
     }
@@ -163,6 +223,9 @@ impl BlitSink {
         source_over: bool,
         flip_x: bool,
     ) {
+        if !source_over {
+            self.cull_occluded_texts(dst);
+        }
         self.ops.push(BlitOp::Sprite {
             surface_id: surface.id,
             sprite_id: surface.sprite_id,
@@ -175,10 +238,23 @@ impl BlitSink {
         });
     }
 
+    pub fn push_text(&mut self, x: i32, y: i32, text: String, color_rgba: u32) {
+        if !text.is_empty() {
+            self.texts.push(TextOp {
+                x,
+                y,
+                text,
+                color_rgba,
+            });
+        }
+    }
+
     pub fn commit_frame(&mut self) -> u64 {
         self.frame_count += 1;
         self.last_frame_ops.clear();
         self.last_frame_ops.append(&mut self.ops);
+        self.last_frame_texts.clear();
+        self.last_frame_texts.append(&mut self.texts);
         self.frame_count
     }
 
@@ -355,23 +431,29 @@ impl BlitSink {
                     }
 
                     // Ensure this surface is resident in one of our LRU GPU sprite slots.
+                    let (up_w, up_h, up_rgba_len) = {
+                        let (w, h, bytes) = surf.gpu_upload_source();
+                        (w, h, bytes.len())
+                    };
                     let gpu_sprite_id = if let Some(&slot_idx) = self.gpu_surface_to_slot.get(&surface_id) {
                         let slot = &mut self.gpu_slots[slot_idx];
                         slot.last_used_frame = now;
                         if surf.dirty {
-                            frame.upload_sprite_rgba8(slot.sprite_id, surf.width, surf.height, &surf.rgba)?;
-                            self.gpu_bytes_used = self.gpu_bytes_used.saturating_sub(slot.bytes) + surf.rgba.len();
-                            slot.bytes = surf.rgba.len();
+                            let (_, _, up_rgba) = surf.gpu_upload_source();
+                            frame.upload_sprite_rgba8(slot.sprite_id, up_w, up_h, up_rgba)?;
+                            self.gpu_bytes_used = self.gpu_bytes_used.saturating_sub(slot.bytes) + up_rgba_len;
+                            slot.bytes = up_rgba_len;
                             surf.dirty = false;
                         }
                         slot.sprite_id
                     } else {
-                        let need_bytes = surf.rgba.len();
+                        let need_bytes = up_rgba_len;
                         let use_new_slot = self.gpu_slots.len() < MAX_GPU_SLOTS
                             && self.gpu_bytes_used + need_bytes <= MAX_GPU_BYTES;
                         if use_new_slot {
                             let sprite_id = (self.gpu_slots.len() as u32) + 1;
-                            frame.upload_sprite_rgba8(sprite_id, surf.width, surf.height, &surf.rgba)?;
+                            let (_, _, up_rgba) = surf.gpu_upload_source();
+                            frame.upload_sprite_rgba8(sprite_id, up_w, up_h, up_rgba)?;
                             let slot_idx = self.gpu_slots.len();
                             self.gpu_slots.push(GpuSpriteSlot {
                                 sprite_id,
@@ -395,7 +477,8 @@ impl BlitSink {
                             let old_surface_id = self.gpu_slots[victim_idx].surface_id;
                             let old_bytes = self.gpu_slots[victim_idx].bytes;
                             let sprite_id = self.gpu_slots[victim_idx].sprite_id;
-                            frame.upload_sprite_rgba8(sprite_id, surf.width, surf.height, &surf.rgba)?;
+                            let (_, _, up_rgba) = surf.gpu_upload_source();
+                            frame.upload_sprite_rgba8(sprite_id, up_w, up_h, up_rgba)?;
                             self.gpu_surface_to_slot.remove(&old_surface_id);
                             self.gpu_surface_to_slot.insert(surface_id, victim_idx);
                             self.gpu_bytes_used = self.gpu_bytes_used.saturating_sub(old_bytes) + need_bytes;
@@ -409,13 +492,36 @@ impl BlitSink {
 
                     let inv_w = 1.0 / (src_w as f32);
                     let inv_h = 1.0 / (src_h as f32);
-                    let (u0, u1) = if flip_x {
+                    let (mut u0, mut u1) = if flip_x {
                         (src.right as f32 * inv_w, src.left as f32 * inv_w)
                     } else {
                         (src.left as f32 * inv_w, src.right as f32 * inv_w)
                     };
-                    let v0 = src.top as f32 * inv_h;
-                    let v1 = src.bottom as f32 * inv_h;
+                    let mut v0 = src.top as f32 * inv_h;
+                    let mut v1 = src.bottom as f32 * inv_h;
+
+                    // If this surface has a play-once HD animated atlas (e.g. `davis_f.anim.bmp`),
+                    // advance UV cell once when it appears (resetting if absent > 30 frames) and hold on final cell.
+                    if surf.hd_anim_cols > 0 && surf.hd_anim_rows > 0 {
+                        let total_cells = (surf.hd_anim_cols * surf.hd_anim_rows) as u64;
+                        if surf.hd_anim_start_frame.is_none()
+                            || now.saturating_sub(surf.hd_anim_last_seen_frame) > 30
+                        {
+                            surf.hd_anim_start_frame = Some(now);
+                        }
+                        surf.hd_anim_last_seen_frame = now;
+                        let elapsed = now.saturating_sub(surf.hd_anim_start_frame.unwrap_or(now));
+                        // 3 game frames per anim frame (~20 FPS at 60 Hz) -> plays once in ~1s and holds on last frame.
+                        let cell = (elapsed / 3).min(total_cells.saturating_sub(1)) as u32;
+                        let col = cell % surf.hd_anim_cols;
+                        let row = cell / surf.hd_anim_cols;
+                        let cw = 1.0 / (surf.hd_anim_cols as f32);
+                        let ch = 1.0 / (surf.hd_anim_rows as f32);
+                        u0 = (col as f32 + u0) * cw;
+                        u1 = (col as f32 + u1) * cw;
+                        v0 = (row as f32 + v0) * ch;
+                        v1 = (row as f32 + v1) * ch;
+                    }
                     let x0 = map_x(dst.left);
                     let y0 = map_y(dst.top);
                     let x1 = map_x(dst.right);
@@ -436,6 +542,25 @@ impl BlitSink {
         frame.begin_sprite_frame(opaque_black)?;
         if !quads.is_empty() {
             frame.draw_sprite_quads(&quads)?;
+        }
+        if !self.last_frame_texts.is_empty() {
+            use trueos::ui4_scene::{Font, SceneTextRow};
+            let font_px = (14.0 * scale).clamp(10.0, 48.0);
+            // Win32 GDI TextOutA uses TA_TOP; surf-font SceneTextRow.y is baseline-anchored.
+            let baseline_offset = font_px * 0.8;
+            // Batch TextOutA strings by color into minimal surf-font overlay VMCALLs.
+            let mut by_color: BTreeMap<u32, Vec<SceneTextRow<'_>>> = BTreeMap::new();
+            for t in &self.last_frame_texts {
+                by_color.entry(t.color_rgba).or_default().push(SceneTextRow {
+                    text: t.text.as_str(),
+                    x: map_x(t.x),
+                    y: map_y(t.y) + baseline_offset,
+                    font_pixels: font_px,
+                });
+            }
+            for (color_rgba, rows) in by_color {
+                let _ = frame.stamp_text_scene(Font::Default, (win_w, win_h), color_rgba, &rows);
+            }
         }
         frame.publish(trueos::ui4_scene::Damage::full(win_w, win_h))?;
         Ok(())

@@ -28,7 +28,7 @@ const LOCK_SCRATCH_VA: u32 = 0x0380_0000; // 4 MiB scratch for DirectDraw/Direct
 const DDBLT_COLORFILL: u32 = 0x0000_0400;
 const DDBLT_KEYSRC: u32 = 0x0000_8000;
 const DDBLT_DDFX: u32 = 0x0000_0800;
-const DDBLTFX_MIRRORLEFTRIGHT: u32 = 0x0000_0010;
+const DDBLTFX_MIRRORLEFTRIGHT: u32 = 0x0000_0002;
 const DDBLTFAST_SRCCOLORKEY: u32 = 0x0000_0010;
 const DDSCAPS_BACKBUFFER: u32 = 0x0000_0004;
 const DDSCAPS_PRIMARYSURFACE: u32 = 0x0000_0200;
@@ -60,6 +60,19 @@ struct OpenFile {
 struct MmioFile {
     data: Vec<u8>,
     pos: usize,
+}
+
+#[derive(Clone)]
+pub struct SoundBuffer {
+    pub channels: u16,
+    pub sample_rate: u32,
+    pub bits_per_sample: u16,
+    pub raw_bytes: Vec<u8>,
+    pub pcm_48k_stereo: Vec<i16>,
+    pub play_frame: usize,
+    pub playing: bool,
+    pub looping: bool,
+    pub lock_offset: usize,
 }
 
 #[derive(Clone)]
@@ -117,12 +130,17 @@ pub struct Win9xRuntime {
     // GDI & DirectDraw
     next_gdi: u32,
     bitmaps: HashMap<u32, DecodedBitmap>,
+    hd_bitmaps: HashMap<u32, (DecodedBitmap, u32, u32)>, // (bitmap, anim_cols, anim_rows)
     dcs: HashMap<u32, DcState>,
     next_surface_id: u32,
     pub surfaces: BTreeMap<u32, DdSurface>,
     pub primary_surface_id: Option<u32>,
     pub backbuffer_surface_id: Option<u32>,
     pub blit_sink: BlitSink,
+
+    // DirectSound buffers & mixer
+    next_sound_id: u32,
+    pub sound_buffers: BTreeMap<u32, SoundBuffer>,
 
     // Clock & stats
     pub tick_ms: u32,
@@ -186,12 +204,15 @@ impl Win9xRuntime {
             exit_code: None,
             next_gdi: 0x2000,
             bitmaps: HashMap::new(),
+            hd_bitmaps: HashMap::new(),
             dcs: HashMap::new(),
             next_surface_id: 1,
             surfaces: BTreeMap::new(),
             primary_surface_id: None,
             backbuffer_surface_id: None,
             blit_sink: BlitSink::new(794, 550),
+            next_sound_id: 1,
+            sound_buffers: BTreeMap::new(),
             tick_ms: 1000,
             api_calls: 0,
             call_counts: HashMap::new(),
@@ -363,6 +384,47 @@ impl Win9xRuntime {
         });
     }
 
+    /// Mix `frames` stereo 48 kHz samples from all active DirectSound buffers into `out` (length = `frames * 2`).
+    /// Returns `true` if any voice was active.
+    pub fn mix_audio_48k_stereo(&mut self, out: &mut [i16]) -> bool {
+        let frames = out.len() / 2;
+        out.fill(0);
+        let mut any = false;
+        let mut accum = vec![0i32; frames * 2];
+        for buf in self.sound_buffers.values_mut() {
+            if !buf.playing || buf.pcm_48k_stereo.is_empty() {
+                continue;
+            }
+            let total_frames = buf.pcm_48k_stereo.len() / 2;
+            if total_frames == 0 {
+                buf.playing = false;
+                continue;
+            }
+            any = true;
+            for f in 0..frames {
+                if buf.play_frame >= total_frames {
+                    if buf.looping {
+                        buf.play_frame = 0;
+                    } else {
+                        buf.playing = false;
+                        break;
+                    }
+                }
+                let si = buf.play_frame * 2;
+                let di = f * 2;
+                accum[di] += buf.pcm_48k_stereo[si] as i32;
+                accum[di + 1] += buf.pcm_48k_stereo[si + 1] as i32;
+                buf.play_frame += 1;
+            }
+        }
+        if any {
+            for (dst, &s) in out.iter_mut().zip(accum.iter()) {
+                *dst = s.clamp(i16::MIN as i32, i16::MAX as i32) as i16;
+            }
+        }
+        any
+    }
+
     /// Run guest until exit, frame target, call limit, or fault.
     pub fn run_loop(
         &mut self,
@@ -472,6 +534,42 @@ impl Win9xRuntime {
         regs.eip = ret_addr;
         regs.esp = regs.esp.wrapping_add(4 + num_args * 4);
         cpu.set_regs(&regs)
+    }
+
+    fn read_hd_override(&self, win_path: &str) -> Option<(Vec<u8>, u32, u32)> {
+        let vkey = normalize_vpath(win_path);
+        // Check animated play-once 5x4 atlas first (`hd/<stem>.anim.bmp`), then static `hd/<relpath>` / `hd/<basename>` (with or without `.bmp`).
+        if let Some(base) = vkey.rsplit('/').next() {
+            let stem = base.strip_suffix(".bmp").unwrap_or(base);
+            let anim_key = format!("hd/{stem}.anim.bmp");
+            if let Some(bytes) = self.virtual_files.get(&anim_key) {
+                return Some((bytes.clone(), 5, 4));
+            }
+            if let Some(p) = self.file_cache.get(&anim_key) {
+                if let Ok(b) = std::fs::read(p) {
+                    return Some((b, 5, 4));
+                }
+            }
+            let flat_bmp = format!("hd/{stem}.bmp");
+            if let Some(bytes) = self.virtual_files.get(&flat_bmp) {
+                return Some((bytes.clone(), 0, 0));
+            }
+            if let Some(p) = self.file_cache.get(&flat_bmp) {
+                if let Ok(b) = std::fs::read(p) {
+                    return Some((b, 0, 0));
+                }
+            }
+        }
+        let full_hd = format!("hd/{vkey}");
+        if let Some(bytes) = self.virtual_files.get(&full_hd) {
+            return Some((bytes.clone(), 0, 0));
+        }
+        if let Some(p) = self.file_cache.get(&full_hd) {
+            if let Ok(b) = std::fs::read(p) {
+                return Some((b, 0, 0));
+            }
+        }
+        None
     }
 
     fn read_game_file(&self, win_path: &str) -> Option<Vec<u8>> {
@@ -1212,6 +1310,11 @@ impl Win9xRuntime {
                     let h = self.next_gdi;
                     self.next_gdi += 1;
                     self.bitmaps.insert(h, bmp);
+                    if let Some((raw_hd, cols, rows)) = self.read_hd_override(&name) {
+                        if let Ok(hd_bmp) = decode_bmp_file(&raw_hd) {
+                            self.hd_bitmaps.insert(h, (hd_bmp, cols, rows));
+                        }
+                    }
                     Self::return_stdcall(cpu, regs, h, 6)
                 } else {
                     if self.trace_api {
@@ -1253,7 +1356,9 @@ impl Win9xRuntime {
                 Self::return_stdcall(cpu, regs, prev, 2)
             }
             ("GDI32.DLL", "DeleteObject") => {
-                self.bitmaps.remove(&a(0)?);
+                let h = a(0)?;
+                self.bitmaps.remove(&h);
+                self.hd_bitmaps.remove(&h);
                 Self::return_stdcall(cpu, regs, 1, 1)
             }
             ("GDI32.DLL", "GetObjectA") => {
@@ -1296,6 +1401,18 @@ impl Win9xRuntime {
                         (self.bitmaps.get(&bh), self.surfaces.get_mut(&sid))
                     {
                         copy_bitmap_to_surface(bmp, surf, sx, sy, sw, sh, dx, dy, dw, dh);
+                        if let Some((hd_bmp, cols, rows)) = self.hd_bitmaps.get(&bh) {
+                            surf.hd_width = hd_bmp.width;
+                            surf.hd_height = hd_bmp.height;
+                            surf.hd_rgba = Some(hd_bmp.rgba.clone());
+                            surf.hd_anim_cols = *cols;
+                            surf.hd_anim_rows = *rows;
+                            if let Some(ck) = surf.color_key {
+                                surf.apply_color_key(ck);
+                            } else {
+                                surf.dirty = true;
+                            }
+                        }
                     }
                 }
                 Self::return_stdcall(cpu, regs, 1, 11)
@@ -1325,7 +1442,31 @@ impl Win9xRuntime {
                 Self::return_stdcall(cpu, regs, prev, 2)
             }
             ("GDI32.DLL", "TextOutA") => {
-                // Jokerbound for now (5 args)
+                // TextOutA(hdc, x, y, lpString, c)
+                let hdc = a(0)?;
+                let x = a(1)? as i32;
+                let y = a(2)? as i32;
+                let str_ptr = a(3)?;
+                let count = (a(4)? as usize).min(256);
+                if str_ptr != 0 && count > 0 {
+                    let mut buf = vec![0u8; count];
+                    if cpu.read_bytes(str_ptr, &mut buf).is_ok() {
+                        let text = String::from_utf8_lossy(&buf)
+                            .trim_end_matches('\0')
+                            .to_owned();
+                        // Win32 COLORREF is 0x00BBGGRR -> UI4 rgba is [R, G, B, 255]
+                        let cref = self
+                            .dcs
+                            .get(&hdc)
+                            .map(|d| d.text_color)
+                            .unwrap_or(0x00FF_FFFF);
+                        let r = (cref & 0xff) as u8;
+                        let g = ((cref >> 8) & 0xff) as u8;
+                        let b = ((cref >> 16) & 0xff) as u8;
+                        let rgba = u32::from_le_bytes([r, g, b, 255]);
+                        self.blit_sink.push_text(x, y, text, rgba);
+                    }
+                }
                 Self::return_stdcall(cpu, regs, 1, 5)
             }
 
@@ -1495,7 +1636,12 @@ impl Win9xRuntime {
                 };
                 let role = if (caps & DDSCAPS_PRIMARYSURFACE) != 0 {
                     SurfaceRole::Primary
-                } else if (caps & DDSCAPS_BACKBUFFER) != 0 {
+                } else if (caps & DDSCAPS_BACKBUFFER) != 0
+                    || (self.primary_surface_id.is_some()
+                        && self.backbuffer_surface_id.is_none()
+                        && w == self.blit_sink.width
+                        && h == self.blit_sink.height)
+                {
                     SurfaceRole::BackBuffer
                 } else {
                     SurfaceRole::Offscreen
@@ -1504,6 +1650,9 @@ impl Win9xRuntime {
                 self.next_surface_id += 1;
                 let surf = DdSurface::new(sid, sid, role, w, h);
                 self.surfaces.insert(sid, surf);
+                if role == SurfaceRole::BackBuffer {
+                    self.backbuffer_surface_id = Some(sid);
+                }
                 if role == SurfaceRole::Primary {
                     self.primary_surface_id = Some(sid);
                     // Also create an implicit attached backbuffer if DDSCAPS_COMPLEX (0x8)
@@ -1573,12 +1722,32 @@ impl Win9xRuntime {
                     if dst_role == Some(SurfaceRole::Primary) {
                         // Presenting backbuffer (or fake flipper) to Primary -> commit frame!
                         self.blit_sink.commit_frame();
+                    } else if dst_role == Some(SurfaceRole::Offscreen) {
+                        // Offscreen-to-offscreen Blt (used by LF2 at load time to generate mirrored sprite sheets!).
+                        let flip_x = if (flags & DDBLT_DDFX) != 0 && fx_ptr != 0 {
+                            (cpu.read_u32(fx_ptr + 4)? & DDBLTFX_MIRRORLEFTRIGHT) != 0
+                        } else {
+                            false
+                        };
+                        if let Some(src_surf) = self.surfaces.get(&src_id).cloned() {
+                            let src_rect =
+                                read_rect_or_full(cpu, src_rc_ptr, src_surf.width, src_surf.height)?;
+                            if let Some(dst_surf) = self.surfaces.get_mut(&this_id) {
+                                blit_surface_to_surface(
+                                    &src_surf,
+                                    dst_surf,
+                                    src_rect,
+                                    dst_rect,
+                                    flip_x,
+                                );
+                            }
+                        }
                     } else if let Some(src_surf) = self.surfaces.get(&src_id) {
                         let src_rect =
                             read_rect_or_full(cpu, src_rc_ptr, src_surf.width, src_surf.height)?;
                         let source_over = (flags & DDBLT_KEYSRC) != 0 || src_surf.color_key.is_some();
                         let flip_x = if (flags & DDBLT_DDFX) != 0 && fx_ptr != 0 {
-                            (cpu.read_u32(fx_ptr + 12)? & DDBLTFX_MIRRORLEFTRIGHT) != 0
+                            (cpu.read_u32(fx_ptr + 4)? & DDBLTFX_MIRRORLEFTRIGHT) != 0
                         } else {
                             false
                         };
@@ -1738,8 +1907,41 @@ impl Win9xRuntime {
             // ==================== IDirectSound ====================
             ("IDirectSound", 3) => {
                 // CreateSoundBuffer(this, pcDSBufferDesc, ppDSBuffer, pUnkOuter)
+                let desc_ptr = a(1)?;
                 let out_ptr = a(2)?;
-                let buf = self.alloc_com_object(cpu, "IDirectSoundBuffer", 1)?;
+                let mut channels = 1u16;
+                let mut sample_rate = 22050u32;
+                let mut bits_per_sample = 16u16;
+                let mut buf_bytes = 0usize;
+                if desc_ptr != 0 {
+                    buf_bytes = cpu.read_u32(desc_ptr + 8)? as usize;
+                    let wfx_ptr = cpu.read_u32(desc_ptr + 16)?;
+                    if wfx_ptr != 0 {
+                        channels = cpu.read_u16(wfx_ptr + 2)?.max(1);
+                        sample_rate = cpu.read_u32(wfx_ptr + 4)?.max(8000);
+                        bits_per_sample = cpu.read_u16(wfx_ptr + 14)?;
+                        if bits_per_sample != 8 && bits_per_sample != 16 {
+                            bits_per_sample = 16;
+                        }
+                    }
+                }
+                let sid = self.next_sound_id;
+                self.next_sound_id += 1;
+                self.sound_buffers.insert(
+                    sid,
+                    SoundBuffer {
+                        channels,
+                        sample_rate,
+                        bits_per_sample,
+                        raw_bytes: vec![0u8; buf_bytes.min(4 * 1024 * 1024)],
+                        pcm_48k_stereo: Vec::new(),
+                        play_frame: 0,
+                        playing: false,
+                        looping: false,
+                        lock_offset: 0,
+                    },
+                );
+                let buf = self.alloc_com_object(cpu, "IDirectSoundBuffer", sid)?;
                 if out_ptr != 0 {
                     cpu.write_u32(out_ptr, buf)?;
                 }
@@ -1751,18 +1953,27 @@ impl Win9xRuntime {
             ("IDirectSoundBuffer", 9) => {
                 // GetStatus(this, pdwStatus)
                 let ptr = a(1)?;
+                let status = self
+                    .sound_buffers
+                    .get(&this_id)
+                    .map(|b| if b.playing { 1u32 } else { 0u32 })
+                    .unwrap_or(0);
                 if ptr != 0 {
-                    cpu.write_u32(ptr, 0)?;
+                    cpu.write_u32(ptr, status)?;
                 }
                 Self::return_stdcall(cpu, regs, 0, 2)
             }
             ("IDirectSoundBuffer", 11) => {
                 // Lock(this, offset, bytes, ppv1, pdw1, ppv2, pdw2, flags)
+                let offset = a(1)? as usize;
                 let bytes = a(2)?;
                 let ppv1 = a(3)?;
                 let pdw1 = a(4)?;
                 let ppv2 = a(5)?;
                 let pdw2 = a(6)?;
+                if let Some(sb) = self.sound_buffers.get_mut(&this_id) {
+                    sb.lock_offset = offset;
+                }
                 if ppv1 != 0 {
                     cpu.write_u32(ppv1, LOCK_SCRATCH_VA)?;
                 }
@@ -1777,14 +1988,67 @@ impl Win9xRuntime {
                 }
                 Self::return_stdcall(cpu, regs, 0, 8)
             }
-            ("IDirectSoundBuffer", 12) => Self::return_stdcall(cpu, regs, 0, 4), // Play
-            ("IDirectSoundBuffer", 13) => Self::return_stdcall(cpu, regs, 0, 2), // SetCurrentPosition
+            ("IDirectSoundBuffer", 12) => {
+                // Play(this, reserved1, priority, flags)
+                let flags = a(3)?;
+                if let Some(sb) = self.sound_buffers.get_mut(&this_id) {
+                    sb.playing = true;
+                    sb.looping = (flags & 1) != 0;
+                    if sb.play_frame >= sb.pcm_48k_stereo.len() / 2 {
+                        sb.play_frame = 0;
+                    }
+                }
+                Self::return_stdcall(cpu, regs, 0, 4)
+            }
+            ("IDirectSoundBuffer", 13) => {
+                // SetCurrentPosition(this, dwNewPosition)
+                let pos = a(1)? as usize;
+                if let Some(sb) = self.sound_buffers.get_mut(&this_id) {
+                    if pos == 0 {
+                        sb.play_frame = 0;
+                    } else {
+                        let bps = ((sb.bits_per_sample as usize) / 8).max(1) * (sb.channels as usize).max(1);
+                        let src_frame = pos / bps;
+                        sb.play_frame = (src_frame as u64 * 48_000 / sb.sample_rate.max(1) as u64) as usize;
+                    }
+                }
+                Self::return_stdcall(cpu, regs, 0, 2)
+            }
             ("IDirectSoundBuffer", 14) => Self::return_stdcall(cpu, regs, 0, 2), // SetFormat
             ("IDirectSoundBuffer", 15) => Self::return_stdcall(cpu, regs, 0, 2), // SetVolume
             ("IDirectSoundBuffer", 16) => Self::return_stdcall(cpu, regs, 0, 2), // SetPan
             ("IDirectSoundBuffer", 17) => Self::return_stdcall(cpu, regs, 0, 2), // SetFrequency
-            ("IDirectSoundBuffer", 18) => Self::return_stdcall(cpu, regs, 0, 1), // Stop
-            ("IDirectSoundBuffer", 19) => Self::return_stdcall(cpu, regs, 0, 5), // Unlock
+            ("IDirectSoundBuffer", 18) => {
+                // Stop(this)
+                if let Some(sb) = self.sound_buffers.get_mut(&this_id) {
+                    sb.playing = false;
+                }
+                Self::return_stdcall(cpu, regs, 0, 1)
+            }
+            ("IDirectSoundBuffer", 19) => {
+                // Unlock(this, pv1, dw1, pv2, dw2)
+                let pv1 = a(1)?;
+                let dw1 = (a(2)? as usize).min(0x30_0000);
+                if pv1 != 0 && dw1 > 0 {
+                    let mut tmp = vec![0u8; dw1];
+                    if cpu.read_bytes(pv1, &mut tmp).is_ok() {
+                        if let Some(sb) = self.sound_buffers.get_mut(&this_id) {
+                            let end = sb.lock_offset + dw1;
+                            if end > sb.raw_bytes.len() {
+                                sb.raw_bytes.resize(end, 0);
+                            }
+                            sb.raw_bytes[sb.lock_offset..end].copy_from_slice(&tmp);
+                            sb.pcm_48k_stereo = resample_pcm_to_48k_stereo(
+                                &sb.raw_bytes,
+                                sb.channels,
+                                sb.sample_rate,
+                                sb.bits_per_sample,
+                            );
+                        }
+                    }
+                }
+                Self::return_stdcall(cpu, regs, 0, 5)
+            }
             ("IDirectSoundBuffer", 20) => Self::return_stdcall(cpu, regs, 0, 1), // Restore
 
             _ => {
@@ -1915,6 +2179,99 @@ fn ctype1(b: u8) -> u16 {
     if b.is_ascii_hexdigit() { f |= 0x0080; }
     if b.is_ascii_alphabetic() { f |= 0x0100; }
     f
+}
+
+fn resample_pcm_to_48k_stereo(
+    raw: &[u8],
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u16,
+) -> Vec<i16> {
+    let ch = (channels as usize).max(1);
+    let bytes_per_sample = if bits_per_sample == 8 { 1 } else { 2 };
+    let frame_bytes = ch * bytes_per_sample;
+    if frame_bytes == 0 || raw.len() < frame_bytes || sample_rate == 0 {
+        return Vec::new();
+    }
+    let src_frames = raw.len() / frame_bytes;
+    let dst_frames = ((src_frames as u64) * 48_000 / (sample_rate as u64)).max(1) as usize;
+    let read_lr = |f: usize| -> (i16, i16) {
+        let base = f.min(src_frames - 1) * frame_bytes;
+        let sample = |c: usize| -> i16 {
+            let off = base + c * bytes_per_sample;
+            if bits_per_sample == 8 {
+                ((raw[off] as i32) - 128) as i16 * 256
+            } else {
+                i16::from_le_bytes([raw[off], raw[off + 1]])
+            }
+        };
+        let l = sample(0);
+        let r = if ch >= 2 { sample(1) } else { l };
+        (l, r)
+    };
+    let mut out = Vec::with_capacity(dst_frames * 2);
+    for df in 0..dst_frames {
+        let pos = (df as f64) * (sample_rate as f64) / 48_000.0;
+        let i0 = (pos as usize).min(src_frames - 1);
+        let i1 = (i0 + 1).min(src_frames - 1);
+        let frac = pos - (i0 as f64);
+        let (l0, r0) = read_lr(i0);
+        let (l1, r1) = read_lr(i1);
+        let l = (l0 as f64 + (l1 as f64 - l0 as f64) * frac) as i16;
+        let r = (r0 as f64 + (r1 as f64 - r0 as f64) * frac) as i16;
+        out.push(l);
+        out.push(r);
+    }
+    out
+}
+
+fn blit_surface_to_surface(
+    src: &DdSurface,
+    dst: &mut DdSurface,
+    src_rect: Rect,
+    dst_rect: Rect,
+    flip_x: bool,
+) {
+    let dw = dst_rect.width();
+    let dh = dst_rect.height();
+    let sw = src_rect.width();
+    let sh = src_rect.height();
+    if dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0 || src.width == 0 || src.height == 0 || dst.width == 0 || dst.height == 0 {
+        return;
+    }
+    for y in 0..dh {
+        let ty = dst_rect.top + y;
+        if ty < 0 || ty >= dst.height as i32 {
+            continue;
+        }
+        let sy = src_rect.top + (y * sh) / dh;
+        if sy < 0 || sy >= src.height as i32 {
+            continue;
+        }
+        for x in 0..dw {
+            let tx = dst_rect.left + x;
+            if tx < 0 || tx >= dst.width as i32 {
+                continue;
+            }
+            let sx_rel = if flip_x {
+                (dw - 1 - x) * sw / dw
+            } else {
+                x * sw / dw
+            };
+            let sx = src_rect.left + sx_rel;
+            if sx < 0 || sx >= src.width as i32 {
+                continue;
+            }
+            let si = ((sy as usize) * (src.width as usize) + (sx as usize)) * 4;
+            let di = ((ty as usize) * (dst.width as usize) + (tx as usize)) * 4;
+            dst.rgba[di..di + 4].copy_from_slice(&src.rgba[si..si + 4]);
+        }
+    }
+    if let Some(ck) = dst.color_key {
+        dst.apply_color_key(ck);
+    } else {
+        dst.dirty = true;
+    }
 }
 
 fn copy_bitmap_to_surface(

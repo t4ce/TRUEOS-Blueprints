@@ -320,11 +320,34 @@ fn hid_usage_to_vk(usage: u8) -> Option<u8> {
         0x2A => Some(0x08), // VK_BACK
         0x2B => Some(0x09), // VK_TAB
         0x2C => Some(0x20), // VK_SPACE
+        0x2D => Some(0xBD), // VK_OEM_MINUS
+        0x2E => Some(0xBB), // VK_OEM_PLUS
+        0x33 => Some(0xBA), // VK_OEM_1 (;)
+        0x34 => Some(0xDE), // VK_OEM_7 (')
+        0x35 => Some(0xC0), // VK_OEM_3 (`)
+        0x36 => Some(0xBC), // VK_OEM_COMMA
+        0x37 => Some(0xBE), // VK_OEM_PERIOD
+        0x38 => Some(0xBF), // VK_OEM_2 (/)
+        0x39 => Some(0x14), // VK_CAPITAL
         0x3A..=0x45 => Some(0x70 + (usage - 0x3A)), // F1..F12
+        0x49 => Some(0x2D), // VK_INSERT
+        0x4A => Some(0x24), // VK_HOME
+        0x4B => Some(0x21), // VK_PRIOR (PageUp)
+        0x4C => Some(0x2E), // VK_DELETE
+        0x4D => Some(0x23), // VK_END
+        0x4E => Some(0x22), // VK_NEXT (PageDown)
         0x4F => Some(0x27), // VK_RIGHT
         0x50 => Some(0x25), // VK_LEFT
         0x51 => Some(0x28), // VK_DOWN
         0x52 => Some(0x26), // VK_UP
+        0x54 => Some(0x6F), // VK_DIVIDE
+        0x55 => Some(0x6A), // VK_MULTIPLY
+        0x56 => Some(0x6D), // VK_SUBTRACT
+        0x57 => Some(0x6B), // VK_ADD
+        0x58 => Some(0x0D), // Keypad Enter -> VK_RETURN
+        0x59..=0x61 => Some(0x61 + (usage - 0x59)), // VK_NUMPAD1..9
+        0x62 => Some(0x60), // VK_NUMPAD0
+        0x63 => Some(0x6E), // VK_DECIMAL
         _ => None,
     }
 }
@@ -486,8 +509,62 @@ fn run_trueos(runtime: tokio::runtime::Runtime) -> Result<(), String> {
     guest.write_u32(0x0038_0024, 1)?; // TID
     rt.load_into_guest(&mut guest)?;
 
+    // Open TRUEOS shared audio sink (`trueos_cabi_http_audio_stream_v1`, same as lico/ptts/video).
+    struct LiveAudioStream {
+        token: Option<u64>,
+    }
+    impl LiveAudioStream {
+        fn open() -> Option<Self> {
+            let mut status = unsafe {
+                v::bp_abi::trueos_cabi_http_audio_stream_v1(5, 0, core::ptr::null(), 0)
+            };
+            if status == -22 {
+                status = unsafe {
+                    v::bp_abi::trueos_cabi_http_audio_stream_v1(0, 0, core::ptr::null(), 0)
+                };
+            }
+            if status > 0 {
+                Some(Self {
+                    token: Some(status as u64),
+                })
+            } else {
+                trueos::logl::log(
+                    trueos::logl::level::WARN,
+                    format_args!("win9x: http audio sink unavailable ({status}); running silent"),
+                );
+                None
+            }
+        }
+        fn append(&mut self, samples: &[i16]) {
+            let Some(token) = self.token else { return };
+            let bytes = unsafe {
+                core::slice::from_raw_parts(samples.as_ptr() as *const u8, samples.len() * 2)
+            };
+            let rc = unsafe {
+                v::bp_abi::trueos_cabi_http_audio_stream_v1(1, token, bytes.as_ptr(), bytes.len())
+            };
+            if rc != 0 && rc != -16 {
+                // Stream closed or errored; drop token so we don't spam.
+                self.token = None;
+            }
+        }
+    }
+    impl Drop for LiveAudioStream {
+        fn drop(&mut self) {
+            if let Some(token) = self.token.take() {
+                unsafe {
+                    v::bp_abi::trueos_cabi_http_audio_stream_v1(3, token, core::ptr::null(), 0);
+                }
+            }
+        }
+    }
+    let mut audio_stream = LiveAudioStream::open();
+    let mut audio_mix_buf = vec![0i16; 768 * 2]; // 16 ms @ 48 kHz stereo S16LE
+
     let mut prev_keys = [false; 256];
     let mut pending_resize: Option<(u32, u32)> = None;
+    let frame_period = std::time::Duration::from_micros(16_667);
+    let mut next_frame_at = std::time::Instant::now();
     loop {
         // Handle UI4 maximize/restore/fullscreen resize requests.
         while let Ok(Some(ev)) = frame.take_resize_event() {
@@ -533,7 +610,7 @@ fn run_trueos(runtime: tokio::runtime::Runtime) -> Result<(), String> {
             }
         }
         if let Ok(Some(kb)) = frame.keyboard_state() {
-            for usage in 0x04u8..=0x52u8 {
+            for usage in 0x04u8..=0x63u8 {
                 if let Some(vk) = hid_usage_to_vk(usage) {
                     let down = kb.is_down(usage);
                     if down && !prev_keys[vk as usize] {
@@ -543,6 +620,17 @@ fn run_trueos(runtime: tokio::runtime::Runtime) -> Result<(), String> {
                     }
                     prev_keys[vk as usize] = down;
                 }
+            }
+            // Forward HID modifier bits (Ctrl=0x01|0x10, Shift=0x02|0x20, Alt=0x04|0x40)
+            // so LF2's default Jump (Shift) and Defend (Ctrl) work!
+            for (mask, vk) in [(0x11u8, 0x11u8), (0x22u8, 0x10u8), (0x44u8, 0x12u8)] {
+                let down = (kb.modifiers & mask) != 0;
+                if down && !prev_keys[vk as usize] {
+                    rt.press_key(vk);
+                } else if !down && prev_keys[vk as usize] {
+                    rt.release_key(vk);
+                }
+                prev_keys[vk as usize] = down;
             }
         }
 
@@ -565,8 +653,20 @@ fn run_trueos(runtime: tokio::runtime::Runtime) -> Result<(), String> {
                 }
             }
         }
-        // Pace to ~60 Hz so the menu/game stays responsive without spinning the carrier.
-        std::thread::sleep(std::time::Duration::from_millis(16));
+        // Mix active DirectSound SFX voices into TRUEOS shared audio sink (~16 ms chunk).
+        if let Some(stream) = audio_stream.as_mut() {
+            if rt.mix_audio_48k_stereo(&mut audio_mix_buf) {
+                stream.append(&audio_mix_buf);
+            }
+        }
+        // Deadline-based 60 Hz frame pacing (only sleeps for remaining frame budget).
+        next_frame_at += frame_period;
+        let now = std::time::Instant::now();
+        if next_frame_at > now {
+            std::thread::sleep(next_frame_at - now);
+        } else if now.duration_since(next_frame_at) > frame_period * 4 {
+            next_frame_at = now;
+        }
     }
     Ok(())
 }

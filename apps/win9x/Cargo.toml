@@ -21,3 +21,4 @@ unexpected_cfgs = { level = "warn", check-cfg = ['cfg(target_os, values("trueos"
 [target.'cfg(target_os = "trueos")'.dependencies]
 tokio = { workspace = true, features = ["rt", "sync", "time"] }
 trueos = { path = "../../api", features = ["tokio-runtime", "ui4-scene", "wc3-x86"] }
+v = { path = "../../../TRUEOS-V" }
